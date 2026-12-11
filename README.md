@@ -16,7 +16,7 @@
 
 ---
 
-**Mebit Wallet** is a self-custody Bitcoin wallet. Your keys stay on your phone or on a hardware wallet, and no single party, Mebit included, can move your coins alone. Start with one key on the phone, then grow into a wallet that needs several keys to spend. Buy-sell and BTC-backed lending come later, built on the same wallet.
+**Mebit Wallet** is a self-custody Bitcoin wallet. Your keys stay on your phone or on a hardware wallet, and no single party, Mebit included, can move your coins alone. Start with one key on the phone, then grow into a wallet that needs several keys to spend. Buy-sell may come later, built on the same wallet.
 
 > **Testnet only.** The app runs on Bitcoin testnet4 today. Do not send real BTC to it.
 
@@ -40,14 +40,11 @@ The app talks to the Bitcoin network directly through Esplora. It does not route
 ```
 mebit/
 ├── vault-workspace/          # Rust workspace (run cargo from here)
-│   ├── vault-core/           # descriptors, key derivation, PSBT, policy engine, hardware-wallet protocols
+│   ├── vault-core/           # descriptors, key derivation, key model, hardware-wallet protocols
 │   ├── mobile-signer-ffi/    # the app: Rust core + UniFFI bindings + Kotlin Multiplatform project in app/
 │   ├── jade-ble/             # Jade Bluetooth transport
 │   ├── trezor-ble/           # Trezor Safe 7 Bluetooth transport
-│   ├── wallet-e2e/           # end-to-end signing checks against testnet
-│   ├── custody-service/      # lending: platform signing service
-│   ├── lender-signer-cli/    # lending: offline signer for the lender
-│   └── monitor-service/      # lending: LTV monitoring and liquidation triggers
+│   └── wallet-e2e/           # end-to-end signing checks against testnet
 ├── docs/                     # product, specs and decisions (index: docs/00-README.md)
 ├── design-reference/         # design tokens and fonts
 ├── assets/                   # images used by the README
@@ -92,17 +89,15 @@ To use your own Esplora host, put it on one line in `vault-workspace/mobile-sign
 
 ## Documentation
 
-- [`docs/07-product-vision-mebit.md`](docs/07-product-vision-mebit.md) covers the product: wallet, buy-sell and lending.
+- [`docs/07-product-vision-mebit.md`](docs/07-product-vision-mebit.md) covers the product: the wallet first, then buy-sell.
 - [`docs/08-multisig-wallet-spec.md`](docs/08-multisig-wallet-spec.md) is the wallet's technical spec.
 - [`docs/09-wallet-mvp-buildplan.md`](docs/09-wallet-mvp-buildplan.md) is the current build plan.
 - [`docs/04-open-items.md`](docs/04-open-items.md) lists decisions that are not final yet.
-- [`docs/00-README.md`](docs/00-README.md) indexes everything else, including the lending specs.
+- [`docs/00-README.md`](docs/00-README.md) indexes everything else. The lending leg was removed on 2026-12-11 and is archived at the git tag `lending-archive-2026-12-11`.
 
 ## Contributing
  
 `AGENTS.md` holds the shared instructions for coding agents, and `CLAUDE.md` imports it. Module briefs live in `.claude/agents/` and shared skills in `.claude/skills/`. After editing any of them, run `python3 -I scripts/check-agent-context.py`.
-
-The policy engine in `vault-core` decides what a PSBT may pay before any key signs it. Changes to it need review from both `vault-core` owners and new adversarial tests.
 
 ## Responsible Disclosure
 

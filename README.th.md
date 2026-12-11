@@ -16,7 +16,7 @@
 
 ---
 
-**Mebit Wallet** คือกระเป๋า Bitcoin แบบ self-custody กุญแจอยู่ในมือถือของคุณหรือใน hardware wallet และไม่มีฝ่ายใดฝ่ายเดียว รวมถึง Mebit เอง ที่ย้ายเหรียญของคุณได้ เริ่มจากกุญแจเดียวในมือถือ แล้วค่อยขยายเป็นกระเป๋าที่ต้องใช้หลายกุญแจในการโอน บริการซื้อขายและสินเชื่อโดยใช้ BTC ค้ำประกันจะตามมาทีหลัง โดยสร้างบนกระเป๋าตัวเดียวกันนี้
+**Mebit Wallet** คือกระเป๋า Bitcoin แบบ self-custody กุญแจอยู่ในมือถือของคุณหรือใน hardware wallet และไม่มีฝ่ายใดฝ่ายเดียว รวมถึง Mebit เอง ที่ย้ายเหรียญของคุณได้ เริ่มจากกุญแจเดียวในมือถือ แล้วค่อยขยายเป็นกระเป๋าที่ต้องใช้หลายกุญแจในการโอน บริการซื้อขายอาจตามมาทีหลัง โดยสร้างบนกระเป๋าตัวเดียวกันนี้
 
 > **ใช้ได้แค่ testnet** ตอนนี้แอปทำงานบน Bitcoin testnet4 เท่านั้น ห้ามส่ง BTC จริงเข้ามา
 
@@ -40,14 +40,11 @@ https://github.com/user-attachments/assets/6427dc43-0b65-45f7-ac7f-f7828fb7c351
 ```
 mebit/
 ├── vault-workspace/          # Rust workspace (รัน cargo จากที่นี่)
-│   ├── vault-core/           # descriptor, การ derive กุญแจ, PSBT, policy engine, โปรโตคอล hardware wallet
+│   ├── vault-core/           # descriptor, การ derive กุญแจ, โมเดลกุญแจ, โปรโตคอล hardware wallet
 │   ├── mobile-signer-ffi/    # ตัวแอป: แกน Rust + UniFFI bindings + โปรเจกต์ Kotlin Multiplatform ใน app/
 │   ├── jade-ble/             # ช่องทาง Bluetooth ของ Jade
 │   ├── trezor-ble/           # ช่องทาง Bluetooth ของ Trezor Safe 7
-│   ├── wallet-e2e/           # ทดสอบการเซ็นแบบ end-to-end บน testnet
-│   ├── custody-service/      # สินเชื่อ: บริการเซ็นฝั่งแพลตฟอร์ม
-│   ├── lender-signer-cli/    # สินเชื่อ: ตัวเซ็นแบบออฟไลน์ของผู้ให้กู้
-│   └── monitor-service/      # สินเชื่อ: เฝ้าดู LTV และสั่งชำระบัญชี
+│   └── wallet-e2e/           # ทดสอบการเซ็นแบบ end-to-end บน testnet
 ├── docs/                     # ผลิตภัณฑ์ สเปก และการตัดสินใจ (สารบัญ: docs/00-README.md)
 ├── design-reference/         # design tokens และฟอนต์
 ├── assets/                   # รูปที่ใช้ใน README
@@ -92,17 +89,15 @@ cd app
 
 ## เอกสาร
 
-- [`docs/07-product-vision-mebit.md`](docs/07-product-vision-mebit.md) ภาพรวมผลิตภัณฑ์ ได้แก่ กระเป๋า ซื้อขาย และสินเชื่อ
+- [`docs/07-product-vision-mebit.md`](docs/07-product-vision-mebit.md) ภาพรวมผลิตภัณฑ์ เริ่มจากกระเป๋า แล้วจึงซื้อขาย
 - [`docs/08-multisig-wallet-spec.md`](docs/08-multisig-wallet-spec.md) สเปกทางเทคนิคของกระเป๋า
 - [`docs/09-wallet-mvp-buildplan.md`](docs/09-wallet-mvp-buildplan.md) แผนการสร้างปัจจุบัน
 - [`docs/04-open-items.md`](docs/04-open-items.md) เรื่องที่ยังไม่ได้ตัดสินใจ
-- [`docs/00-README.md`](docs/00-README.md) สารบัญเอกสารทั้งหมด รวมสเปกสินเชื่อ
+- [`docs/00-README.md`](docs/00-README.md) สารบัญเอกสารทั้งหมด ขาสินเชื่อถูกถอดออกเมื่อ 2026-12-11 และเก็บไว้ที่ git tag `lending-archive-2026-12-11`
 
 ## การมีส่วนร่วม
 
 `AGENTS.md` เก็บคำสั่งกลางสำหรับ coding agent และ `CLAUDE.md` import ไฟล์นั้น brief ของแต่ละโมดูลอยู่ใน `.claude/agents/` และ skill ที่ใช้ร่วมกันอยู่ใน `.claude/skills/` หลังแก้ไฟล์เหล่านี้ให้รัน `python3 -I scripts/check-agent-context.py`
-
-policy engine ใน `vault-core` เป็นตัวตัดสินว่า PSBT จ่ายไปที่ไหนได้บ้างก่อนที่กุญแจใดจะเซ็น การแก้ส่วนนี้ต้องให้เจ้าของ `vault-core` ทั้งสองคนรีวิว และต้องมีเทสต์เชิงโจมตีใหม่ด้วย
 
 ## การแจ้งช่องโหว่
 
