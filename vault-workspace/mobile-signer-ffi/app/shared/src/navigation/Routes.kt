@@ -443,11 +443,5 @@ enum class MovieRoute(
 
     companion object {
         val start: MovieRoute = Welcome
-        val demoOrder: List<MovieRoute> = entries
-    }
-
-    fun nextInDemo(): MovieRoute {
-        val i = demoOrder.indexOf(this)
-        return demoOrder[(i + 1) % demoOrder.size]
     }
 }

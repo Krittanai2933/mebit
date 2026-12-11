@@ -27,7 +27,3 @@ val MbDisabledInk = Color(0xFFB4BAC4)
 val MbDisabledFill = Color(0xFFF2F4F7)
 val MbProgress = Color(0xFF2A5C82)
 val MbAmberInk = Color(0xFFF8981C)
-
-/** Legacy brand tokens kept for non–Movie Page surfaces. */
-val MbTeal = Color(0xFF007368)
-val MbMintTint = Color(0xFFF2F8F7)

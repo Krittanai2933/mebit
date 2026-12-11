@@ -917,17 +917,4 @@ class SendDraft(val typicalVsize: Long) {
         tiers = next
         chooseTier(tier)
     }
-
-    fun setAmount(text: String): Boolean {
-        lastError = null
-        val v = text.toLongOrNull()
-        if (v == null || v <= 0) {
-            lastError = "จำนวนไม่ถูกต้อง"
-            return false
-        }
-        sendAllMarked = false
-        amountSats = v
-        amountText = formatBtc(v).trimEnd('0').trimEnd('.')
-        return true
-    }
 }
