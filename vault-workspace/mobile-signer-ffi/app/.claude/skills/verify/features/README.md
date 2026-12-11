@@ -13,10 +13,10 @@ This directory is the maintained source for verifying what a user sees and does 
 
 - Start every recipe from the baseline state unless its preconditions say otherwise.
 - Find controls by visible text first, then `desc:`, then `id:`. Pass no coordinates to `tap`.
-- Treat every command as literal. Keep quoted strings unchanged, including the `na kub` in the button label.
+- Treat every command as literal. Keep quoted strings unchanged.
 - Follow every `tap` with `see` or `gone`. Wait on the UI, never on `sleep`.
 - Drive Android with `see`, `gone`, `tap`, `shot` and `drawer`. Drive iOS with `ios-start`, `ios-see`, `ios-gone`, `ios-tap`, `ios-shot` and `ios-stop`.
-- Name each `shot` label after the sub-feature ID it proves, for example `home-reveal`.
+- Name each `shot` label after the sub-feature ID it proves, for example `mp-welcome`.
 
 ## Proof and skip reporting
 
