@@ -223,11 +223,7 @@ void uniffi_mobile_signer_ffi_fn_func_chain_use_node(RustBuffer choice, RustBuff
 );
 RustBuffer uniffi_mobile_signer_ffi_fn_func_check_mnemonic(RustBuffer words, UniffiRustCallStatus *_Nonnull out_status
 );
-RustBuffer uniffi_mobile_signer_ffi_fn_func_compute_vault_address(RustBuffer borrowerPubkey, RustBuffer platformPubkey, RustBuffer lenderPubkey, UniffiRustCallStatus *_Nonnull out_status
-);
 RustBuffer uniffi_mobile_signer_ffi_fn_func_compute_vault_address_multisig(RustBuffer xpubs, int8_t threshold, UniffiRustCallStatus *_Nonnull out_status
-);
-RustBuffer uniffi_mobile_signer_ffi_fn_func_derive_borrower_pubkey(RustBuffer accountXpub, int32_t index, UniffiRustCallStatus *_Nonnull out_status
 );
 RustBuffer uniffi_mobile_signer_ffi_fn_func_fetch_btc_thb(UniffiRustCallStatus *_Nonnull out_status
     
@@ -279,8 +275,6 @@ int64_t uniffi_mobile_signer_ffi_fn_func_live_wallet_links(UniffiRustCallStatus 
 RustBuffer uniffi_mobile_signer_ffi_fn_func_restore_software_multisig_key(RustBuffer mnemonicWords, RustBuffer passphrase, RustBuffer network, int32_t account, UniffiRustCallStatus *_Nonnull out_status
 );
 int64_t uniffi_mobile_signer_ffi_fn_func_scan_wallets(RustBuffer kind
-);
-RustBuffer uniffi_mobile_signer_ffi_fn_func_sign_psbt(RustBuffer psbtJson, RustBuffer borrowerPubkey, UniffiRustCallStatus *_Nonnull out_status
 );
 RustBuffer uniffi_mobile_signer_ffi_fn_func_wallet_balance(RustBuffer descriptor, RustBuffer network, UniffiRustCallStatus *_Nonnull out_status
 );
@@ -440,13 +434,7 @@ int16_t uniffi_mobile_signer_ffi_checksum_func_chain_use_node(void
 int16_t uniffi_mobile_signer_ffi_checksum_func_check_mnemonic(void
     
 );
-int16_t uniffi_mobile_signer_ffi_checksum_func_compute_vault_address(void
-    
-);
 int16_t uniffi_mobile_signer_ffi_checksum_func_compute_vault_address_multisig(void
-    
-);
-int16_t uniffi_mobile_signer_ffi_checksum_func_derive_borrower_pubkey(void
     
 );
 int16_t uniffi_mobile_signer_ffi_checksum_func_fetch_btc_thb(void
@@ -519,9 +507,6 @@ int16_t uniffi_mobile_signer_ffi_checksum_func_restore_software_multisig_key(voi
     
 );
 int16_t uniffi_mobile_signer_ffi_checksum_func_scan_wallets(void
-    
-);
-int16_t uniffi_mobile_signer_ffi_checksum_func_sign_psbt(void
     
 );
 int16_t uniffi_mobile_signer_ffi_checksum_func_wallet_balance(void

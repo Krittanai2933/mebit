@@ -26,13 +26,11 @@ use std::str::FromStr;
 use bip39::{Language, Mnemonic};
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::{Network, NetworkKind, bip32::Xpub};
-use vault_core::derivation;
-use vault_core::descriptor::{self, PartyPubkeys};
+use vault_core::descriptor;
 use vault_core::error::VaultCoreError;
 use vault_core::keys::{
     self, ScriptType, account_multisig_xpub_from_mnemonic, generate_master_xpriv, generate_seed,
 };
-use vault_core::psbt::UnsignedPsbt;
 
 /// Every failure an export returns.
 ///
@@ -45,7 +43,8 @@ use vault_core::psbt::UnsignedPsbt;
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum MobileSignerError {
-    /// `sign_psbt` input is not a JSON `vault_core::psbt::UnsignedPsbt`.
+    /// A hot-wallet, wallet-file, payment, Esplora or Bluetooth call refused its input or failed.
+    /// Named for the removed `sign_psbt` mock; the app matches on the `invalid PSBT json: ` prefix.
     #[error("invalid PSBT json: {0}")]
     InvalidPsbtJson(String),
 
@@ -136,45 +135,6 @@ pub struct SoftwareAccountKey {
     pub xpub: String,
     /// `m/48'/coin'/account'/2'`, coin 0 on `Main` and coin 1 on `Test`.
     pub derivation_path: String,
-}
-
-/// MOCK. vault-core's `derive_child_pubkey` is a format string: this returns
-/// `"{account_xpub}/m/48'/0'/0'/2'/{index}"`, not a public key.
-#[uniffi::export]
-pub fn derive_borrower_pubkey(account_xpub: &str, index: u32) -> String {
-    derivation::derive_child_pubkey(account_xpub, index)
-}
-
-/// MOCK, legacy three-party (borrower/platform/lender) 2-of-3 lending vault.
-/// Returns `"tb1q"` + hex of a Rust `DefaultHasher` digest: not a Bitcoin
-/// address, and not stable across Rust releases. For a real address use
-/// `compute_vault_address_multisig`.
-#[uniffi::export]
-pub fn compute_vault_address(
-    borrower_pubkey: &str,
-    platform_pubkey: &str,
-    lender_pubkey: &str,
-) -> String {
-    let parties = PartyPubkeys {
-        borrower: borrower_pubkey.to_string(),
-        platform: platform_pubkey.to_string(),
-        lender: lender_pubkey.to_string(),
-    };
-    descriptor::build_descriptor(&parties).address
-}
-
-/// MOCK. Returns `"MOCK_SIG[{loan_id}:{output count}:{borrower_pubkey}]"`. Signs
-/// nothing and runs no policy check (`PolicyEngine::authorize` is not called).
-#[uniffi::export]
-pub fn sign_psbt(psbt_json: &str, borrower_pubkey: &str) -> Result<String, MobileSignerError> {
-    let psbt: UnsignedPsbt = serde_json::from_str(psbt_json)
-        .map_err(|e| MobileSignerError::InvalidPsbtJson(e.to_string()))?;
-    Ok(format!(
-        "MOCK_SIG[{}:{}:{}]",
-        psbt.loan_id,
-        psbt.outputs.len(),
-        borrower_pubkey
-    ))
 }
 
 /// First receive address of a `threshold`-of-`xpubs.len()` P2WSH multisig: address
@@ -440,58 +400,6 @@ mod tests {
                     .to_string()
             })
             .collect()
-    }
-
-    #[test]
-    fn derives_pubkey_deterministically() {
-        assert_eq!(
-            derive_borrower_pubkey("xpub_borrower", 0),
-            derive_borrower_pubkey("xpub_borrower", 0)
-        );
-    }
-
-    #[test]
-    fn computes_vault_address_deterministically() {
-        let a = compute_vault_address("b_pk", "p_pk", "l_pk");
-        let b = compute_vault_address("b_pk", "p_pk", "l_pk");
-        assert_eq!(a, b);
-        assert!(a.starts_with("tb1q"));
-    }
-
-    #[test]
-    fn different_parties_produce_different_vault_address() {
-        let a = compute_vault_address("b_pk", "p_pk", "l_pk");
-        let b = compute_vault_address("b_pk", "p_pk", "different_lender_pk");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn signs_psbt() {
-        let psbt_json = r#"{"loan_id":"loan-1","inputs":["utxo:0"],"outputs":[{"address":"tb1qborrower","amount_sats":100000}]}"#;
-        let signature = sign_psbt(psbt_json, "borrower_pk").unwrap();
-        assert!(signature.contains("loan-1"));
-    }
-
-    #[test]
-    fn rejects_malformed_psbt_json() {
-        assert!(sign_psbt("not valid json", "borrower_pk").is_err());
-    }
-
-    #[test]
-    fn sign_psbt_mock_text_is_unchanged() {
-        let json = r#"{"loan_id":"loan-1","inputs":["utxo:0"],"outputs":[{"address":"tb1qborrower","amount_sats":100000}]}"#;
-        assert_eq!(
-            sign_psbt(json, "borrower_pk").unwrap(),
-            "MOCK_SIG[loan-1:1:borrower_pk]"
-        );
-        assert_eq!(
-            derive_borrower_pubkey("xpub_borrower", 7),
-            "xpub_borrower/m/48'/0'/0'/2'/7"
-        );
-        let e = sign_psbt("{", "pk").unwrap_err();
-        assert!(matches!(e, MobileSignerError::InvalidPsbtJson(_)));
-        let legacy = serde_json::from_str::<UnsignedPsbt>("{").unwrap_err();
-        assert_eq!(e.to_string(), format!("invalid PSBT json: {legacy}"));
     }
 
     #[test]
@@ -846,20 +754,8 @@ mod tests {
         );
         let checksums = [
             (
-                "func_compute_vault_address",
-                uniffi_mobile_signer_ffi_checksum_func_compute_vault_address(),
-            ),
-            (
                 "func_compute_vault_address_multisig",
                 uniffi_mobile_signer_ffi_checksum_func_compute_vault_address_multisig(),
-            ),
-            (
-                "func_derive_borrower_pubkey",
-                uniffi_mobile_signer_ffi_checksum_func_derive_borrower_pubkey(),
-            ),
-            (
-                "func_sign_psbt",
-                uniffi_mobile_signer_ffi_checksum_func_sign_psbt(),
             ),
             (
                 "func_generate_software_multisig_key",
