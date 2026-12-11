@@ -4,7 +4,6 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 // Texts that come from a dependency (miniscript, bitcoin, serde_json) are asserted
@@ -76,20 +75,5 @@ class MobileSignerFfiTest {
             "key at index 2 is the same as key at index 0",
             failureOf<MobileSignerException.DuplicateXpub> { computeVaultAddressMultisig(listOf(TPUB[0], TPUB[1], TPUB[0]), 2u) },
         )
-
-        val notJson = failureOf<MobileSignerException.InvalidPsbtJson> { signPsbt("{", "pk") }
-        assertTrue(notJson.startsWith("invalid PSBT json: "), notJson)
-    }
-
-    @Test
-    fun legacyMocksUnchanged() {
-        assertEquals("xpub_borrower/m/48'/0'/0'/2'/7", deriveBorrowerPubkey("xpub_borrower", 7u))
-        val json = """{"loan_id":"loan-1","inputs":["utxo:0"],"outputs":[{"address":"tb1qborrower","amount_sats":100000}]}"""
-        assertEquals("MOCK_SIG[loan-1:1:borrower_pk]", signPsbt(json, "borrower_pk"))
-        // DefaultHasher output is not stable across Rust releases: properties only, as in the Rust tests.
-        val a = computeVaultAddress("b_pk", "p_pk", "l_pk")
-        assertEquals(a, computeVaultAddress("b_pk", "p_pk", "l_pk"))
-        assertTrue(a.startsWith("tb1q"))
-        assertNotEquals(a, computeVaultAddress("b_pk", "p_pk", "different_lender_pk"))
     }
 }

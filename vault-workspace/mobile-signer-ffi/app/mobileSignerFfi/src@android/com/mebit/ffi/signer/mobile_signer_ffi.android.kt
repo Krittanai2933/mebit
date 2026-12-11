@@ -1158,12 +1158,6 @@ internal typealias UniffiVTableCallbackInterfaceSignStepsUniffiByValue = UniffiV
 
 
 
-
-
-
-
-
-
 @Synchronized
 private fun findLibraryName(componentName: String): String {
     val libOverride = System.getProperty("uniffi.component.$componentName.libraryOverride")
@@ -1221,13 +1215,7 @@ internal object IntegrityCheckingUniffiLib : Library {
         if (uniffi_mobile_signer_ffi_checksum_func_check_mnemonic() != 19347.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
-        if (uniffi_mobile_signer_ffi_checksum_func_compute_vault_address() != 3897.toShort()) {
-            throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-        }
         if (uniffi_mobile_signer_ffi_checksum_func_compute_vault_address_multisig() != 45992.toShort()) {
-            throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-        }
-        if (uniffi_mobile_signer_ffi_checksum_func_derive_borrower_pubkey() != 16439.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_fetch_btc_thb() != 42524.toShort()) {
@@ -1300,9 +1288,6 @@ internal object IntegrityCheckingUniffiLib : Library {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_scan_wallets() != 29092.toShort()) {
-            throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-        }
-        if (uniffi_mobile_signer_ffi_checksum_func_sign_psbt() != 37769.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_wallet_balance() != 63633.toShort()) {
@@ -1405,13 +1390,7 @@ internal object IntegrityCheckingUniffiLib : Library {
     external fun uniffi_mobile_signer_ffi_checksum_func_check_mnemonic(
     ): Short
     @JvmStatic
-    external fun uniffi_mobile_signer_ffi_checksum_func_compute_vault_address(
-    ): Short
-    @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_compute_vault_address_multisig(
-    ): Short
-    @JvmStatic
-    external fun uniffi_mobile_signer_ffi_checksum_func_derive_borrower_pubkey(
     ): Short
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_fetch_btc_thb(
@@ -1484,9 +1463,6 @@ internal object IntegrityCheckingUniffiLib : Library {
     ): Short
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_scan_wallets(
-    ): Short
-    @JvmStatic
-    external fun uniffi_mobile_signer_ffi_checksum_func_sign_psbt(
     ): Short
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_wallet_balance(
@@ -1728,22 +1704,9 @@ internal object UniffiLib : Library {
         uniffiCallStatus: UniffiRustCallStatus,
     ): RustBufferByValue
     @JvmStatic
-    external fun uniffi_mobile_signer_ffi_fn_func_compute_vault_address(
-        `borrowerPubkey`: RustBufferByValue,
-        `platformPubkey`: RustBufferByValue,
-        `lenderPubkey`: RustBufferByValue,
-        uniffiCallStatus: UniffiRustCallStatus,
-    ): RustBufferByValue
-    @JvmStatic
     external fun uniffi_mobile_signer_ffi_fn_func_compute_vault_address_multisig(
         `xpubs`: RustBufferByValue,
         `threshold`: Byte,
-        uniffiCallStatus: UniffiRustCallStatus,
-    ): RustBufferByValue
-    @JvmStatic
-    external fun uniffi_mobile_signer_ffi_fn_func_derive_borrower_pubkey(
-        `accountXpub`: RustBufferByValue,
-        `index`: Int,
         uniffiCallStatus: UniffiRustCallStatus,
     ): RustBufferByValue
     @JvmStatic
@@ -1917,12 +1880,6 @@ internal object UniffiLib : Library {
     external fun uniffi_mobile_signer_ffi_fn_func_scan_wallets(
         `kind`: RustBufferByValue,
     ): Long
-    @JvmStatic
-    external fun uniffi_mobile_signer_ffi_fn_func_sign_psbt(
-        `psbtJson`: RustBufferByValue,
-        `borrowerPubkey`: RustBufferByValue,
-        uniffiCallStatus: UniffiRustCallStatus,
-    ): RustBufferByValue
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_fn_func_wallet_balance(
         `descriptor`: RustBufferByValue,
@@ -5274,23 +5231,6 @@ public actual fun `checkMnemonic`(`words`: List<kotlin.String>): MnemonicCheck {
 }
 
 /**
- * MOCK, legacy three-party (borrower/platform/lender) 2-of-3 lending vault.
- * Returns `"tb1q"` + hex of a Rust `DefaultHasher` digest: not a Bitcoin
- * address, and not stable across Rust releases. For a real address use
- * `compute_vault_address_multisig`.
- */
-public actual fun `computeVaultAddress`(`borrowerPubkey`: kotlin.String, `platformPubkey`: kotlin.String, `lenderPubkey`: kotlin.String): kotlin.String {
-    return FfiConverterString.lift(uniffiRustCall { uniffiRustCallStatus ->
-        UniffiLib.uniffi_mobile_signer_ffi_fn_func_compute_vault_address(
-            FfiConverterString.lower(`borrowerPubkey`),
-            FfiConverterString.lower(`platformPubkey`),
-            FfiConverterString.lower(`lenderPubkey`),
-            uniffiRustCallStatus,
-        )
-    })
-}
-
-/**
  * First receive address of a `threshold`-of-`xpubs.len()` P2WSH multisig: address
  * 0 of vault-core's sorted-multisig descriptor over `<xpub>/0/<index>` for every key.
  *
@@ -5310,20 +5250,6 @@ public actual fun `computeVaultAddressMultisig`(`xpubs`: List<kotlin.String>, `t
         UniffiLib.uniffi_mobile_signer_ffi_fn_func_compute_vault_address_multisig(
             FfiConverterSequenceString.lower(`xpubs`),
             FfiConverterUByte.lower(`threshold`),
-            uniffiRustCallStatus,
-        )
-    })
-}
-
-/**
- * MOCK. vault-core's `derive_child_pubkey` is a format string: this returns
- * `"{account_xpub}/m/48'/0'/0'/2'/{index}"`, not a public key.
- */
-public actual fun `deriveBorrowerPubkey`(`accountXpub`: kotlin.String, `index`: kotlin.UInt): kotlin.String {
-    return FfiConverterString.lift(uniffiRustCall { uniffiRustCallStatus ->
-        UniffiLib.uniffi_mobile_signer_ffi_fn_func_derive_borrower_pubkey(
-            FfiConverterString.lower(`accountXpub`),
-            FfiConverterUInt.lower(`index`),
             uniffiRustCallStatus,
         )
     })
@@ -5790,21 +5716,6 @@ public actual suspend fun `scanWallets`(`kind`: WalletKind): List<FoundWallet> {
         // Error FFI converter
         BleExceptionErrorHandler,
     )
-}
-
-/**
- * MOCK. Returns `"MOCK_SIG[{loan_id}:{output count}:{borrower_pubkey}]"`. Signs
- * nothing and runs no policy check (`PolicyEngine::authorize` is not called).
- */
-@Throws(MobileSignerException::class)
-public actual fun `signPsbt`(`psbtJson`: kotlin.String, `borrowerPubkey`: kotlin.String): kotlin.String {
-    return FfiConverterString.lift(uniffiRustCallWithError(MobileSignerExceptionErrorHandler) { uniffiRustCallStatus ->
-        UniffiLib.uniffi_mobile_signer_ffi_fn_func_sign_psbt(
-            FfiConverterString.lower(`psbtJson`),
-            FfiConverterString.lower(`borrowerPubkey`),
-            uniffiRustCallStatus,
-        )
-    })
 }
 
 /**

@@ -1219,7 +1219,8 @@ public sealed class MnemonicCheck {
 public sealed class MobileSignerException(message: String): kotlin.Exception(message) {
     
     /**
-     * `sign_psbt` input is not a JSON `vault_core::psbt::UnsignedPsbt`.
+     * A hot-wallet, wallet-file, payment, Esplora or Bluetooth call refused its input or failed.
+     * Named for the removed `sign_psbt` mock; the app matches on the `invalid PSBT json: ` prefix.
      */
     public class InvalidPsbtJson(message: String) : MobileSignerException(message)
     
@@ -1627,14 +1628,6 @@ public expect fun `chainUseNode`(`choice`: NodeChoice, `network`: KeyNetwork)
 public expect fun `checkMnemonic`(`words`: List<kotlin.String>): MnemonicCheck
 
 /**
- * MOCK, legacy three-party (borrower/platform/lender) 2-of-3 lending vault.
- * Returns `"tb1q"` + hex of a Rust `DefaultHasher` digest: not a Bitcoin
- * address, and not stable across Rust releases. For a real address use
- * `compute_vault_address_multisig`.
- */
-public expect fun `computeVaultAddress`(`borrowerPubkey`: kotlin.String, `platformPubkey`: kotlin.String, `lenderPubkey`: kotlin.String): kotlin.String
-
-/**
  * First receive address of a `threshold`-of-`xpubs.len()` P2WSH multisig: address
  * 0 of vault-core's sorted-multisig descriptor over `<xpub>/0/<index>` for every key.
  *
@@ -1650,12 +1643,6 @@ public expect fun `computeVaultAddress`(`borrowerPubkey`: kotlin.String, `platfo
  */
 @Throws(MobileSignerException::class)
 public expect fun `computeVaultAddressMultisig`(`xpubs`: List<kotlin.String>, `threshold`: kotlin.UByte): kotlin.String
-
-/**
- * MOCK. vault-core's `derive_child_pubkey` is a format string: this returns
- * `"{account_xpub}/m/48'/0'/0'/2'/{index}"`, not a public key.
- */
-public expect fun `deriveBorrowerPubkey`(`accountXpub`: kotlin.String, `index`: kotlin.UInt): kotlin.String
 
 /**
  * Baht per bitcoin from Bitkub, or from CoinGecko when Bitkub fails or answers nonsense.
@@ -1892,13 +1879,6 @@ public expect fun `restoreSoftwareMultisigKey`(`mnemonicWords`: List<kotlin.Stri
  */
 @Throws(BleException::class, kotlin.coroutines.cancellation.CancellationException::class)
 public expect suspend fun `scanWallets`(`kind`: WalletKind): List<FoundWallet>
-
-/**
- * MOCK. Returns `"MOCK_SIG[{loan_id}:{output count}:{borrower_pubkey}]"`. Signs
- * nothing and runs no policy check (`PolicyEngine::authorize` is not called).
- */
-@Throws(MobileSignerException::class)
-public expect fun `signPsbt`(`psbtJson`: kotlin.String, `borrowerPubkey`: kotlin.String): kotlin.String
 
 /**
  * The confirmed + mempool balance of the wallet `descriptor` describes, by the sync a read of it within ten seconds
