@@ -1,6 +1,6 @@
 # mebit Wallet — แผนเริ่มพัฒนา (MVP Build Plan)
 
-เอกสารนี้สรุปข้อสรุปเรื่อง stack และลำดับการพัฒนา หลังตัดสินใจว่า**ขา Wallet/Custody คือสิ่งที่ต้องทำก่อนขาอื่น** (ก่อน buy-sell และ lending) ต่อจาก `07-product-vision-mebit.md` และสเปคเทคนิคใน `08-multisig-wallet-spec.md`
+เอกสารนี้สรุปข้อสรุปเรื่อง stack และลำดับการพัฒนา หลังตัดสินใจว่า**ขา Wallet/Custody คือสิ่งที่ต้องทำก่อนขาอื่น** (ก่อน buy-sell) ต่อจาก `07-product-vision-mebit.md` และสเปคเทคนิคใน `08-multisig-wallet-spec.md`
 
 ---
 
@@ -62,11 +62,11 @@ Ledger, Coldcard, BitBox02, การรองรับ USB ทั้งหม�
 
 ### Phase 2 — ใส่ UI เต็มตามดีไซน์ที่ยืนยันแล้ว
 
-ใช้ Penpot Organize และ Organize · Design System เป็น source of truth สำหรับ UI ปัจจุบัน: ทำให้ครบ 7 user flows ได้แก่ Onboarding, Import existing seed, Add key · keyring, Create vault, Single-sig wallet, Vault send (multisig), และ Error & edge states. Inventory มี 105 screen boards, 378 navigate-to interactions และ 99 boards reachable จาก flow starts; แยก 6 boards ที่ยังเข้าไม่ถึงไว้เป็น coverage backlog (ดู docs/design-notes.md). เลิกใช้รายการ 11 หน้าจอจาก Claude Design เป็นขอบเขต Phase 2 เพราะเป็นต้นแบบ lending รุ่นก่อน.
+ใช้ Penpot Organize และ Organize · Design System เป็น source of truth สำหรับ UI ปัจจุบัน: ทำให้ครบ 7 user flows ได้แก่ Onboarding, Import existing seed, Add key · keyring, Create vault, Single-sig wallet, Vault send (multisig), และ Error & edge states. Inventory มี 105 screen boards, 378 navigate-to interactions และ 99 boards reachable จาก flow starts; แยก 6 boards ที่ยังเข้าไม่ถึงไว้เป็น coverage backlog (ดู docs/design-notes.md). เลิกใช้รายการ 11 หน้าจอจาก Claude Design เป็นขอบเขต Phase 2 เพราะเป็นต้นแบบรุ่นก่อน.
 
-### Phase 3 — advanced policy + เชื่อมขา lending
+### Phase 3 — advanced policy
 
-เติม timelock fallback, decaying multisig (miniscript), Taproot (phase 2 ของ `08`), แล้วย้อนไปต่อกับ vault-core ของขา lending (`01-06`)
+เติม timelock fallback, decaying multisig (miniscript), Taproot (phase 2 ของ `08`)
 
 ## 6. สิ่งที่ยังไม่ล็อก
 

@@ -1,6 +1,6 @@
 ---
 name: design-tokens
-description: Quick reference to the mebit/Mapboss design tokens (colors, type, radii, shadows) and where the full borrower-app design reference lives. Use when building any UI for mobile-signer-ffi's demo app, or any other screen/dashboard in this project that should look on-brand.
+description: Quick reference to the mebit/Mapboss design tokens (colors, type, radii, shadows) and where the full app design reference lives. Use when building any UI for mobile-signer-ffi's demo app, or any other screen/dashboard in this project that should look on-brand.
 ---
 
 # mebit design tokens
@@ -13,7 +13,7 @@ The brand palette (Orbit Navy `#002B49`, Mercury Gold `#FFBD59`, and the rest) i
 
 ## Type
 
-The app uses Penpot's typefaces: **Noto Sans Thai** (OFL, Thai with Latin) for text and **Montserrat Bold** for the large Amount and Balance numbers. `--font-display`, `--font-body` and `--font-label` resolve to Noto Sans Thai, and `--font-amount` to Montserrat. The files are in `design-reference/fonts/`. Compose loads `Res.font.noto_sans_thai` through the theme and `Res.font.montserrat_bold` through `amountFontFamily()`. Thai carries substance; English is reserved for uppercase signposting labels (e.g. "LOAN DASHBOARD", "LTV").
+The app uses Penpot's typefaces: **Noto Sans Thai** (OFL, Thai with Latin) for text and **Montserrat Bold** for the large Amount and Balance numbers. `--font-display`, `--font-body` and `--font-label` resolve to Noto Sans Thai, and `--font-amount` to Montserrat. The files are in `design-reference/fonts/`. Compose loads `Res.font.noto_sans_thai` through the theme and `Res.font.montserrat_bold` through `amountFontFamily()`. Thai carries substance; English is reserved for uppercase signposting labels.
 
 ## Radii & shadows
 
@@ -21,6 +21,5 @@ The app uses Penpot's typefaces: **Noto Sans Thai** (OFL, Thai with Latin) for t
 
 ## Before building a new screen
 
-1. Check `docs/design-notes.md` — the screen you need may already exist as one of the three explored variants (Home, risk display, borrow-input all have three each).
-2. Reuse the worked numeric example (0.412 BTC, ฿350,000 loan, 16.3% LTV, ฿3,125,000 liquidation price) as fixture/demo data so screens are comparable across the app.
-3. Remember: liquidation price is always **derived** from LTV + collateral + loan amount, never a typed/hardcoded number — see the correction documented in `docs/design-notes.md`.
+1. Check the Penpot `Organize` page first. `docs/design-notes.md` maps its flows, so the screen you need may already exist as a board.
+2. Take tokens from `Organize · Design System`, `docs/DESIGN.md` and `design-reference/colors_and_type.css`.

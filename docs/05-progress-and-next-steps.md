@@ -2,15 +2,16 @@
 
 > อัปเดตล่าสุด: 2026-09-30 — เอกสารนี้เป็น living document ทีมควรอัปเดตทุกครั้งที่มี milestone ใหม่ อย่าปล่อยให้ล้าสมัยจนไม่ตรงกับโค้ดจริง (ตรวจสอบกับ `git log`/โค้ดจริงก่อนเชื่อว่าสถานะยังถูกต้อง)
 
-ภาพรวม ณ ตอนนี้: ทุกโมดูลมี **skeleton ที่ compile ผ่าน มี test ผ่าน และรันได้จริง** แต่ยังเป็นระบบจำลอง (mock) แทบทั้งหมด — ยังไม่มีการเชื่อมต่อ Bitcoin จริง, testnet จริง, หรือการเชื่อมต่อระหว่าง service แบบครบวงจร นี่คือจุดเริ่มต้นสำหรับทีม capstone ให้เข้ามาต่อยอดตาม timeline ใน [`00-capstone-brief.md`](00-capstone-brief.md) §4
+ภาพรวม ณ ตอนนี้: ทุกโมดูลมี **skeleton ที่ compile ผ่าน มี test ผ่าน และรันได้จริง** แต่ยังเป็นระบบจำลอง (mock) แทบทั้งหมด — ยังไม่มีการเชื่อมต่อ Bitcoin จริง, testnet จริง, หรือการเชื่อมต่อระหว่าง service แบบครบวงจร นี่คือจุดเริ่มต้นสำหรับทีม capstone ให้เข้ามาต่อยอด
+
+> อัปเดต 2026-12-11: ขา lending (`custody-service`, `lender-signer-cli`, `monitor-service`, โมดูล `psbt` และ `policy` ของ `vault-core` และ mock สามตัวของ `mobile-signer-ffi`) ถูกถอดออกแล้ว สถานะและสิ่งที่ต้องทำของขานี้อยู่ที่ git tag `lending-archive-2026-12-11`
 
 ---
 
 ## 1. vault-core (คนที่ 1-2) — จุดวิกฤตของโปรเจกต์
 
 **สถานะปัจจุบัน**
-- มี skeleton ครบ 4 ส่วน (`descriptor`, `derivation`, `psbt`, `policy`) เขียนด้วย Rust ล้วน — **ภายในยังเป็น String/struct จำลอง** แทน pubkey, descriptor, PSBT (ยังไม่ได้เปลี่ยนมาใช้ type จริงจาก `bitcoin`/`miniscript`)
-- `policy::PolicyEngine` เป็นส่วนที่ "จริง" ที่สุดในตอนนี้: บังคับ default-deny, ตรวจ address/amount/loan ตรงกันเป๊ะ มี unit test แบบ adversarial ผ่านครบ (ปฏิเสธ output ผิด, จำนวนผิด, loan ผิด, และเคสที่มี output ถูกต้องปนกับ output แอบขโมยมูลค่า)
+- `descriptor` (`build_multisig_descriptor`, `build_multisig_descriptor_on`, `derive_address_at`) และ `derivation` (`derive_account_xpub`) ใช้ type จริงจาก `bitcoin`/`miniscript`
 - **2026-08-25 — ก้าวแรกของ wallet-first pivot (M-of-N ใครก็ได้ แทน 2-of-3 role คงที่)**: เปิดใช้ `bitcoin = "0.32"` / `miniscript = "12"` ใน `Cargo.toml` แล้ว และเพิ่ม 2 module ใหม่คู่กับของเดิมโดย**ไม่แตะ logic เดิมเลย** — `keys` (data model กลาง: `VaultKey`, `KeySourceType`, `HwVendor` ใช้ `bitcoin::bip32::{Fingerprint, Xpub}` ของจริง) และ `hw` (placeholder เปล่า รอ Jade/Trezor client)
 - **2026-09-30 — Jade ผ่าน BLE (No.4) เสร็จ** (เจ้าของ: **@phoovich** — งานของ wallet-first pivot ที่ไม่อยู่ในแผนแบ่งงาน 4 คนเดิม): `hw::jade::JadeSession` คือ protocol CBOR-RPC ของ Jade ล้วนๆ ไม่มี I/O — ทำ request/reply, ประกอบ reply ที่มาเป็นท่อนๆ, ขอ PSBT ที่เซ็นแล้วทีละท่อนด้วย `get_extended_data`, ส่งต่อ pinserver และตรวจว่า PSBT ที่ได้กลับมาเพิ่มแค่ลายเซ็นที่ถูกต้องของ Jade — ส่วน BLE อยู่ใน crate ใหม่ `jade-ble` (ใช้ `btleplug`) ทดสอบด้วย fake Jade ที่ทำตามกฎ firmware และกับเครื่องจริง (ดูบันทึกด้านล่าง)
 - รวม 48 test ของ `vault-core` ผ่านหมด ณ 2026-10-01 (23 ใน `hw::jade`) + 6 ใน `jade-ble` — compile, clippy (`-D warnings`), rustdoc และ `cargo fmt` ของสอง crate นี้สะอาด
@@ -47,12 +48,7 @@
 - [ ] `keys`: เพิ่มฟังก์ชัน derive จริง (ตอนนี้มีแค่ type) + ตัดสินใจว่า `derivation_path` ควรเป็น `String` หรือ `bitcoin::bip32::DerivationPath` — **รอ @munich** (เอกสาร `08-multisig-wallet-spec.md` ยังไม่อยู่ใน repo) (อัปเดต 2026-12-11: `keys` derive จริงจาก BIP-39 ถึง account xpub แล้ว และ `08-multisig-wallet-spec.md` อยู่ใน repo แล้ว ที่ค้างคือเปลี่ยน `derivation_path` จาก `String` เป็น `DerivationPath` ตามมติใน `04` ข้อ 10)
 - [x] `hw`: Jade client ผ่าน **BLE** (ไม่ใช่ QR — Jade Core ไม่มีกล้อง) — No.4, เจ้าของ @phoovich (2026-09-30)
 - [ ] `hw`: Trezor Safe 7 (BLE) client — No.5: โค้ดและ test เสร็จ และผ่าน hardware checklist แล้ว (2026-10-01) เหลือแค่จอยืนยันการเชื่อมต่อหลัง restart (HW-13 ยังสรุปไม่ได้) — ดู README ของ `trezor-ble`
-- [ ] `descriptor`: สร้าง P2WSH 2-of-3 multisig descriptor จริงจาก pubkey จริงของ 3 ฝ่าย
-- [ ] `derivation`: derive child pubkey จริงตาม BIP-48 (`m/48'/0'/0'/2'`) จาก account xpub
-- [ ] `psbt`: สร้าง/parse PSBT จริงด้วย `bitcoin::Psbt`
-- [ ] `policy`: ย้าย logic เดิม (ที่ทดสอบผ่านแล้ว) มาทำงานกับ PSBT จริง — คงหลักการ default-deny ไว้เหมือนเดิม
-- [ ] เพิ่ม adversarial test เพิ่มสำหรับ PSBT จริง: fee manipulation, replay, partial-spend สำหรับ liquidation
-- [ ] เทอม 2: รองรับ liquidation flow แบบเต็ม (ขายบางส่วน + คำนวณ change)
+- [x] `descriptor`: สร้าง P2WSH M-of-N `sortedmulti` descriptor จริงจาก xpub จริง (`build_multisig_descriptor`)
 - [ ] เทอม 2 สัปดาห์ 13-14: security review แบบ adversarial ร่วมกันทั้งทีม
 
 ### บันทึกการทดสอบกับ Jade Core จริง (2026-09-30)
@@ -149,31 +145,11 @@
 
 ---
 
-## 2. custody-service (คนที่ 3 — ร่วมกับ lender-signer-cli + monitor-service)
+## 2. mobile-signer-ffi (คนที่ 4)
 
 **สถานะปัจจุบัน**
-- มี REST server จริงด้วย axum รันได้จริงที่ `127.0.0.1:8080` (ทดสอบด้วย curl แล้วใช้งานได้)
-- มี state machine ของ signing request ครบ (`created → awaiting_borrower_sig → awaiting_lender_sig → broadcast → confirmed`) และเป็น **idempotent จริง** (advance ซ้ำที่ confirmed ไม่พังไม่ error)
-- ใช้ `vault-core::policy::SigningReason` ร่วมกันแล้ว (พิสูจน์ว่า dependency เชื่อมกันจริง)
-- เก็บข้อมูลใน memory (`HashMap` ธรรมดา) — **ยังไม่มี Postgres**, ยังไม่มี auth, ยังไม่เชื่อม HSM/KMS
-
-**สิ่งที่ต้องทำทั้งหมด**
-- [ ] ออกแบบ API spec แบบเต็มสำหรับให้ NestJS Loan Service เรียกใช้จริง
-- [ ] เปลี่ยนจาก in-memory store เป็น Postgres ผ่าน `sqlx` (dep คอมเมนต์ไว้แล้ว) + migration + unique constraint กันการประมวลผลซ้ำ (`loan_index`)
-- [ ] เก็บ mapping loan ↔ vault descriptor จริง (รอ `vault-core::build_descriptor` เวอร์ชันจริง)
-- [ ] เชื่อม mock HSM/KMS สำหรับคีย์ฝั่งแพลตฟอร์ม
-- [ ] เพิ่ม endpoint รับ trigger จาก `monitor-service` (ตอนนี้ยังไม่มีเลย)
-- [ ] เพิ่ม auth ระหว่าง service (ตอนนี้เปิดกว้างไม่มีการยืนยันตัวตนใดๆ)
-- [ ] integration test กับ vault-core บน Bitcoin testnet จริง
-- [ ] เทอม 2: รองรับ liquidation state
-
----
-
-## 3. mobile-signer-ffi (คนที่ 4)
-
-**สถานะปัจจุบัน**
-- **ขอบเขตขยายใหญ่ขึ้นจากเดิม** ตามดีไซน์ล่าสุด (ดู `01-architecture.md`'s "mobile-signer-ffi is two wallets in one app" และ `04-open-items.md` ข้อ 2/9) โมดูลนี้ต้องเป็นทั้ง (ก) hot wallet single-sig จริงสำหรับ BTC ที่ยัง free และ (ข) vault signer multisig ที่ห่อ vault-core (ของเดิม) **ตอนนี้มีโค้ดทั้งสองเลเยอร์แล้ว** โดย (ก) เขียนเองและไม่ได้ใช้ `bdk` ที่เอกสารแนะนำ ดูรายละเอียดด้านล่าง
-- โค้ดฝั่ง vault signer ใน `rust/src/lib.rs` **ตั้งแต่ 2026-10-20 เปิดให้ Kotlin เรียกผ่าน UniFFI แล้ว** (`#[uniffi::export]`, uniffi `=0.29.4`): `derive_borrower_pubkey`, `compute_vault_address` และ `sign_psbt` ซึ่งทั้งสามตัวยังต่อกับ mock ของ `vault-core` (`sign_psbt` ยังเป็น mock signature) กับฟังก์ชันใหม่ `compute_vault_address_multisig(xpubs, threshold)` ที่เรียก `build_multisig_descriptor` และ `derive_address_at` ของ `vault-core` จริงและได้ address จริง (index 0, network ดูจาก prefix ของ xpub) มี 17 test ผ่าน (เดิม 5) Kotlin binding อยู่ในโมดูลใหม่ `app/mobileSignerFfi` ที่สร้างด้วย Gobley 0.3.7 ผ่าน `scripts/ffi.sh` `shared` ขึ้นกับโมดูลนี้ และหน้าจอเรียกใช้ผ่านโค้ดใน `shared` แล้ว เช่น `VaultDraft.kt` เรียก `computeVaultAddressMultisig` และ `SeedFfi.kt` เรียกฟังก์ชันตรวจ 24 คำ
+- โมดูลนี้เป็นทั้ง (ก) hot wallet single-sig จริง และ (ข) vault signer multisig ที่ห่อ vault-core (ดู `04-open-items.md` ข้อ 2/9) **ตอนนี้มีโค้ดทั้งสองเลเยอร์แล้ว** โดย (ก) เขียนเองและไม่ได้ใช้ `bdk` ที่เอกสารแนะนำ ดูรายละเอียดด้านล่าง
+- โค้ดฝั่ง vault signer ใน `rust/src/lib.rs` **ตั้งแต่ 2026-10-20 เปิดให้ Kotlin เรียกผ่าน UniFFI แล้ว** (`#[uniffi::export]`, uniffi `=0.29.4`): `compute_vault_address_multisig(xpubs, threshold)` ที่เรียก `build_multisig_descriptor` และ `derive_address_at` ของ `vault-core` จริงและได้ address จริง (index 0, network ดูจาก prefix ของ xpub) Kotlin binding อยู่ในโมดูลใหม่ `app/mobileSignerFfi` ที่สร้างด้วย Gobley 0.3.7 ผ่าน `scripts/ffi.sh` `shared` ขึ้นกับโมดูลนี้ และหน้าจอเรียกใช้ผ่านโค้ดใน `shared` แล้ว เช่น `VaultDraft.kt` เรียก `computeVaultAddressMultisig` และ `SeedFfi.kt` เรียกฟังก์ชันตรวจ 24 คำ
 - **ตั้งแต่ 2026-10-26 `rust/src/hot_wallet.rs` เป็นเลเยอร์ hot wallet** เป็นกระเป๋า BIP-84 (P2WPKH) ที่เขียนเองบน crate `bitcoin` กับ `bip39` ไม่ได้ใช้ `bdk` และคุยกับ Esplora ของ testnet4 ผ่าน `ureq` โดยลองโหนดของผู้ใช้เองก่อนเมื่อ build ได้ host จาก `esplora-host.local` แล้วจึงลอง blockstream.info และ mempool.space ฟังก์ชันที่ export ผ่าน UniFFI ได้แก่ `hot_wallet_snapshot` (ยอดรวมกับยอดที่ใช้จ่ายได้) `hot_wallet_history` `hot_receive_address` `hot_fee_tiers` (อัตราค่าธรรมเนียมจริงจากโหนด) `hot_prepare_send_at_rate` กับ `hot_prepare_send_all` (เซ็นแล้วถือไว้ ยังไม่ส่ง) `hot_broadcast` `hot_tx_detail` (รายละเอียดธุรกรรมหนึ่งรายการ) และ `is_valid_address` แอปเรียกใช้ผ่าน `SendSession.kt` ส่วนที่ยังไม่มีคือ Electrum และ PSBT แบบ watch-only เพราะกระเป๋าเซ็นธุรกรรมจาก 24 คำในเครื่องโดยตรง
 - **ตั้งแต่ 2026-10-21 `rust/` มี export Bluetooth แบบ async สำหรับ Jade และ Trezor Safe 7 ด้วย** (`scan_wallets`, `WalletLink` ที่มี `connect`, `info`, `disconnect`) ใช้ `jade-ble` และ `trezor-ble` ตรงๆ บน btleplug 0.13.3 ผลทดสอบบนเครื่องจริงอยู่ในหัวข้อ "บันทึกการทดสอบ Bluetooth บน KMP app" ด้านล่าง
 - `app/` เป็นโปรเจกต์ Kotlin Multiplatform กับ Compose Multiplatform ตั้งแต่ commit `346aeb2` (2026-10-13) ซึ่งแทนแอป Expo React Native เดิม โมดูล `shared` มีโค้ด UI และ logic ของทั้ง Android และ iOS ส่วน `androidApp` กับ `iosApp` เป็นแค่ตัวเปิดแอป build และรันด้วย `./kotlin` (ดูหัวข้อ The mobile app ใน `mobile-signer-ffi/README.md`)
@@ -187,12 +163,8 @@
 - [x] Bluetooth สำหรับ Jade และ Trezor Safe 7 ใน KMP app (2026-10-21): export async ผ่าน UniFFI, เพิ่ม guard ใน `jade-ble` และ `trezor-ble` ให้การสแกนและลิงก์ที่ยังไม่เสร็จถูกปล่อยเมื่อยกเลิก, ตั้งค่าสิทธิ์ iOS (`NSBluetoothAlwaysUsageDescription`) และ Android (API 31+ ขอ `BLUETOOTH_SCAN` กับ `BLUETOOTH_CONNECT`), และโพรบสำหรับตรวจบนเครื่อง **ทดสอบกับ Jade จริงบน iPhone 15, Galaxy S25 FE (Android 16) และ POCO X3 NFC (Android 11) แล้ว ส่วน Trezor Safe 7 ผ่านบน iPhone 15 และ POCO X3 NFC (2026-10-23) แต่ยังไม่ได้ทดสอบบน Galaxy S25 FE** รายละเอียดอยู่ใน `mobile-signer-ffi/README.md` และ `04-open-items.md` ข้อ 29–34 รอบที่สอง (2026-10-21) แก้ช่องรั่วของ wrapper ที่ Gobley generate เมื่อเรียกจาก coroutine ที่ถูกยกเลิกแล้ว ด้วยแพตช์ใน `ffi.sh` กับ test `WalletLinkCancelTest` (ข้อ 31) และรันบน Galaxy S25 FE (หัวข้อด้านล่าง)
 - [x] ทดสอบ Trezor Safe 7 บน iPhone และ Android (สแกน, จับคู่ด้วยรหัส 6 หลัก, `info`, `cancel-connect:trezor`, MTU) — ผ่านบน iPhone 15 และ POCO X3 NFC (Android 11) เมื่อ 2026-10-23 (MTU 247 ทั้งสองเครื่อง) ดูหัวข้อ "บันทึกการทดสอบรอบสาม" ด้านล่าง ส่วน Galaxy S25 FE ยังไม่ได้ทดสอบกับ Safe 7
 - [ ] ลบโพรบฮาร์ดแวร์กับ hook ทั้งสอง (`04-open-items.md` ข้อ 34): เงื่อนไขของผู้ใช้ ("เก็บไว้จนกว่า Safe 7 ผ่าน") ผ่านแล้ว รอผู้ใช้ตัดสินใจ
-- [ ] เมื่อ `vault-core` เปลี่ยน mock เป็นของจริง (`build_descriptor`, `derive_child_pubkey`, การเซ็น PSBT): ให้ฟังก์ชัน 3 ตัวเดิมของ wrapper (`compute_vault_address`, `derive_borrower_pubkey`, `sign_psbt`) ใช้ของจริง — ตอนนี้ทั้งสามเปิดให้ Kotlin เรียกได้แล้วแต่ยังเป็น mock และ `vault-core` ยังเป็น "simplified skeleton" ตามหัวไฟล์ของมัน **อัปเดต 2026-12-11** ลบทั้งสามตัวออกจาก `mobile-signer-ffi` แล้ว เพราะแอปเป็น wallet-first และไม่ควรมีโค้ด lending อยู่ในแอปมือถือ ข้อนี้ไม่ต้องทำในแอปแล้ว
 - [ ] เชื่อม UI เข้ากับ native binding จริงทีละฟังก์ชัน (ทั้งฝั่ง hot wallet และ vault signer)
-- [ ] ทำ verification/challenge-response flow ตอนเปิด loan (ตรวจจับ pubkey derive ผิด) — **ยังไม่มีเลยตอนนี้**
-- [ ] เชื่อม UI margin-call/liquidation กับข้อมูลจริงจาก `monitor-service`/`custody-service` แทน mock
-- [ ] เชื่อม Receive/Borrow/Send flow กับ testnet จริงผ่าน node connectivity ของแอปเอง (ไม่ผ่าน backend) — ตรงกับ Definition of Done ข้อ 6 ใน `00-capstone-brief.md`
-- [ ] ถ้าเวลาไม่พอ: ใช้แนวทาง MVP-screens-ก่อน ตาม `00-capstone-brief.md` §3.3 (onboarding→success ก่อน, activity/portfolio/settings เป็น stretch goal)
+- [ ] เชื่อม Receive/Send flow กับ testnet จริงผ่าน node connectivity ของแอปเอง (ไม่ผ่าน backend)
 
 ### บันทึกการทดสอบ Bluetooth บน KMP app (2026-10-21)
 
@@ -353,42 +325,9 @@
 
 ---
 
-## 4. lender-signer-cli (คนที่ 3 — ร่วมกับ custody-service + monitor-service)
-
-**สถานะปัจจุบัน**
-- มี CLI จริงด้วย `clap`: `fetch` (ดึงข้อมูลจาก custody-service ผ่าน HTTP จริง — ทดสอบแล้วใช้ได้), `inspect` (อ่านไฟล์ PSBT JSON), `sign` (เขียนไฟล์ signed PSBT)
-- ใช้ `vault-core::psbt::UnsignedPsbt` เป็นรูปแบบไฟล์ร่วมกัน
-- `sign` ยังเป็น **mock signature** (string ปลอม ไม่ได้เซ็นจริง)
-
-**สิ่งที่ต้องทำทั้งหมด**
-- [ ] เชื่อมกับ `vault-core` จริงเพื่อเซ็น PSBT ด้วยคีย์จริงแบบ air-gapped
-- [ ] ออกแบบ transport mechanism ที่เป็น air-gapped จริง (ตอนนี้ `fetch` ต่อ HTTP ตรงๆ ซึ่งขัดกับหลักการ "offline/air-gapped" — ต้องคิดว่าจะย้ายข้อมูลข้ามเครื่องอย่างไร เช่น ไฟล์/QR code/USB)
-- [ ] ออกแบบ key management ฝั่งผู้ให้กู้ (เก็บ private key ที่ไหน ปลอดภัยแค่ไหน)
-- [ ] เทอม 2: รองรับเซ็น PSBT ของ liquidation แบบเต็ม
-
----
-
-## 5. monitor-service (คนที่ 3 — ร่วมกับ custody-service + lender-signer-cli)
-
-**สถานะปัจจุบัน**
-- มี `PriceFeed` trait + สูตร LTV/liquidation ที่ตรงกับฝั่ง mobile app เป๊ะ (ทดสอบแล้วเลข liquidation price ตรงกัน)
-- รันเป็น loop 5 tick พิมพ์สถานะ LTV ของ 3 loan ตัวอย่างออก console ได้จริง
-- ราคาเป็น **mock random walk** ไม่ใช่ราคาจริง, ยังไม่เชื่อม custody-service จริง (แค่ print ข้อความเตือน)
-
-**สิ่งที่ต้องทำทั้งหมด**
-- [ ] เชื่อม Esplora API จริง (public, MVP) แทน mock price feed — โครงสร้าง trait รองรับการสลับอยู่แล้ว
-- [ ] เปลี่ยนจาก one-shot loop เป็น scheduler ทำงานต่อเนื่อง (cron/interval)
-- [ ] ดึงรายการ loan ที่ active จริงจาก `custody-service` แทน mock 3 สัญญา
-- [ ] เชื่อม HTTP เรียก `custody-service` จริงเพื่อ trigger margin-call/liquidation (ต้องรอ custody-service เพิ่ม endpoint รับ trigger ก่อน)
-- [ ] เทอม 2: คำนวณจำนวน BTC ที่ต้องขายสำหรับ liquidation แบบเต็ม (ร่วมกับ vault-core)
-
----
-
 ## ภาพรวม: สิ่งที่ยังไม่ได้แตะเลยทั้งระบบ
 
-- **hot wallet ของ mobile-signer-ffi ยังไม่มี Electrum และ PSBT แบบ watch-only** ส่วนอื่นของเลเยอร์นี้มีโค้ดแล้วใน `rust/src/hot_wallet.rs` ดูรายละเอียดในหัวข้อ 3 ด้านบน
-- **Bitcoin testnet จริงของขา vault และ lending** ทั้งสองขายังเป็น mock หรือ in-memory เป็นส่วนใหญ่ และยังไม่เคยทดสอบบน testnet จริงแม้แต่ครั้งเดียว ส่วน hot wallet single-sig ส่งและรับเงินจริงบน testnet4 จาก iPhone 15 แล้วเมื่อ 2026-11-04 (เป็นเกณฑ์ข้อ 1 ใน Definition of Done ของ [`00-capstone-brief.md`](00-capstone-brief.md) §5)
-- **การเชื่อมต่อระหว่าง service จริง** — custody-service ↔ monitor-service ↔ lender-signer-cli ↔ mobile app ยังไม่มีเส้นเชื่อมไหนที่เป็นของจริงเลยนอกจาก lender-signer-cli fetch จาก custody-service ได้
-- **Auth/security ระหว่าง service** — ยังไม่มีเลย
-- **เอกสาร**: API spec แบบละเอียด, threat model ของ policy engine (ข้อ 5 ใน Definition of Done) ยังไม่ได้เขียน
+- **hot wallet ของ mobile-signer-ffi ยังไม่มี Electrum และ PSBT แบบ watch-only** ส่วนอื่นของเลเยอร์นี้มีโค้ดแล้วใน `rust/src/hot_wallet.rs` ดูรายละเอียดในหัวข้อ 2 ด้านบน
+- **Bitcoin testnet จริง** hot wallet single-sig ส่งและรับเงินจริงบน testnet4 จาก iPhone 15 แล้วเมื่อ 2026-11-04 และ Wallet หลายกุญแจส่งเงินจริงบน testnet4 แล้ว (`04-open-items.md` ข้อ 94)
+- **เอกสาร**: threat model ของการเซ็น PSBT ของ wallet หลายกุญแจ ยังไม่ได้เขียน
 - **CI** — ยังไม่ได้ตั้ง

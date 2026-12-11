@@ -58,4 +58,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Not mapped yet
 
-Lending / loan dashboard screens are out of Movie Page scope. Live HW unlock+xpub smoke needs a Jade or Safe 7 on BLE.
+Live HW unlock+xpub smoke needs a Jade or Safe 7 on BLE.

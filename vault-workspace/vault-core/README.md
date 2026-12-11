@@ -1,13 +1,13 @@
 # vault-core
 
-**Owners**: person 1 (descriptor + key derivation) and person 2 — `docs/00-capstone-brief.md` §3.6. Everyone else reads this crate; only these two write to it without a second reviewer.
+**Owners**: person 1 and person 2. Everyone else reads this crate; only these two write to it without a second reviewer.
 
 **Depends on**: nothing in this workspace. Everything else depends on this.
 
 ## Responsibilities
 
-- `descriptor` — the P2WSH `sortedmulti` descriptor of an M-of-N wallet from its keys' account xpubs, and its receive and change addresses
-- `derivation` — non-hardened `<change>/<index>` derivation beneath an account xpub
+- `descriptor` — `build_multisig_descriptor` / `build_multisig_descriptor_on` build the P2WSH M-of-N `wsh(sortedmulti(...))` descriptor over any number of xpubs for a `Branch` (receive `/0/*` or change `/1/*`); `derive_address_at` derives its address at an index
+- `derivation` — `derive_account_xpub` derives the `change/index` child of an account xpub as a `DerivedKey`
 - `keys` — shared key data model (`VaultKey`/`KeySourceType`/`HwVendor`) for the M-of-N wallet-first pivot; real `bitcoin::bip32` types, plus real BIP-39 → BIP-32 derivation (mnemonic → seed → account xpub)
 - `hw` — hardware-wallet clients, each a device protocol with no I/O inside. Owner: @phoovich (wallet-first pivot work, outside the 4-way split).
   - `hw::jade::JadeSession`: the Jade's CBOR-RPC protocol; BLE transport in the `jade-ble` crate.
@@ -24,4 +24,4 @@ Every other crate in this workspace (`mobile-signer-ffi`, `jade-ble`, `trezor-bl
 cargo test -p vault-core
 ```
 
-Everything here runs on real `bitcoin = "0.32"` / `miniscript = "13"` types. The lending modules (`psbt`, `policy` and the three-party descriptor) were removed and are archived at tag `lending-archive-2026-12-11`.
+Everything in the crate runs on real types: `bitcoin = "0.32"` and `miniscript = "13"`. The lending leg's three-party descriptor, `psbt` and `policy` modules were removed on 2026-12-11 and are archived at the git tag `lending-archive-2026-12-11`.
