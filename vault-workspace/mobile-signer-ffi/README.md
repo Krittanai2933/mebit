@@ -2,7 +2,7 @@
 
 **Owner**: person 4 — `docs/00-capstone-brief.md` §3.6.
 
-**Depends on**: `vault-core` for the vault-signer half. The generalized multisig API has landed and the Kotlin bindings expose it. The three-party functions still sit on `vault-core` mocks, and UI/UX work does not wait for either. The hot-wallet half is hand-written on the `bitcoin` and `bip39` crates and talks to Esplora over `ureq`. The docs recommend `bdk` (Bitcoin Dev Kit, Rust core) for it, and that choice is still open, see below.
+**Depends on**: `vault-core` for the vault-signer half. The generalized multisig API has landed and the Kotlin bindings expose it. The three-party lending mocks were removed from the mobile build on 2026-12-11 because the app is wallet-first, and UI/UX work does not wait on `vault-core`. The hot-wallet half is hand-written on the `bitcoin` and `bip39` crates and talks to Esplora over `ureq`. The docs recommend `bdk` (Bitcoin Dev Kit, Rust core) for it, and that choice is still open, see below.
 
 ## This is two wallets in one app
 
@@ -44,7 +44,7 @@ mobile-signer-ffi/
 cargo test -p mobile-signer-ffi
 ```
 
-The crate's UniFFI exports include the vault-signer functions `derive_borrower_pubkey`, `compute_vault_address`, `sign_psbt` and `compute_vault_address_multisig`, plus the Bluetooth exports described in [Bluetooth](#bluetooth-jade-and-trezor-safe-7). Its golden addresses are re-derived by `scripts/address_oracle.py`. The **hot-wallet half** is `rust/src/hot_wallet.rs`, which exports `hot_wallet_snapshot`, `hot_wallet_history`, `hot_tx_detail`, `hot_receive_address`, `hot_fee_tiers`, `hot_prepare_send_at_rate`, `hot_prepare_send_all`, `hot_broadcast` and `is_valid_address`, and, for a wallet the book describes by a descriptor, one key or several, `wallet_balance`, `wallet_snapshot`, `wallet_history` and `wallet_tx_detail`. It signs a payment and posts it in two calls, so the app can save its pay-twice guard in between. A described wallet's payment is one PSBT: `wallet_describe` (`rust/src/script.rs`) reads the wallet, and `wallet_draft`, `wallet_review`, `wallet_sign_with_words` and `wallet_finish` (`rust/src/spend.rs`) draft it, check it, sign it with a key kept on this phone and finish it for `hot_broadcast`. A several-key wallet moves in and out as a file through `rust/src/bsms.rs`: `wallet_file_read` takes a BIP-129 record, the app's older `.bsms` or one descriptor line and answers with an outcome (`Read`, `WrongNetwork`, `Unsupported`, `AddressMismatch` or `Unreadable`, never an error), `wallet_bsms_record` writes the BIP-129 record of a stored descriptor, and `wallet_descriptor_text` writes it with the multipath suffix and a checksum.
+The crate's UniFFI exports include the vault-signer function `compute_vault_address_multisig`, plus the Bluetooth exports described in [Bluetooth](#bluetooth-jade-and-trezor-safe-7). Its golden addresses are re-derived by `scripts/address_oracle.py`. The **hot-wallet half** is `rust/src/hot_wallet.rs`, which exports `hot_wallet_snapshot`, `hot_wallet_history`, `hot_tx_detail`, `hot_receive_address`, `hot_fee_tiers`, `hot_prepare_send_at_rate`, `hot_prepare_send_all`, `hot_broadcast` and `is_valid_address`, and, for a wallet the book describes by a descriptor, one key or several, `wallet_balance`, `wallet_snapshot`, `wallet_history` and `wallet_tx_detail`. It signs a payment and posts it in two calls, so the app can save its pay-twice guard in between. A described wallet's payment is one PSBT: `wallet_describe` (`rust/src/script.rs`) reads the wallet, and `wallet_draft`, `wallet_review`, `wallet_sign_with_words` and `wallet_finish` (`rust/src/spend.rs`) draft it, check it, sign it with a key kept on this phone and finish it for `hot_broadcast`. A several-key wallet moves in and out as a file through `rust/src/bsms.rs`: `wallet_file_read` takes a BIP-129 record, the app's older `.bsms` or one descriptor line and answers with an outcome (`Read`, `WrongNetwork`, `Unsupported`, `AddressMismatch` or `Unreadable`, never an error), `wallet_bsms_record` writes the BIP-129 record of a stored descriptor, and `wallet_descriptor_text` writes it with the multipath suffix and a checksum.
 
 ### Kotlin bindings (UniFFI and Gobley)
 
@@ -57,9 +57,6 @@ The package is `com.mebit.ffi.signer`.
 | Kotlin function | Result |
 |---|---|
 | `computeVaultAddressMultisig(xpubs: List<String>, threshold: UByte): String` | A real address. It is the first receive address of `wsh(sortedmulti(threshold, <xpub>/0/*, ...))`, built by `vault-core`. `xpub` keys give `bc1...` and `tpub` keys give `tb1...`. Throws `MobileSignerException`. |
-| `computeVaultAddress(borrowerPubkey: String, platformPubkey: String, lenderPubkey: String): String` | **Mock.** The three-party lending vault. Returns `tb1q` plus a hash from `vault-core`'s mock descriptor, which is not a Bitcoin address. |
-| `deriveBorrowerPubkey(accountXpub: String, index: UInt): String` | **Mock.** Returns `<accountXpub>/m/48'/0'/0'/2'/<index>`, which is not a public key. |
-| `signPsbt(psbtJson: String, borrowerPubkey: String): String` | **Mock.** Returns `MOCK_SIG[<loan_id>:<output count>:<borrowerPubkey>]`. It signs nothing and does not run the policy engine. Throws `MobileSignerException.InvalidPsbtJson` for JSON that is not an `UnsignedPsbt`. |
 
 `computeVaultAddressMultisig` always returns index 0 and takes the network from the key prefix, because its fixed two-argument signature has no room for either. Another index, the change chain or regtest needs a new function. `tpub` keys cover testnet, testnet4 and signet, which all give the same `tb1...` string. Regtest (`bcrt1...`) cannot be produced.
 
@@ -79,7 +76,7 @@ Every fallible function throws a subclass of `MobileSignerException`. The error 
 
 | Subclass | Thrown when | `message` |
 |---|---|---|
-| `InvalidPsbtJson` | `signPsbt` gets malformed JSON | `invalid PSBT json: ` followed by the `serde_json` text. The prefix is unchanged from before UniFFI. |
+| `InvalidPsbtJson` | the hot wallet, a described wallet's payment, a wallet file, Esplora or a Bluetooth call refuses its input or fails. The name is left from the `signPsbt` mock, removed on 2026-12-11 | `invalid PSBT json: ` followed by the reason. The app matches on this prefix. |
 | `InvalidXpub` | a key is not a base58 `xpub` or `tpub`, is longer than 120 characters, or is deeper than 253 levels | `key at index 1 is not a valid xpub or tpub: ` followed by the parser's text or the length, or `key at index 0 is too deep to derive addresses from: depth 254, the maximum is 253`. It never contains the key. |
 | `NetworkMismatch` | the list mixes `xpub` and `tpub` keys | `key at index 2 is for a different network than key at index 0 (xpub is mainnet, tpub is testnet)` |
 | `DuplicateXpub` | two keys share one public key | `key at index 2 is the same as key at index 0` |
