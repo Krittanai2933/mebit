@@ -1,17 +1,15 @@
 # mobile-signer-ffi
 
-**Owner**: person 4 — `docs/00-capstone-brief.md` §3.6.
+**Owner**: person 4.
 
-**Depends on**: `vault-core` for the vault-signer half. The generalized multisig API has landed and the Kotlin bindings expose it. The three-party lending mocks were removed from the mobile build on 2026-12-11 because the app is wallet-first, and UI/UX work does not wait on `vault-core`. The hot-wallet half is hand-written on the `bitcoin` and `bip39` crates and talks to Esplora over `ureq`. The docs recommend `bdk` (Bitcoin Dev Kit, Rust core) for it, and that choice is still open, see below.
+**Depends on**: `vault-core` for the vault-signer half. The generalized multisig API has landed and the Kotlin bindings expose it. The hot-wallet half is hand-written on the `bitcoin` and `bip39` crates and talks to Esplora over `ureq`. The docs recommend `bdk` (Bitcoin Dev Kit, Rust core) for it, and that choice is still open, see below.
 
 ## This is two wallets in one app
 
-The borrower's BTC is always either **free** (not pledged to any loan) or **pledged** (locked in a specific loan's 2-of-3 vault). That means this module is genuinely two layers, not one:
+1. **Hot wallet (single-sig)**. A real Bitcoin wallet: address generation, UTXO tracking, fee estimation, send/receive, its own node connectivity (Electrum/Esplora, not routed through a backend), and watch-only PSBT construction. **Recommended: build on `bdk` Rust core** rather than hand-rolling this — it supports all of the above natively. Do not use `bdk-rn`/`bdk-dart` wrappers (integration-testing-only as of July 2026).
+2. **Vault signer (multisig)**. An M-of-N wallet over keys on this phone, a Jade or a Trezor Safe 7: wrap `vault-core`'s descriptor and key derivation behind UniFFI, and draft, check and sign its PSBTs.
 
-1. **Hot wallet (single-sig)** — for free BTC. A real Bitcoin wallet: address generation, UTXO tracking, fee estimation, send/receive, its own node connectivity (Electrum/Esplora, not routed through the backend), and watch-only PSBT construction. **Recommended: build on `bdk` Rust core** rather than hand-rolling this — it supports all of the above natively. Do not use `bdk-rn`/`bdk-dart` wrappers (integration-testing-only as of July 2026).
-2. **Vault signer (multisig)** — for pledged BTC. The original scope: wrap `vault-core`'s key derivation and PSBT signing behind UniFFI.
-
-Both need to read as one balance on Home/Portfolio in the UI, but the key/signing logic stays clearly separated underneath — see `../../docs/01-architecture.md`'s "mobile-signer-ffi is two wallets in one app" section and `../../docs/04-open-items.md` (items 2 and 9) for the open questions here.
+Both read as one balance on Home in the UI, but the key/signing logic stays clearly separated underneath — see `../../docs/04-open-items.md` (items 2 and 9) for the open questions here.
 
 **Current status.** The vault-signer half, the hot-wallet half and Bluetooth for two hardware wallets have code. All three are callable from Kotlin through UniFFI, see [Kotlin bindings](#kotlin-bindings-uniffi-and-gobley) and [Bluetooth](#bluetooth-jade-and-trezor-safe-7). The hot-wallet half is `rust/src/hot_wallet.rs`, a hand-written BIP-84 wallet over testnet4 Esplora, not `bdk`. Whether to move it to `bdk` is still item 2 of `../../docs/04-open-items.md`. `../../docs/05-progress-and-next-steps.md` says what it does and what is left.
 
@@ -29,12 +27,12 @@ mobile-signer-ffi/
 ## Responsibilities
 
 - Hot wallet: transaction construction, send, receive, node connectivity, watch-only PSBT — see the wallet capability checklist in `../../docs/design-notes.md`
-- Vault signer: wrap `vault-core`'s key derivation and PSBT signing behind a UniFFI interface callable from Kotlin/Swift
-- Demo app covering all 12 screens from the design (see below) — but scope MVP screens first, the rest are stretch goals
+- Vault signer: wrap `vault-core`'s descriptor and key derivation, and the PSBT drafting and signing in `rust/src/spend.rs`, behind a UniFFI interface callable from Kotlin/Swift
+- The app, covering the Penpot Organize flows (`../../docs/09-wallet-mvp-buildplan.md`, Phase 2)
 
 ## Design reference — don't design from scratch
 
-`../../docs/design-notes.md` has the full screen list, multi-loan model, the hot-wallet requirement and capability checklist, worked numeric examples, and the three explored variants each for the Home screen, the risk display, and the borrow-amount input, distilled from the `mebit` mobile app design. `../../design-reference/` has the color/type tokens and fonts (no logo files yet, see `../../docs/04-open-items.md` item 106). Read both before wireframing.
+`../../docs/design-notes.md` has the Penpot Organize flows and the hot-wallet requirement and capability checklist. `../../design-reference/` has the color/type tokens and fonts (no logo files yet, see `../../docs/04-open-items.md` item 106). Read both before wireframing.
 
 ## Getting started
 

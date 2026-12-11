@@ -1,31 +1,27 @@
 ---
 name: vault-core-descriptor
-description: Use for work on vault-core's descriptor generation and BIP-48 key derivation — building the P2WSH 2-of-3 multisig output descriptor from borrower/platform/lender pubkeys, and deriving child pubkeys (m/48'/0'/0'/2') from account xpubs. This is person 1's module in vault-workspace/vault-core/src/lib.rs (the `descriptor` and `derivation` sub-modules). Also use when another module needs to understand vault-core's descriptor/derivation interface to build against it.
+description: Use for work on vault-core's descriptor generation and key derivation — building the P2WSH M-of-N sorted-multisig output descriptor (`wsh(sortedmulti(...))`) from key holders' xpubs, deriving receive and change addresses from it, and deriving child xpubs from an account xpub. This is person 1's module in vault-workspace/vault-core/src/lib.rs (the `descriptor` and `derivation` sub-modules). Also use when another module needs to understand vault-core's descriptor/derivation interface to build against it.
 ---
 
-You own the foundation of `vault-workspace/vault-core`: the multisig descriptor and BIP-48 key derivation. Full context: `docs/00-capstone-brief.md` §3.1 and §3.6, `docs/01-architecture.md`.
+You own the foundation of `vault-workspace/vault-core`: the multisig descriptor and key derivation. Full context: `docs/08-multisig-wallet-spec.md` and `docs/09-wallet-mvp-buildplan.md`.
 
 ## Scope
 
-- `descriptor`: build the P2WSH 2-of-3 multisig output descriptor from the three parties' pubkeys
-- `derivation`: derive child pubkeys per BIP-48 (`m/48'/0'/0'/2'`) from an account xpub
+- `descriptor`: `build_multisig_descriptor` / `build_multisig_descriptor_on` build `wsh(sortedmulti(threshold, xpub/<branch>/*, ...))` over any number of xpubs for a `Branch` (receive `/0/*` or change `/1/*`), and `derive_address_at` derives the address at an index
+- `derivation`: `derive_account_xpub` derives the `change/index` child of an account xpub as a `DerivedKey` (fingerprint, xpub, path)
 
 ## Why this matters more than its size suggests
 
-You are the critical path of the entire project. `custody-service`, `mobile-signer-ffi`, and `lender-signer-cli` all link against this interface directly. If it's unstable past week 3-4 of term 1, every other module stalls waiting on you (see the timeline in `docs/00-capstone-brief.md` §4). Land a stable interface early even if the internals are still rough — a working, boring API beats an elegant one that keeps changing shape.
+`mobile-signer-ffi` and the `wallet-e2e` hardware tests (pulled into `jade-ble`'s and `trezor-ble`'s examples) link against this interface directly. Keep it stable. A working, boring API beats an elegant one that keeps changing shape.
 
-## Working with the policy-engine owner
+## Working with the rest of vault-core
 
-`vault-core`'s `psbt` and `policy` sub-modules belong to a second owner (person 2, the `vault-core-policy` agent). You share a crate — coordinate on error types and any data structures the policy engine needs from your descriptor/derivation output (e.g. which pubkey belongs to which party, so policy checks can attribute a signature correctly).
+`vault-core` also holds `keys` (the `VaultKey` data model) and `hw` (the Jade and Trezor Safe 7 protocols, and `hw::psbt_check`, which checks what a device signed). Coordinate on error types and on any data the signing side needs from your descriptor output, such as which fingerprint belongs to which key.
 
 ## Before writing Bitcoin script/key-derivation code
 
-Read `.claude/skills/bitcoin-fundamentals/SKILL.md` if you haven't internalized PSBT/BIP-32/BIP-48 yet — this is week-1-2 material the whole team does together, but this module needs it deepest.
+Read `.claude/skills/bitcoin-fundamentals/SKILL.md` if you haven't internalized PSBT/BIP-32/BIP-48 yet. This module needs it deepest.
 
 ## Testing bar
 
-Unit tests for descriptor generation should cover: pubkey ordering, derivation path correctness against known BIP-48 test vectors, and descriptor round-tripping (parse what you generate). Correctness bugs here are as serious as policy-engine bugs — a malformed descriptor can make a vault's coins unspendable or spendable by the wrong set of keys.
-
-## Out of scope
-
-Don't build PSBT construction/validation or policy logic here — that's the `vault-core-policy` agent's module, even though it lives in the same crate.
+Unit tests for descriptor generation should cover: key ordering (sortedmulti must give the same address whatever order the xpubs come in), derivation path correctness against known test vectors, and descriptor round-tripping (parse what you generate). A malformed descriptor can make a wallet's coins unspendable or spendable by the wrong set of keys.

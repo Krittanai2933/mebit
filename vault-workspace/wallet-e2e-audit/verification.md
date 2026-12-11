@@ -32,6 +32,8 @@ These are not all end-to-end tests of the shipped application. Rust unit tests c
 
 > Update 2026-11-05. Commit `346aeb2` (2026-10-13) replaced the Expo app and its React Native UI with a Kotlin Multiplatform app that uses Compose Multiplatform, and `mockVault.ts` went with them. That app calls this Rust crate through the UniFFI bindings that `vault-workspace/mobile-signer-ffi/scripts/ffi.sh` generates, which Kotlin can call since 2026-10-20. The rest of this report keeps its 2026-10-18 results.
 
+> Update 2026-12-11. The lending leg was removed: `custody-service`, `lender-signer-cli`, `monitor-service`, and `vault-core`'s lending `psbt` and `policy` modules and mock helpers. It is archived at the git tag `lending-archive-2026-12-11`. The counts and results below were recorded before that and are kept as they were.
+
 The 181 workspace tests include six non-wallet service tests (two in `custody-service`, four in `monitor-service`); `lender-signer-cli` has no tests. The wallet-specific rows account for the other 175 tests.
 
 ## Recorded Jade single-sig testnet4 cases
