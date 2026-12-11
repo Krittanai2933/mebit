@@ -36,7 +36,6 @@ import com.mebit.app.data.Repost
 import com.mebit.app.data.SendDraft
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.amountCutLine
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.data.replacementQuestion
 import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.theme.MbBody

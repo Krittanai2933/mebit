@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.mebit.app.feature.send.thousands
 import com.mebit.ffi.signer.fetchBtcThb
 import kotlin.math.floor
 import kotlin.time.Clock

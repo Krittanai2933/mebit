@@ -66,6 +66,7 @@ import com.mebit.app.data.hardwareKind
 import com.mebit.app.data.hardwareSource
 import com.mebit.app.data.oneKeyPath
 import com.mebit.app.feature.onboarding.AddressTypeRows
+import com.mebit.app.feature.vault.Tick
 import com.mebit.app.rememberBluetoothSettingsOpener
 import com.mebit.app.rememberTestMode
 import com.mebit.app.ui.components.IssueBanner
@@ -547,19 +548,6 @@ private fun CodeField(code: String, onCode: (String) -> Unit) {
             }
         },
     )
-}
-
-/** A white check drawn corner to corner of its box: down to the low point a third in, then up to the far corner. */
-@Composable
-private fun Tick(modifier: Modifier) {
-    Canvas(modifier) {
-        val tick = Path().apply {
-            moveTo(0f, size.height * 0.5f)
-            lineTo(size.width * 0.35f, size.height)
-            lineTo(size.width, 0f)
-        }
-        drawPath(tick, MbWhite, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
 }
 
 /** The rings around the radar's core: the board's still ones, waves while the phone searches or connects, or none while it does neither. */

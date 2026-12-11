@@ -66,7 +66,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.components.IssueBanner
 import com.mebit.app.ui.theme.MbBody

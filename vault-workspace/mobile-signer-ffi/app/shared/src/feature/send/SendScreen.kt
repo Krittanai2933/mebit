@@ -69,10 +69,10 @@ import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.acceptsScan
 import com.mebit.app.data.bahtText
 import com.mebit.app.data.enterDestination
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.data.groupDigits
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.data.sendIssue
+import com.mebit.app.data.thousands
 import com.mebit.app.plainText
 import com.mebit.app.rememberCameraAvailable
 import com.mebit.app.ui.components.KeyboardDismissBox
@@ -567,6 +567,3 @@ internal fun IssuePanel(label: String, message: String) {
         Text(message, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.testTag("send_issue"))
     }
 }
-
-/** 1128 to "1,128". */
-internal fun thousands(n: Long): String = n.toString().reversed().chunked(3).joinToString(",").reversed()
