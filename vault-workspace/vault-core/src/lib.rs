@@ -1,57 +1,21 @@
-//! Core Bitcoin custody logic: multisig descriptors, BIP-48 key derivation,
-//! PSBT construction/validation, and the policy engine.
+//! Core Bitcoin logic for an M-of-N self-custody wallet, on `rust-bitcoin`
+//! and `miniscript` types.
 //!
-//! Every other crate in this workspace depends on this one — see
-//! `docs/01-architecture.md` in the repo root for why this is the critical path.
+//! - `descriptor` builds the `wsh(sortedmulti(...))` descriptor of a
+//!   several-key wallet and derives its receive and change addresses.
+//! - `derivation` derives non-hardened children beneath an account xpub.
+//! - `keys` is the shared key data model and BIP-39 to BIP-32 derivation.
+//! - `hw` holds the hardware-wallet protocols, with no I/O inside.
 //!
-//! Everything here is a **simplified skeleton**: string/struct stand-ins for
-//! real Bitcoin types, no actual script or signature handling. This is the
-//! intended starting point for term-1 work (`docs/00-capstone-brief.md` §4)
-//! — swap the mock internals for `rust-bitcoin`/`miniscript` once the team
-//! has been through `.claude/skills/bitcoin-fundamentals/SKILL.md`, without
-//! needing to change these public signatures much.
+//! Every other crate in this workspace depends on this one.
 
 pub mod error;
 
 pub mod descriptor {
-    //! Builds the P2WSH 2-of-3 multisig output descriptor from the borrower,
-    //! platform, and lender pubkeys. See `docs/00-capstone-brief.md` §3.1.
+    //! Builds the P2WSH sorted-multisig descriptor of an M-of-N wallet from its
+    //! keys' account xpubs, and derives its addresses.
 
     use crate::error::VaultCoreError;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PartyPubkeys {
-        pub borrower: String,
-        pub platform: String,
-        pub lender: String,
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct VaultDescriptor {
-        pub descriptor: String,
-        pub address: String,
-    }
-
-    /// Builds a 2-of-3 multisig descriptor from the three parties' pubkeys.
-    ///
-    /// TODO(term 1, weeks 3-6): replace this with a real `miniscript`
-    /// `Descriptor<PublicKey>` and derive a real P2WSH address. The mock
-    /// address below is deterministic (same pubkeys always produce the same
-    /// descriptor/address) so downstream code can treat it as if it were
-    /// real for now.
-    pub fn build_descriptor(parties: &PartyPubkeys) -> VaultDescriptor {
-        let descriptor = format!(
-            "wsh(sortedmulti(2,{},{},{}))",
-            parties.borrower, parties.platform, parties.lender
-        );
-        let address = format!("tb1q{:x}", mock_hash(&descriptor));
-        VaultDescriptor {
-            descriptor,
-            address,
-        }
-    }
-
     use bitcoin::bip32::{ChildNumber, DerivationPath, Xpub};
     use miniscript::{
         DescriptorPublicKey, Threshold,
@@ -127,13 +91,6 @@ pub mod descriptor {
         Ok(derived_descriptor.address(network)?)
     }
 
-    fn mock_hash(s: &str) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        s.hash(&mut h);
-        h.finish()
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -162,30 +119,6 @@ pub mod descriptor {
                 chain_code: ChainCode::from([(index + 1) as u8; 32]),
             })
             .collect()
-        }
-
-        fn parties() -> PartyPubkeys {
-            PartyPubkeys {
-                borrower: "borrower_pk".into(),
-                platform: "platform_pk".into(),
-                lender: "lender_pk".into(),
-            }
-        }
-
-        #[test]
-        fn same_parties_produce_same_descriptor() {
-            let a = build_descriptor(&parties());
-            let b = build_descriptor(&parties());
-            assert_eq!(a, b);
-        }
-
-        #[test]
-        fn different_parties_produce_different_addresses() {
-            let a = build_descriptor(&parties());
-            let mut other = parties();
-            other.lender = "different_lender_pk".into();
-            let b = build_descriptor(&other);
-            assert_ne!(a.address, b.address);
         }
 
         #[test]
@@ -324,25 +257,10 @@ pub mod descriptor {
 }
 
 pub mod derivation {
-    //! BIP-48 child pubkey derivation (`m/48'/0'/0'/2'`) from an account xpub.
+    //! Non-hardened `<change>/<index>` derivation beneath an account xpub.
 
     use crate::error::VaultCoreError;
     use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, Xpub};
-
-    /// The BIP-48 path element this project uses for P2WSH multisig
-    /// (the `2'` script-type element). See
-    /// `.claude/skills/bitcoin-fundamentals/SKILL.md`.
-    pub const BIP48_MULTISIG_PATH: &str = "m/48'/0'/0'/2'";
-
-    /// Derives the child pubkey at `index` under a party's account xpub.
-    ///
-    /// TODO(term 1, weeks 3-6): replace with real BIP-32 derivation via the
-    /// `bitcoin` crate's `Xpub` type. This mock is deterministic per
-    /// `(account_xpub, index)` pair, which is enough for other modules to
-    /// build against.
-    pub fn derive_child_pubkey(account_xpub: &str, index: u32) -> String {
-        format!("{account_xpub}/{BIP48_MULTISIG_PATH}/{index}")
-    }
 
     /// `Debug` is safe here: every field is public key material. Contrast the
     /// warning on `keys::generate_entropy` — nothing in this struct is secret.
@@ -386,22 +304,6 @@ pub mod derivation {
             .unwrap()
         }
 
-        #[test]
-        fn same_inputs_produce_same_pubkey() {
-            assert_eq!(
-                derive_child_pubkey("xpub_borrower", 0),
-                derive_child_pubkey("xpub_borrower", 0)
-            );
-        }
-
-        #[test]
-        fn different_index_produces_different_pubkey() {
-            assert_ne!(
-                derive_child_pubkey("xpub_borrower", 0),
-                derive_child_pubkey("xpub_borrower", 1)
-            );
-        }
-
         /// Two key holders at the same BIP-48 path must not collide — a duplicate key
         /// in a 2-of-3 descriptor would let one party satisfy two of the three slots.
         #[test]
@@ -423,15 +325,15 @@ pub mod derivation {
                 .1
             };
 
-            let borrower_account = account_xpub([0u8; 32]);
-            let borrower = derive_account_xpub(&borrower_account, 0, 0).unwrap();
-            let lender = derive_account_xpub(&account_xpub([1u8; 32]), 0, 0).unwrap();
+            let first_account = account_xpub([0u8; 32]);
+            let first = derive_account_xpub(&first_account, 0, 0).unwrap();
+            let second = derive_account_xpub(&account_xpub([1u8; 32]), 0, 0).unwrap();
 
-            assert_ne!(borrower.fingerprint, lender.fingerprint);
-            assert_ne!(borrower.xpub, lender.xpub);
+            assert_ne!(first.fingerprint, second.fingerprint);
+            assert_ne!(first.xpub, second.xpub);
             // …and the function actually descended two levels, rather than handing
             // back the account key it was given (which the asserts above can't catch).
-            assert_eq!(borrower.xpub.depth, borrower_account.depth + 2);
+            assert_eq!(first.xpub.depth, first_account.depth + 2);
         }
 
         /// BIP-32 Test Vector 1, chain `m/0H/1/2H` → `m/0H/1/2H/2/1000000000`
@@ -478,246 +380,6 @@ pub mod derivation {
             let err = derive_account_xpub(&vector1_account_xpub(), 0x8000_0000, 0)
                 .expect_err("change index 2^31 is hardened and cannot be derived from an xpub");
             assert!(matches!(err, VaultCoreError::Bip32(_)), "got {err:?}");
-        }
-    }
-}
-
-pub mod psbt {
-    //! PSBT construction and parsing (rust-bitcoin's `Psbt` type once the
-    //! `bitcoin` dependency is uncommented in Cargo.toml).
-
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct PsbtOutput {
-        pub address: String,
-        pub amount_sats: u64,
-    }
-
-    /// TODO(term 1, weeks 7-10): replace with `bitcoin::Psbt`. Kept
-    /// deliberately simple (and `serde`-able) so it can be the shared
-    /// interchange format between `custody-service` and
-    /// `lender-signer-cli` before that lands.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct UnsignedPsbt {
-        pub loan_id: String,
-        pub inputs: Vec<String>,
-        pub outputs: Vec<PsbtOutput>,
-    }
-
-    pub fn build_psbt(
-        loan_id: impl Into<String>,
-        inputs: Vec<String>,
-        outputs: Vec<PsbtOutput>,
-    ) -> UnsignedPsbt {
-        UnsignedPsbt {
-            loan_id: loan_id.into(),
-            inputs,
-            outputs,
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn builds_psbt_with_given_fields() {
-            let psbt = build_psbt(
-                "loan-1",
-                vec!["utxo:0".into()],
-                vec![PsbtOutput {
-                    address: "tb1qborrower".into(),
-                    amount_sats: 100_000,
-                }],
-            );
-            assert_eq!(psbt.loan_id, "loan-1");
-            assert_eq!(psbt.outputs.len(), 1);
-        }
-    }
-}
-
-pub mod policy {
-    //! The policy engine: verifies a PSBT's outputs match the reason it was
-    //! submitted for signing (repayment / liquidation / fallback) before any
-    //! key is used to sign it. This is the highest-risk module in the whole
-    //! project — see `.claude/skills/policy-engine-review/SKILL.md` before
-    //! changing anything here, and pair-review every change (two-person rule
-    //! per `docs/00-capstone-brief.md` §3.6).
-    //!
-    //! This skeleton operates on the mock `psbt::UnsignedPsbt` type rather
-    //! than a real Bitcoin PSBT, but the authorization logic — default-deny,
-    //! exact address+amount match, reject any extra output — is the real
-    //! shape the eventual policy engine needs. Term 1 weeks 7-10 is when
-    //! this gets rebuilt against `bitcoin::Psbt`.
-
-    use super::psbt::UnsignedPsbt;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum SigningReason {
-        CollateralReturn,
-        Liquidation,
-        Fallback,
-    }
-
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    pub struct LoanContext {
-        pub loan_id: String,
-        pub reason: SigningReason,
-        pub expected_output_address: String,
-        pub expected_amount_sats: u64,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum PolicyViolation {
-        /// The PSBT references a different loan than the signing request claims.
-        WrongLoan,
-        /// The PSBT has no output paying the expected address at all.
-        NoMatchingOutput,
-        /// The PSBT's single output pays the right address but the wrong amount.
-        WrongAmount,
-        /// The PSBT's single output pays the wrong address entirely.
-        WrongOutputAddress,
-        /// The PSBT has more than one output — could be siphoning extra value
-        /// to an attacker-controlled address alongside a legitimate one.
-        UnexpectedExtraOutput,
-    }
-
-    pub struct PolicyEngine;
-
-    impl PolicyEngine {
-        /// Authorizes `psbt` against `context`. Default-deny: anything that
-        /// isn't *exactly* one output paying the expected address the
-        /// expected amount, for the expected loan, is rejected.
-        pub fn authorize(
-            psbt: &UnsignedPsbt,
-            context: &LoanContext,
-        ) -> Result<(), PolicyViolation> {
-            if psbt.loan_id != context.loan_id {
-                return Err(PolicyViolation::WrongLoan);
-            }
-            match psbt.outputs.as_slice() {
-                [] => Err(PolicyViolation::NoMatchingOutput),
-                [out] if out.address != context.expected_output_address => {
-                    Err(PolicyViolation::WrongOutputAddress)
-                }
-                [out] if out.amount_sats != context.expected_amount_sats => {
-                    Err(PolicyViolation::WrongAmount)
-                }
-                [_out] => Ok(()),
-                _ => Err(PolicyViolation::UnexpectedExtraOutput),
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::psbt::PsbtOutput;
-
-        fn context() -> LoanContext {
-            LoanContext {
-                loan_id: "loan-1".into(),
-                reason: SigningReason::CollateralReturn,
-                expected_output_address: "tb1qborrower".into(),
-                expected_amount_sats: 100_000,
-            }
-        }
-
-        fn psbt_with_outputs(loan_id: &str, outputs: Vec<PsbtOutput>) -> UnsignedPsbt {
-            UnsignedPsbt {
-                loan_id: loan_id.into(),
-                inputs: vec!["utxo:0".into()],
-                outputs,
-            }
-        }
-
-        #[test]
-        fn authorizes_exact_match() {
-            let psbt = psbt_with_outputs(
-                "loan-1",
-                vec![PsbtOutput {
-                    address: "tb1qborrower".into(),
-                    amount_sats: 100_000,
-                }],
-            );
-            assert_eq!(PolicyEngine::authorize(&psbt, &context()), Ok(()));
-        }
-
-        #[test]
-        fn rejects_wrong_output_address() {
-            let psbt = psbt_with_outputs(
-                "loan-1",
-                vec![PsbtOutput {
-                    address: "tb1qattacker".into(),
-                    amount_sats: 100_000,
-                }],
-            );
-            assert_eq!(
-                PolicyEngine::authorize(&psbt, &context()),
-                Err(PolicyViolation::WrongOutputAddress)
-            );
-        }
-
-        #[test]
-        fn rejects_wrong_amount() {
-            let psbt = psbt_with_outputs(
-                "loan-1",
-                vec![PsbtOutput {
-                    address: "tb1qborrower".into(),
-                    amount_sats: 999_999,
-                }],
-            );
-            assert_eq!(
-                PolicyEngine::authorize(&psbt, &context()),
-                Err(PolicyViolation::WrongAmount)
-            );
-        }
-
-        #[test]
-        fn rejects_wrong_loan() {
-            let psbt = psbt_with_outputs(
-                "loan-2",
-                vec![PsbtOutput {
-                    address: "tb1qborrower".into(),
-                    amount_sats: 100_000,
-                }],
-            );
-            assert_eq!(
-                PolicyEngine::authorize(&psbt, &context()),
-                Err(PolicyViolation::WrongLoan)
-            );
-        }
-
-        #[test]
-        fn rejects_extra_siphoned_output_even_when_legit_output_present() {
-            let psbt = psbt_with_outputs(
-                "loan-1",
-                vec![
-                    PsbtOutput {
-                        address: "tb1qborrower".into(),
-                        amount_sats: 100_000,
-                    },
-                    PsbtOutput {
-                        address: "tb1qattacker".into(),
-                        amount_sats: 50_000,
-                    },
-                ],
-            );
-            assert_eq!(
-                PolicyEngine::authorize(&psbt, &context()),
-                Err(PolicyViolation::UnexpectedExtraOutput)
-            );
-        }
-
-        #[test]
-        fn rejects_psbt_with_no_outputs() {
-            let psbt = psbt_with_outputs("loan-1", vec![]);
-            assert_eq!(
-                PolicyEngine::authorize(&psbt, &context()),
-                Err(PolicyViolation::NoMatchingOutput)
-            );
         }
     }
 }
