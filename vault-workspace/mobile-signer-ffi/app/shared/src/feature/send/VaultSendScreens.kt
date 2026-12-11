@@ -56,7 +56,6 @@ import com.mebit.app.data.VaultSend
 import com.mebit.app.data.VaultSendState
 import com.mebit.app.data.acceptsScan
 import com.mebit.app.data.enterDestination
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.data.sendIssue
 import com.mebit.app.data.vaultKey

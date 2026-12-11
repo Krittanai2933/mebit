@@ -54,7 +54,6 @@ import com.mebit.app.data.SeveralDevices
 import com.mebit.app.data.cannotRegisterLine
 import com.mebit.app.data.fingerprintGroups
 import com.mebit.app.data.formatBtc
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.data.hardwareSource
 import com.mebit.app.data.notReadyLine
 import com.mebit.app.feature.keys.KeyLogo

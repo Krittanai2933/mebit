@@ -1,6 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.EraseResult
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.StoreProbe

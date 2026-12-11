@@ -69,7 +69,6 @@ import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.acceptsScan
 import com.mebit.app.data.bahtText
 import com.mebit.app.data.enterDestination
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.data.groupDigits
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.data.sendIssue

@@ -7,7 +7,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.theme.MbBtcOrange
@@ -55,7 +54,6 @@ import com.mebit.app.ui.theme.MbChip
 import com.mebit.app.ui.theme.MbGreenWash
 import com.mebit.app.ui.theme.MbIconWash
 import com.mebit.app.ui.theme.MbNavy
-import com.mebit.app.ui.theme.MbMuted
 import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbSuccess
 import com.mebit.app.ui.theme.MbSlate

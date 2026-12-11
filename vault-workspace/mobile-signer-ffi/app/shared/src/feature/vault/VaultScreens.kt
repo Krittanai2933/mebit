@@ -59,7 +59,6 @@ import com.mebit.app.data.THIS_PHONE_KEY_NAME
 import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultsNotice
 import com.mebit.app.data.OnboardingSession
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.feature.onboarding.NotSavedNotice
 import com.mebit.app.feature.send.ConfirmSheet
 import com.mebit.app.feature.send.RemoveHardwareSheet

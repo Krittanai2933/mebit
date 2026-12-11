@@ -106,7 +106,6 @@ import com.mebit.app.ui.theme.MbPick
 import com.mebit.app.ui.theme.MbSlate
 import com.mebit.app.ui.theme.MbWhite
 import com.mebit.app.ui.theme.amountFontFamily
-import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.hotAccountPath
 import org.jetbrains.compose.resources.painterResource
 

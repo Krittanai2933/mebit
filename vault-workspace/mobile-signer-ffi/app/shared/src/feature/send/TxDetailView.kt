@@ -4,7 +4,6 @@ import com.mebit.app.data.amountText
 import com.mebit.app.data.BtcUnit
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.TxDetailLoad
-import com.mebit.app.data.formatBtcCompact
 import com.mebit.app.data.readErrorThai
 import com.mebit.app.formatThaiDateTime
 import com.mebit.ffi.signer.HotTx
