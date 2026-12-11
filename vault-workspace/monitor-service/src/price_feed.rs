@@ -1,5 +1,5 @@
-//! MVP: public Esplora API. Keep this behind a trait so it can be swapped
-//! for a self-hosted Electrs instance later without touching `ltv`.
+//! Only `MockPriceFeed` exists so far. Keep the source behind this trait so a
+//! real BTC/THB price feed can replace it without touching `ltv`.
 
 pub trait PriceFeed {
     /// Current BTC price in THB.
@@ -16,7 +16,9 @@ pub struct MockPriceFeed {
 
 impl MockPriceFeed {
     pub fn new(starting_price_thb: f64) -> Self {
-        Self { price_thb: starting_price_thb }
+        Self {
+            price_thb: starting_price_thb,
+        }
     }
 }
 
