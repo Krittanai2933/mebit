@@ -34,6 +34,13 @@ Skills (each one's `description` says when to use it):
 
 `vault-core` also has `keys` (shared `VaultKey`/`KeySourceType`/`HwVendor` data model, using real `bitcoin::bip32` types) and `hw` (hardware-wallet clients, each a protocol with no I/O: `hw::jade` for the Jade, transport crate `jade-ble`; `hw::trezor` for the Trezor Safe 7 and no other Trezor model, transport crate `trezor-ble`; `hw::psbt_check`, shared by both, checks what a device signed) — added 2026-08-25 when the crate moved to M-of-N.
 
+## The check before signing is security-critical
+
+`vault-core/src/hw/psbt_check.rs` and the PSBT checks in `vault-workspace/mobile-signer-ffi/rust/src/spend.rs` are what stop a key from signing a transaction that pays the wrong output or the wrong change. A bug here moves coins wrongly. It is not a UI glitch. Any change to them:
+
+- needs review from someone other than its author
+- comes with new adversarial test cases (wrong address, wrong amount, an extra output, change that isn't the wallet's), not only happy-path tests. For a several-key wallet's send, also follow `.claude/skills/organize-vault-send/SKILL.md`
+
 ## Conventions
 
 - Don't build UniFFI/mobile app scaffolding speculatively ahead of `vault-core`'s interface stabilizing — mock it instead (see `vault-workspace/mobile-signer-ffi/README.md`).
