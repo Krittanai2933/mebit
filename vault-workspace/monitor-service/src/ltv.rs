@@ -1,11 +1,8 @@
 //! LTV = debt / collateral value. Thresholds are configurable — brief's
 //! example: init 50% / margin call 70% / liquidate 80% (this skeleton uses
-//! 50/65/80, matching `mobile-signer-ffi`'s mock — reconcile with the team
-//! before changing either). Liquidation price must always be derived, never
-//! hardcoded — see the correction documented in `docs/design-notes.md`.
-//! These formulas are kept identical to
-//! `vault-workspace/mobile-signer-ffi/app/src/mockVault.ts` so every module
-//! agrees on the math.
+//! 50/65/80 — reconcile with the team before changing it). Liquidation price
+//! must always be derived, never hardcoded — see the correction documented in
+//! `docs/design-notes.md`.
 
 pub const WATCH_LTV: f64 = 0.5;
 pub const MARGIN_CALL_LTV: f64 = 0.65;
