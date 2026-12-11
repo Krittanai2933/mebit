@@ -225,7 +225,7 @@ elf_load_aligned_16k() {
 }
 
 android() {
-  command -v cargo-ndk >/dev/null 2>&1 || { echo "ffi.sh: cargo-ndk not found: cargo install cargo-ndk" >&2; exit 2; }
+  need cargo-ndk "cargo install cargo-ndk"
   require_rust_targets aarch64-linux-android x86_64-linux-android
   local sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}} abi
   local ndk=$sdk/ndk/$NDK_VERSION
