@@ -18,7 +18,8 @@ vault-workspace/
 │                         the existing NestJS Loan Service.
 ├── mobile-signer-ffi/    UniFFI bindings + a Kotlin Multiplatform (Compose) app, the
 │                         borrower-facing "mebit" wallet. Two layers: a real single-sig hot
-│                         wallet for unpledged BTC (built on `bdk`), and a multisig vault
+│                         wallet for unpledged BTC (hand-written BIP-84 on `bitcoin` +
+│                         `bip39`; `bdk` is still open item 2), and a multisig vault
 │                         signer wrapping vault-core for BTC pledged to a loan. See below.
 ├── lender-signer-cli/    Rust CLI (clap). Air-gapped offline signing for the lender/fund
 │                         representative. Depends on vault-core.

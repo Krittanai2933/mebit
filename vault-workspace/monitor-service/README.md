@@ -1,6 +1,6 @@
 # monitor-service
 
-**Owner**: person 5 (shared with `lender-signer-cli`) — `docs/00-capstone-brief.md` §3.6.
+**Owner**: person 3 (shared with `custody-service` and `lender-signer-cli`) — `docs/00-capstone-brief.md` §3.6.
 
 **Depends on**: nothing in this workspace at first — LTV math doesn't need Bitcoin script logic. Add `vault-core` once liquidation PSBT construction starts (term 2).
 

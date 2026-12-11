@@ -34,7 +34,7 @@ mobile-signer-ffi/
 
 ## Design reference — don't design from scratch
 
-`../../docs/design-notes.md` has the full screen list, multi-loan model, the hot-wallet requirement and capability checklist, worked numeric examples, and the three explored variants each for the Home screen, the risk display, and the borrow-amount input, distilled from the `mebit` mobile app design. `../../design-reference/` has the color/type tokens and logos. Read both before wireframing.
+`../../docs/design-notes.md` has the full screen list, multi-loan model, the hot-wallet requirement and capability checklist, worked numeric examples, and the three explored variants each for the Home screen, the risk display, and the borrow-amount input, distilled from the `mebit` mobile app design. `../../design-reference/` has the color/type tokens and fonts (no logo files yet, see `../../docs/04-open-items.md` item 106). Read both before wireframing.
 
 ## Getting started
 

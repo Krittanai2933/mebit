@@ -1,6 +1,6 @@
 # lender-signer-cli
 
-**Owner**: person 5 (shared with `monitor-service`) — `docs/00-capstone-brief.md` §3.6.
+**Owner**: person 3 (shared with `custody-service` and `monitor-service`) — `docs/00-capstone-brief.md` §3.6.
 
 **Depends on**: `vault-core`.
 
