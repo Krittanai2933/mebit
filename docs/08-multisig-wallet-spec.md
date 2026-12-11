@@ -6,7 +6,7 @@
 
 ## 1. หลักการสถาปัตยกรรม: Key-first (แบบ Nunchuk)
 
-**Key เป็น entity อิสระ ไม่ผูกกับ Wallet ใดโดยเฉพาะ** ผู้ใช้เพิ่มกุญแจเข้า "คลังกุญแจ" ของตัวเองก่อน แล้วค่อยเลือกกุญแจจากคลังมาประกอบเป็น Wallet/Vault ทีหลัง กุญแจตัวเดียวใช้ประกอบได้หลาย vault พร้อมกัน (เช่น hardware wallet ตัวเดียวเป็นทั้งส่วนหนึ่งของ personal vault และของ lending vault คนละสัญญา)
+**Key เป็น entity อิสระ ไม่ผูกกับ Wallet ใดโดยเฉพาะ** ผู้ใช้เพิ่มกุญแจเข้า "คลังกุญแจ" ของตัวเองก่อน แล้วค่อยเลือกกุญแจจากคลังมาประกอบเป็น Wallet/Vault ทีหลัง กุญแจตัวเดียวใช้ประกอบได้หลาย vault พร้อมกัน (เช่น hardware wallet ตัวเดียวเป็นส่วนหนึ่งของ personal vault หลายชุด)
 
 ข้อดีของโมเดลนี้: ไม่ต้องแยก flow "สร้างใหม่" กับ "นำเข้า" ให้เป็นคนละหน้าจอ — ทั้งสองแบบคือ "เพิ่มกุญแจ" ที่มาจากคนละแหล่งเท่านั้น (generate ใหม่ในแอป vs. import xpub จาก hardware wallet ที่มีอยู่แล้ว)
 
@@ -29,7 +29,7 @@ Key
 Vault
 ├── id
 ├── customer_id
-├── vault_type                 -- personal_custody | lending
+├── vault_type                 -- personal_custody
 ├── policy_type                 -- plain_multisig | timelock_fallback | decaying_multisig
 ├── policy_source               -- policy language ที่ป้อนเข้า miniscript compiler (human-readable)
 ├── miniscript                  -- compiled miniscript
@@ -46,8 +46,6 @@ VaultKeys (join table)
 └── role                         -- primary | backup_mebit | recovery | timelock_recovery
 ```
 
-**นัยต่อ lending vault ที่ออกแบบไว้แล้ว** (`01-architecture-overview.md`): เข้ากับโมเดลนี้ได้ตรงๆ — lending vault คือ `Vault` ที่มี `vault_type = lending`, `policy_type = plain_multisig` (2-of-3 คงที่), และ `VaultKeys` 3 แถวที่ role = ผู้กู้/แพลตฟอร์ม/ผู้ให้กู้ ไม่ต้องแก้ schema เดิมที่ร่างไว้ (`customers`, `loans`) มาก แค่เพิ่มชั้น `Key`/`Vault` ทั่วไปคลุมด้านบน
-
 ## 3. Script types & derivation
 
 | Script type | สถานะ MVP | หมายเหตุ |
@@ -57,7 +55,7 @@ VaultKeys (join table)
 | Legacy P2SH | ไม่รองรับสร้างใหม่ | ล้าสมัย, fee แพง, ไม่อยู่ใน BIP-48 อย่างสะอาด — ถ้าจำเป็นต้อง import จริงๆ ค่อยพิจารณาเพิ่ม adapter เฉพาะทีหลัง |
 | Taproot multisig (MuSig2 / `multi_a` in script path) | **Phase 2** (ทันทีหลัง MVP) | ดูหัวข้อ 10 |
 
-Derivation: BIP-48 `m/48'/0'/account'/script_type'/change/index` — `script_type' = 2'` สำหรับ P2WSH (ตามที่ล็อกไว้แล้วในขา lending), `1'` สำหรับ P2SH-P2WSH กุญแจสำรอง mebit (ถ้าถูกเลือกใช้) ก็ derive ตาม path เดียวกับกุญแจอื่นในวอลต์นั้น เพื่อให้ descriptor สอดคล้องกัน
+Derivation: BIP-48 `m/48'/0'/account'/script_type'/change/index` — `script_type' = 2'` สำหรับ P2WSH, `1'` สำหรับ P2SH-P2WSH กุญแจสำรอง mebit (ถ้าถูกเลือกใช้) ก็ derive ตาม path เดียวกับกุญแจอื่นในวอลต์นั้น เพื่อให้ descriptor สอดคล้องกัน
 
 ## 4. Policy engine (miniscript) — template ที่รองรับใน MVP
 
@@ -133,7 +131,7 @@ or(
 
 ## 6. Format มาตรฐาน
 
-- **Output descriptor (BIP-380)** เป็นภาษากลางภายในระบบสำหรับอธิบาย vault ทุกชุด (ทั้ง personal custody และ lending) — ให้ vault-core engine เดียวจัดการทั้งหมดได้
+- **Output descriptor (BIP-380)** เป็นภาษากลางภายในระบบสำหรับอธิบาย vault ทุกชุด — ให้ vault-core engine เดียวจัดการทั้งหมดได้
 - **BSMS (BIP-129)** เป็นมาตรฐานหลักสำหรับ export/import ข้อมูล wallet config ระหว่างอุปกรณ์ — เข้ากับ hardware wallet ส่วนใหญ่ที่รองรับ QR/ไฟล์อยู่แล้ว, ใช้ raw descriptor string เป็น fallback — ใน MVP export/import เป็น**ไฟล์**เท่านั้น ส่วนแบบ QR เลื่อนไปเฟสหลัง
 - **PSBT**: ใช้ PSBTv0 (BIP-174) เป็นฟอร์แมตหลักสำหรับความเข้ากันได้กับ hardware wallet/coordinator อื่นในตลาดปี 2026 (ยังไม่ทุกยี่ห้อรองรับ PSBTv2 เต็มที่) ส่วน PSBTv2 (BIP-370) พิจารณาใช้ภายใน engine เองถ้าช่วยเรื่อง manual UTXO selection แต่ต้อง convert กลับเป็น v0 ตอนส่งออกให้อุปกรณ์ signer
 
@@ -163,10 +161,9 @@ or(
 | Phase 2 (ทันทีหลัง MVP) | Taproot multisig (MuSig2/`multi_a`), decaying multisig หลายระดับ (3+ branch) ใช้ script leaf ของ Taproot, bulk-import vault ที่ config ไว้แล้วทั้งชุดจากที่อื่น |
 | ยังไม่กำหนดเวลา | รองรับ QR (Jade รุ่นที่มีกล้อง, จับคู่ mebit ข้ามเครื่อง, export BSMS เป็น QR — เลื่อนมาจาก MVP เมื่อ 2026-10-02), รองรับ USB (เปิดทาง Trezor รุ่นอื่นที่ไม่ใช่ Safe 7 + Ledger/Coldcard/BitBox02), legacy P2SH import adapter (ถ้าจำเป็นจริง) |
 
-## 11. ความสัมพันธ์กับเอกสารเดิม (01–07)
+## 11. ความสัมพันธ์กับเอกสารอื่น
 
-- ไม่ชนกับ `01-architecture-overview.md`/`02`/`03` — lending vault ยังเป็น 2-of-3 คงที่แบบเดิม แค่ตอนนี้มองเป็น `Vault` instance หนึ่งภายใต้โมเดล Key-first ทั่วไปที่นี่
-- Current wallet/custody UI flows are documented in Penpot Organize and its companion Organize · Design System page. The 12-screen lending-oriented design notes in `06-mobile-app-design-mebit.md` are historical context; implement the current seven Organize flows for the wallet prototype.
+- Current wallet/custody UI flows are documented in Penpot Organize and its companion Organize · Design System page (`06-mobile-app-design-mebit.md`, `design-notes.md`); implement the current seven Organize flows for the wallet prototype.
 - `bdk` (Bitcoin Dev Kit) ยังเป็นตัวเลือกฐานของ wallet engine ตามที่แนะนำไว้ใน `06` — รองรับ descriptor-based wallet และ PSBT อยู่แล้ว แต่ทีมต้องเช็คว่า miniscript policy compiler (`rust-miniscript`) integrate กับ `bdk` เวอร์ชันที่จะใช้ได้ลื่นแค่ไหน เป็นงานวิจัยเชิงเทคนิคที่ต้องทำก่อนเริ่ม implement จริง
 
 ## 12. Open items ที่ยังไม่ล็อก
