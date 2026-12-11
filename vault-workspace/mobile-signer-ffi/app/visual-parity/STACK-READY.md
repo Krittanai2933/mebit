@@ -4,7 +4,7 @@ Branch tip for operator land: `movie-page-vp-0` (based on `movie-page-pr-h` / PR
 
 ## Delivered
 
-- [x] **44** content baselines (402×789) under `baselines/` (43 Penpot + Import Seed provisional)
+- [x] **41** content baselines (402×789) under `baselines/`, one per route
 - [x] Import Seed board + baseline (`2067de56-df70-80bd-8008-d9703fd167f8`, cloned from Key Source)
 - [x] Crop + exact RGBA diff + app font gate + `vendor_fonts.sh`
 - [x] Shared Movie Page chrome (`MebitChrome.kt`)

@@ -7,7 +7,7 @@ the typefaces of Penpot's typography, so glyphs can match as well.
 
 | Path | Role |
 |------|------|
-| `manifest.json` | 44 routes. 43 Penpot board ids, plus Import Seed `pending-penpot-import-seed`. |
+| `manifest.json` | 41 routes, each with its Penpot board id. |
 | `baselines/<route>.png` | Cropped Penpot content (402×789), committed |
 | `baselines-raw/` | Full 402×874 raster before crop (gitignored ok) |
 | `captures/` | Empty except `.gitkeep`. App screenshots land here later. Do not copy baselines in. |
