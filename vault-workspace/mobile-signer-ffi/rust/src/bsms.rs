@@ -151,7 +151,7 @@ fn read_descriptor(
     }
     let mut forms = Vec::new();
     let (stored, keys) = rewrite_keys(body, |old| {
-        if !FORMS.contains(&old) && !(nunchuk && old == NUNCHUK_FORM) {
+        if !(FORMS.contains(&old) || (nunchuk && old == NUNCHUK_FORM)) {
             return Err(WalletFileRead::Unsupported {
                 found: format!("key suffix {old}"),
             });
