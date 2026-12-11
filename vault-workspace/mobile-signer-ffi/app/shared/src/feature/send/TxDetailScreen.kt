@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.TxDetailLoad
+import com.mebit.app.data.addressGroups
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.rememberCopier
 import com.mebit.app.rememberIsDebugBuild
@@ -154,7 +155,7 @@ fun S8TxDetailScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    address.chunked(4).joinToString(" "),
+                                    addressGroups(address),
                                     color = MbNavyInk,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,

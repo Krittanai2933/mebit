@@ -1,6 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.feature.send.thousands
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals

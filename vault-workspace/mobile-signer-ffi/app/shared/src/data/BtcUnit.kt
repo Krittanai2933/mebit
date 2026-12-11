@@ -13,6 +13,9 @@ enum class BtcUnit(val label: String) { Sat("sat"), Btc("BTC") }
 /** "18010" to "18,010". It works on the digits as written, so a leading zero keeps its place. */
 internal fun groupDigits(digits: String): String = digits.reversed().chunked(3).joinToString(",").reversed()
 
+/** 1128 to "1,128". */
+internal fun thousands(n: Long): String = groupDigits(n.toString())
+
 /** [sats] as the number alone: whole sats grouped with commas, or what [btc] makes of them. Each BTC call site passes the formatter it used before the setting existed. */
 fun amountNumber(sats: Long, unit: BtcUnit, btc: (Long) -> String = ::formatBtcCompact): String =
     if (unit == BtcUnit.Sat) (if (sats < 0) "-" else "") + groupDigits(abs(sats).toString()) else btc(sats)

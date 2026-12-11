@@ -9,6 +9,7 @@ import com.mebit.app.data.amountText
 import com.mebit.app.data.BtcUnit
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.bahtText
+import com.mebit.app.data.thousands
 
 /**
  * Pure. How many characters open [address] before what is its own: a bech32 address's network, its "1" and its version (bc1q, tb1p,

@@ -26,7 +26,6 @@ import com.mebit.ffi.signer.hotTxDetail
 import com.mebit.ffi.signer.hotTypicalVsize
 import com.mebit.ffi.signer.hotWalletHistory
 import com.mebit.ffi.signer.hotWalletSnapshot
-import com.mebit.app.feature.send.thousands
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlin.time.Clock

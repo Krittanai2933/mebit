@@ -1,6 +1,7 @@
 package com.mebit.app.feature.send
 
 import com.mebit.app.data.groupDigits
+import com.mebit.app.data.thousands
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

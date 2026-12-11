@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.mebit.app.feature.send.fiatLine
-import com.mebit.app.feature.send.thousands
 import kotlin.math.floor
 
 private const val SATS_PER_BTC = 100_000_000.0
