@@ -4,7 +4,7 @@
 
 **Depends on**: `vault-core` (`hw::jade::JadeSession` does all the protocol work), plus `btleplug`, `tokio` and `ureq`.
 
-**Not in the workspace's `default-members`.** btleplug needs `libdbus-1-dev` + `pkg-config` on Linux and pulls in WinRT on Windows, and nothing depends on this crate yet. Build and test it explicitly with `-p jade-ble`.
+**Not in the workspace's `default-members`.** btleplug needs `libdbus-1-dev` + `pkg-config` on Linux and pulls in WinRT on Windows, and only `mobile-signer-ffi/rust` depends on it, on macOS, iOS and Android. Build and test it explicitly with `-p jade-ble`.
 
 ## Responsibilities
 

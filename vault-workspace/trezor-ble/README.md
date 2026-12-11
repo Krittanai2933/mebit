@@ -6,7 +6,7 @@
 - `vault-core` with its `trezor` feature (`hw::trezor::TrezorSession` does all the protocol work)
 - `btleplug` 0.13, `tokio`
 
-**Not in the workspace's `default-members`.** btleplug needs `libdbus-1-dev` + `pkg-config` on Linux and pulls in WinRT on Windows, and nothing depends on this crate yet. Build and test it explicitly with `-p trezor-ble`.
+**Not in the workspace's `default-members`.** btleplug needs `libdbus-1-dev` + `pkg-config` on Linux and pulls in WinRT on Windows, and only `mobile-signer-ffi/rust` depends on it, on macOS, iOS and Android. Build and test it explicitly with `-p trezor-ble`.
 
 ## Responsibilities
 
