@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use vault_core::psbt::UnsignedPsbt;
 
 #[derive(Parser)]
-#[command(name = "lender-signer-cli", about = "Offline signing CLI for the lender/fund representative")]
+#[command(
+    name = "lender-signer-cli",
+    about = "Offline signing CLI for the lender/fund representative"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -100,6 +103,7 @@ fn sign(file: &Path, out: Option<&Path>) {
 }
 
 fn load_psbt(file: &Path) -> Result<UnsignedPsbt, String> {
-    let contents = fs::read_to_string(file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
+    let contents =
+        fs::read_to_string(file).map_err(|e| format!("failed to read {}: {e}", file.display()))?;
     serde_json::from_str(&contents).map_err(|e| format!("failed to parse {}: {e}", file.display()))
 }

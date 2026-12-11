@@ -3,10 +3,10 @@
 //! pool once persistence is needed (see Cargo.toml).
 
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::{get, post},
-    Json, Router,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -34,7 +34,10 @@ pub fn router(store: SharedStore) -> Router {
         .route("/health", get(health))
         .route("/signing-requests", post(create_signing_request))
         .route("/signing-requests/{id}", get(get_signing_request))
-        .route("/signing-requests/{id}/advance", post(advance_signing_request))
+        .route(
+            "/signing-requests/{id}/advance",
+            post(advance_signing_request),
+        )
         .with_state(store)
 }
 
@@ -64,7 +67,12 @@ async fn get_signing_request(
     Path(id): Path<u64>,
 ) -> Result<Json<SigningRequest>, StatusCode> {
     let store = store.lock().unwrap();
-    store.requests.get(&id).cloned().map(Json).ok_or(StatusCode::NOT_FOUND)
+    store
+        .requests
+        .get(&id)
+        .cloned()
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
 /// Idempotent: calling this after a request has already reached `Confirmed`

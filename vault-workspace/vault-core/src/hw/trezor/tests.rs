@@ -2149,11 +2149,9 @@ fn vault_change_at_an_unscanned_index_is_not_hidden_as_change() {
             wire.to_device.extend(packets);
             let ran = wire.run();
             let confirmed = wire.user_confirms();
-            let signing = wire
-                .device
-                .signing
-                .as_ref()
-                .unwrap_or_else(|| panic!("no signing record (run: {ran:?}, confirm: {confirmed:?})"));
+            let signing = wire.device.signing.as_ref().unwrap_or_else(|| {
+                panic!("no signing record (run: {ran:?}, confirm: {confirmed:?})")
+            });
             assert_eq!(signing.outputs.len(), 2);
             assert!(
                 signing.outputs[1].address_n.is_empty(),
