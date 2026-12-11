@@ -1566,7 +1566,7 @@ pub(crate) mod tests {
         );
     }
 
-    // The policy-engine-review checklist, each refusal with its reason: a PSBT that pays another output, another
+    // Each refusal with its reason: a PSBT that pays another output, another
     // amount, from another wallet's coins, under another sighash or with a signature that is not the wallet's.
     #[test]
     fn review_refuses_a_payment_that_is_not_this_wallets_as_drafted() {

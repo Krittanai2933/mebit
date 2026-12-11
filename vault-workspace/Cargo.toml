@@ -2,10 +2,7 @@
 resolver = "2"
 members = [
   "vault-core",
-  "custody-service",
   "mobile-signer-ffi/rust",
-  "lender-signer-cli",
-  "monitor-service",
   "jade-ble",
   "trezor-ble",
 ]
@@ -14,8 +11,5 @@ members = [
 # iOS and Android. Build/test them explicitly with `-p jade-ble` / `-p trezor-ble`.
 default-members = [
   "vault-core",
-  "custody-service",
   "mobile-signer-ffi/rust",
-  "lender-signer-cli",
-  "monitor-service",
 ]
