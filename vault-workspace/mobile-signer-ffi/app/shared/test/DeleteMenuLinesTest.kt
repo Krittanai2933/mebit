@@ -15,40 +15,28 @@ class DeleteMenuLinesTest {
     private val unreadable = DeleteItem.Blocked("ลบไม่ได้ในตอนนี้ · อ่านรายการ Wallet ไม่ได้")
 
     @Test
-    fun aKeyIsOfferedOnlyWhenNoWalletUsesIt() {
-        assertEquals(DeleteItem.Offered, keyDeleteItem(ownWalletName = null, usingWallets = emptyList()))
-        assertEquals(unreadable, keyDeleteItem(ownWalletName = null, usingWallets = null))
-    }
-
-    @Test
-    fun aKeyNamesTheSeveralKeyWalletThatUsesIt() {
+    fun aKeyIsNeverBlockedByReferencingWalletsAndRequiresOnlySavedOrJudgedBook() {
+        assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = true, saved = true, bookJudged = false))
+        assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = true, saved = true, bookJudged = true))
         assertEquals(
-            DeleteItem.Blocked("Wallet ครอบครัว ยังใช้กุญแจนี้อยู่\nถ้าจะลบ ให้ลบ Wallet ครอบครัว ออกก่อน"),
-            keyDeleteItem(ownWalletName = null, usingWallets = listOf("Wallet ครอบครัว")),
+            DeleteItem.Blocked("ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง"),
+            keyDeleteItem(isPhoneKey = true, saved = false, bookJudged = true),
         )
+        assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = false, saved = false, bookJudged = true))
+        assertEquals(unreadable, keyDeleteItem(isPhoneKey = false, saved = false, bookJudged = false))
     }
 
     @Test
-    fun aPhonesKeyNamesItsOwnWalletAndTheSeveralKeyWalletThatUseIt() {
-        assertEquals(
-            DeleteItem.Blocked("กระเป๋าใช้จ่าย และ Wallet ครอบครัว ยังใช้กุญแจนี้อยู่\nถ้าจะลบ ให้ลบทั้งสอง Wallet ออกก่อน"),
-            keyDeleteItem(ownWalletName = "กระเป๋าใช้จ่าย", usingWallets = listOf("Wallet ครอบครัว")),
-        )
-    }
-
-    @Test
-    fun aKeyWithOnlyItsOwnWalletNamesThatWalletWhetherOrNotTheBookCanBeJudged() {
-        val own = DeleteItem.Blocked("กระเป๋าใช้จ่าย ยังใช้กุญแจนี้อยู่\nถ้าจะลบ ให้ลบกระเป๋าใช้จ่าย ออกก่อน")
-        assertEquals(own, keyDeleteItem(ownWalletName = "กระเป๋าใช้จ่าย", usingWallets = emptyList()), "a single Thai name joins the verb")
-        assertEquals(own, keyDeleteItem(ownWalletName = "กระเป๋าใช้จ่าย", usingWallets = null), "the book cannot name the rest")
-    }
-
-    @Test
-    fun threeOrMoreWalletsAreJoinedAndCounted() {
-        assertEquals(
-            DeleteItem.Blocked("A, B และ C ยังใช้กุญแจนี้อยู่\nถ้าจะลบ ให้ลบทั้ง 3 Wallet ออกก่อน"),
-            keyDeleteItem(ownWalletName = "A", usingWallets = listOf("B", "C")),
-        )
+    fun aSingleSigWalletIsOfferedWheneverTheBookIsSavedAndJudgedIncludingAsTheLastWallet() {
+        val notSaved = DeleteItem.Blocked("ลบไม่ได้ · กระเป๋านี้ยังไม่ได้บันทึกในเครื่อง")
+        val wallet = { VaultOwners(listOf(TEST_CHECK), everyPlaceOpened = true) }
+        fun item(storage: VaultsStorage?, owners: () -> VaultOwners?) = singleSigDeleteItem(SavedVaults(storage, KeyNetwork.TEST, owners).apply { sync() }.saving)
+        assertEquals(notSaved, item(null, wallet), "no store")
+        assertEquals(notSaved, item(FakeVaultsStorage(), { null }), "memory only")
+        assertEquals(unreadable, item(FakeVaultsStorage("not a book"), wallet), "a damaged book")
+        assertEquals(unreadable, item(FakeVaultsStorage().apply { unreadable = true }, wallet), "a book not read yet")
+        assertEquals(DeleteItem.Offered, item(FakeVaultsStorage(), wallet), "a healthy book")
+        assertEquals(DeleteItem.Offered, item(FakeVaultsStorage(), { VaultOwners(emptyList(), everyPlaceOpened = true) }), "device-owned book with 0 phone keys")
     }
 
     @Test
@@ -109,11 +97,44 @@ class DeleteMenuLinesTest {
     }
 
     @Test
-    fun theDeleteKeySheetSaysWhereTheKeyStillLives() {
+    fun theDeleteKeySheetSaysWhereTheKeyStillLivesAndWarnsWithoutBlocking() {
         assertEquals("Jade ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ", deleteKeyBody(KeySourceLabel.Jade))
         assertEquals("Trezor ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ", deleteKeyBody(KeySourceLabel.TrezorSafe7))
         assertEquals("เครื่องนั้นยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ", deleteKeyBody(KeySourceLabel.MebitOther))
-        assertEquals("กุญแจจะถูกลบออกจากคลังกุญแจในเครื่องนี้", deleteKeyBody(KeySourceLabel.ThisDevice))
+        assertEquals("กุญแจจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้", deleteKeyBody(KeySourceLabel.ThisDevice))
+
+        assertEquals(
+            "กุญแจจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้\nกุญแจนี้ยังไม่ได้สำรอง 24 คำ ถ้าลบตอนนี้จะกู้คืนไม่ได้",
+            deleteKeyBody(KeySourceLabel.ThisDevice, backedUp = false),
+            "unbacked-up phone key warning",
+        )
+        assertEquals(
+            "Jade ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ",
+            deleteKeyBody(KeySourceLabel.Jade, backedUp = false),
+            "only phone keys carry the 24-word backup warning",
+        )
+        assertEquals(
+            "กุญแจจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้\nกระเป๋าใช้จ่าย ยังอ้างอิงกุญแจนี้อยู่ · กระเป๋าจะไม่ถูกลบ แต่จะส่งเงินด้วยกุญแจนี้ไม่ได้จนกว่าจะเพิ่มกลับมา",
+            deleteKeyBody(KeySourceLabel.ThisDevice, backedUp = true, usingWallets = listOf("กระเป๋าใช้จ่าย")),
+            "one referencing wallet",
+        )
+        assertEquals(
+            "กุญแจจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้\nกุญแจนี้ยังไม่ได้สำรอง 24 คำ ถ้าลบตอนนี้จะกู้คืนไม่ได้\nกระเป๋าใช้จ่าย, กระเป๋า 2 และ Wallet 1 ยังอ้างอิงกุญแจนี้อยู่ · กระเป๋าจะไม่ถูกลบ แต่จะส่งเงินด้วยกุญแจนี้ไม่ได้จนกว่าจะเพิ่มกลับมา",
+            deleteKeyBody(KeySourceLabel.ThisDevice, backedUp = false, usingWallets = listOf("กระเป๋าใช้จ่าย", "กระเป๋า 2", "Wallet 1")),
+            "unbacked-up phone key with multiple referencing wallets",
+        )
+    }
+
+    @Test
+    fun theRemoveSingleSigSheetExplainsWhetherTheKeyStaysInTheKeyring() {
+        assertEquals(
+            "กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย และกุญแจยังอยู่ในคลังกุญแจ",
+            removeSingleSigBody(keyMissing = false),
+        )
+        assertEquals(
+            "กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย และ 24 คำเดิมนำกระเป๋ากลับมาได้",
+            removeSingleSigBody(keyMissing = true),
+        )
     }
 
     @Test

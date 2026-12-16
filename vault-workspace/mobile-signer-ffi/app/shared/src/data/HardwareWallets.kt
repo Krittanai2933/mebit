@@ -138,6 +138,10 @@ class HardwareWallets internal constructor(
         var outcome: HardwareAdd = HardwareAdd.NotSaved
         // Decided inside the edit, on the newest book, so two adds never both take one number or both pass the duplicate check.
         val saved = book.editSaved { b ->
+            b.singleSigs.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == type }?.let {
+                outcome = HardwareAdd.Duplicate(it.name)
+                return@editSaved b
+            }
             b.hardware.firstOrNull { it.descriptor == wallet.descriptor }?.let {
                 outcome = HardwareAdd.Duplicate(it.name)
                 return@editSaved b

@@ -1,0 +1,501 @@
+package com.mebit.app.data
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import com.mebit.app.data.SingleSigWallet.DamagedGuard
+import com.mebit.app.data.SingleSigWallet.HeldReplacement
+import com.mebit.app.data.SingleSigWallet.HeldSend
+import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
+import com.mebit.app.data.SingleSigWallet.Unsettled
+import com.mebit.app.data.SingleSigWallet.WalletMode
+import com.mebit.app.sha256
+import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.HotScan
+import com.mebit.ffi.signer.HotTx
+import com.mebit.ffi.signer.HotWalletSnapshot
+import com.mebit.ffi.signer.HwAccountKey
+import com.mebit.ffi.signer.KeyNetwork
+import com.mebit.ffi.signer.PreparedSend
+import com.mebit.ffi.signer.QuotedSend
+import com.mebit.ffi.signer.WalletShape
+import com.mebit.ffi.signer.hotPrepareCancel
+import com.mebit.ffi.signer.hotPrepareFeeBump
+import com.mebit.ffi.signer.hotPrepareSendAll
+import com.mebit.ffi.signer.hotPrepareSendAtRate
+import com.mebit.ffi.signer.hotQuoteSend
+import com.mebit.ffi.signer.walletDescribe
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.time.Clock
+
+internal const val MISSING_KEY_SEND_LINE = "ไม่พบกุญแจนี้ในเครื่อง · นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน"
+
+data class SingleSigRecord(
+    val id: String,
+    val name: String,
+    val addressType: AddressType,
+    val fingerprint: String,
+    val xpub: String,
+    val address: String,
+    val pending: String = "",
+    val network: KeyNetwork,
+) {
+    val path: String get() = oneKeyPath(addressType, network)
+
+    val descriptor: String get() = oneKeyDescriptor(addressType, network, fingerprint, xpub)
+
+    val guardKey: String
+        get() = sha256(descriptor.encodeToByteArray()).take(4).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+}
+
+internal fun singleSigWalletName(saved: List<SingleSigRecord>): String {
+    if (saved.none { it.name == "กระเป๋าใช้จ่าย" }) return "กระเป๋าใช้จ่าย"
+    val highest = saved.mapNotNull {
+        if (it.name == "กระเป๋าใช้จ่าย") 1
+        else it.name.removePrefix("กระเป๋า ").takeIf { n -> n != it.name }?.toIntOrNull()
+    }.maxOrNull() ?: 1
+    return "กระเป๋า ${highest + 1}"
+}
+
+sealed interface PhoneKeyLink {
+    data class Present(val key: OpenWallet) : PhoneKeyLink
+
+    data object Missing : PhoneKeyLink
+}
+
+sealed interface SingleSigAdd {
+    data class Added(val wallet: SingleSigRecord) : SingleSigAdd
+
+    data class Duplicate(val name: String) : SingleSigAdd
+
+    data class Unreadable(val message: String) : SingleSigAdd
+
+    data object NotSaved : SingleSigAdd
+}
+
+enum class SingleSigRemoval {
+    Removed,
+    Refused,
+    NotSaved,
+}
+
+class SingleSigWallets internal constructor(
+    private val book: SavedVaults,
+    private val phoneKeys: () -> List<OpenWallet>,
+    private val payments: PendingPayments = PendingPayments(null),
+    private val guardKeys: () -> List<String>? = { emptyList() },
+    private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
+    private val core: DescribedCore = DescribedCore(),
+    private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
+    private val io: CoroutineDispatcher = Dispatchers.Default,
+    private val quoteSend: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong?, feeRateSatVb: ULong) -> QuotedSend = ::hotQuoteSend,
+    private val prepareAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareSendAtRate,
+    private val prepareAll: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareSendAll,
+    private val bumpAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareFeeBump,
+    private val cancelAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareCancel,
+) {
+    private val chains = mutableMapOf<String, PhoneSingleSigChain>()
+    private val drafts = mutableMapOf<String, SendDraft>()
+
+    val all: List<SingleSigRecord> get() = book.current.singleSigs
+
+    fun find(id: String?): SingleSigRecord? = all.find { it.id == id }
+
+    fun keyLink(wallet: SingleSigRecord): PhoneKeyLink =
+        phoneKeys().firstOrNull { it.session.fingerprint.equals(wallet.fingerprint, ignoreCase = true) }
+            ?.let { PhoneKeyLink.Present(it) }
+            ?: PhoneKeyLink.Missing
+
+    fun chain(wallet: SingleSigRecord): PhoneSingleSigChain = chains.getOrPut(wallet.descriptor) {
+        PhoneSingleSigChain(
+            wallet = wallet,
+            keyLink = { keyLink(wallet) },
+            payments = payments,
+            others = { guardKeys()?.minus(wallet.guardKey) },
+            core = core,
+            nowSeconds = nowSeconds,
+            io = io,
+            quoteSend = quoteSend,
+            prepareAtRate = prepareAtRate,
+            prepareAll = prepareAll,
+            bumpAtRate = bumpAtRate,
+            cancelAtRate = cancelAtRate,
+        )
+    }
+
+    fun sendDraft(wallet: SingleSigRecord): SendDraft = drafts.getOrPut(wallet.descriptor) { SendDraft(wallet.addressType) }
+
+    suspend fun add(type: AddressType, key: HwAccountKey, hardware: List<HardwareWallet>): SingleSigAdd = withContext(io) {
+        if (key.derivationPath != oneKeyPath(type, book.network)) {
+            return@withContext SingleSigAdd.Unreadable("the key was read at ${key.derivationPath}, not ${oneKeyPath(type, book.network)}")
+        }
+        val unnamed = SingleSigRecord("", "", type, key.masterFingerprint.lowercase(), key.xpub, address = "", network = book.network)
+        val shape = try {
+            describe(unnamed.descriptor, book.network)
+        } catch (e: Exception) {
+            return@withContext SingleSigAdd.Unreadable(e.message ?: e.toString())
+        }
+        val wallet = unnamed.copy(address = shape.firstAddress)
+        hardware.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == type }?.let {
+            return@withContext SingleSigAdd.Duplicate(it.name)
+        }
+        var outcome: SingleSigAdd = SingleSigAdd.NotSaved
+        val saved = book.editSaved { b ->
+            b.hardware.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == type }?.let {
+                outcome = SingleSigAdd.Duplicate(it.name)
+                return@editSaved b
+            }
+            b.singleSigs.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == type }?.let {
+                outcome = SingleSigAdd.Duplicate(it.name)
+                return@editSaved b
+            }
+            val number = nextNumber(b.lastSingleSigNumber, b.singleSigs.map { it.id }, "sig_")
+            val made = wallet.copy(id = "sig_$number", name = singleSigWalletName(b.singleSigs))
+            outcome = SingleSigAdd.Added(made)
+            b.copy(singleSigs = b.singleSigs + made, lastSingleSigNumber = number)
+        }
+        if (saved) outcome else SingleSigAdd.NotSaved
+    }
+
+    suspend fun remove(id: String, ownerCheck: suspend () -> Boolean = { true }): SingleSigRemoval {
+        val gone = all.find { it.id == id } ?: return SingleSigRemoval.Removed
+        if (book.saving != BookSaving.Ready) return SingleSigRemoval.NotSaved
+        if (!ownerCheck()) return SingleSigRemoval.Refused
+        if (!book.editSaved { b -> b.copy(singleSigs = b.singleSigs.filterNot { it.id == id }) }) return SingleSigRemoval.NotSaved
+        chains.remove(gone.descriptor)
+        drafts.remove(gone.descriptor)
+        return SingleSigRemoval.Removed
+    }
+
+    suspend fun refreshBalances() {
+        for (wallet in all) {
+            val chain = chain(wallet)
+            if (chain.boundWithin(BALANCE_FRESH_SECONDS)) continue
+            chain.refresh()
+            if (chain.scan == HotScan.CONTINUING) return
+        }
+    }
+
+    private companion object {
+        const val BALANCE_FRESH_SECONDS = 60L
+    }
+}
+
+class PhoneSingleSigChain internal constructor(
+    val wallet: SingleSigRecord,
+    private val keyLink: () -> PhoneKeyLink,
+    private val payments: PendingPayments,
+    private val others: () -> List<String>?,
+    private val core: DescribedCore = DescribedCore(),
+    private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
+    private val io: CoroutineDispatcher = Dispatchers.Default,
+    private val quoteSend: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong?, feeRateSatVb: ULong) -> QuotedSend = ::hotQuoteSend,
+    private val prepareAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareSendAtRate,
+    private val prepareAll: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareSendAll,
+    private val bumpAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareFeeBump,
+    private val cancelAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareCancel,
+) : HomeSource, GuardExits {
+    val network: KeyNetwork get() = wallet.network
+
+    val link: PhoneKeyLink get() = keyLink()
+
+    val keyPresent: Boolean get() = link is PhoneKeyLink.Present
+
+    val keySession: OnboardingSession? get() = (link as? PhoneKeyLink.Present)?.key?.session
+
+    override var mode: WalletMode by mutableStateOf(WalletMode.Demo)
+        private set
+    override var scan: HotScan by mutableStateOf(HotScan.COMPLETE)
+        private set
+    override var balanceSats: Long by mutableStateOf(0L)
+        private set
+    override var spendableSats: Long by mutableStateOf(0L)
+        private set
+    override var receiveAddress: String by mutableStateOf(wallet.address)
+        private set
+    override var history: List<HotTx> by mutableStateOf(emptyList())
+        private set
+    override var lastError: String? by mutableStateOf(null)
+        private set
+    override var lastFailure: String? by mutableStateOf(null)
+        private set
+    override var unconfirmedSend: Unsettled? by mutableStateOf(null)
+        private set
+    override var lastTxid: String by mutableStateOf("")
+        private set
+    override var lastFeeSats: Long by mutableStateOf(0L)
+        private set
+    override var lastAmountSats: Long by mutableStateOf(0L)
+        private set
+    override var lastSentAtSeconds: Long by mutableStateOf(0L)
+        private set
+
+    var heldSend: HeldSend? by mutableStateOf(null)
+        private set
+
+    private var heldEpoch: Int by mutableStateOf(0)
+
+    var heldReplacement: HeldReplacement? by mutableStateOf(null)
+        private set
+
+    private var replacementEpoch: Int by mutableStateOf(0)
+
+    override val balanceKnown: Boolean get() = mode == WalletMode.Live && scan == HotScan.COMPLETE
+
+    override val addressIsReal: Boolean get() = receiveAddress.isNotEmpty()
+
+    private val refreshLock = Mutex()
+    private var lastBoundSeconds: Long? = null
+
+    override fun boundWithin(seconds: Long): Boolean = lastBoundSeconds?.let { nowSeconds() - it in 0..seconds } == true
+
+    override fun unconfirmedClearOffered(): Boolean = clearOffered(unconfirmedSend, nowSeconds())
+
+    suspend fun refresh(): Unit = refreshLock.withLock {
+        withContext(io) {
+            lastError = null
+            lastFailure = null
+            if (unconfirmedSend == null) unconfirmedSend = payments.of(wallet.guardKey)
+            try {
+                show(core.snapshot(wallet.descriptor, network))
+                val judged = unconfirmedSend as? UnconfirmedSend
+                val loaded = try {
+                    core.history(wallet.descriptor, network)
+                } catch (e: Exception) {
+                    lastFailure = "history: ${e.message ?: e}"
+                    null
+                }
+                history = loaded ?: emptyList()
+                if (loaded != null && judged?.settledBy(loaded) == true) clearUnconfirmedSend(judged)
+            } catch (e: Exception) {
+                mode = WalletMode.Unavailable
+                lastError = readErrorThai(e.message)
+                lastFailure = "snapshot: ${e.message ?: e}"
+                balanceSats = 0L
+                spendableSats = 0L
+                history = emptyList()
+                receiveAddress = try {
+                    core.lastReceive(wallet.descriptor, network)
+                } catch (_: Exception) {
+                    wallet.address
+                }
+            }
+            lastBoundSeconds = nowSeconds()
+        }
+    }
+
+    private fun show(snap: HotWalletSnapshot) = Snapshot.withMutableSnapshot {
+        scan = snap.scan
+        receiveAddress = snap.receiveAddress
+        balanceSats = snap.balanceSats.toLong()
+        spendableSats = snap.spendableSats.toLong()
+        mode = WalletMode.Live
+        lastError = scanErrorThai(snap.scan)
+    }
+
+    suspend fun detail(txid: String): TxDetailLoad.Done = withContext(io) {
+        detailLoad { core.detail(wallet.descriptor, network, txid) }
+    }
+
+    suspend fun feeTiers(): LiveFeeTiers = withContext(io) {
+        try {
+            LiveFeeTiers.of(core.feeTiers(network))
+        } catch (_: Exception) {
+            LiveFeeTiers.DEFAULT
+        }
+    }
+
+    suspend fun quote(request: SendRequest): QuoteLoad.Done = withContext(io) {
+        if (unconfirmedSend != null) return@withContext QuoteLoad.Failed(EARLIER_UNSETTLED)
+        if (!balanceKnown) return@withContext QuoteLoad.Failed(BALANCE_UNKNOWN)
+        val k = keySession ?: return@withContext QuoteLoad.Failed(MISSING_KEY_SEND_LINE)
+        try {
+            val amountSats = request.amountSats.toULong().takeUnless { request.sendAll }
+            val quoted = quoteSend(k.words, k.passphrase, network, wallet.addressType, request.destination, amountSats, request.rateSatVb.toULong())
+            QuoteLoad.Quoted(SendQuote(request, quoted))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            QuoteLoad.Failed(sendErrorThai(e.message))
+        }
+    }
+
+    suspend fun prepare(
+        amountSats: Long,
+        feeRateSatVb: Long,
+        destination: String,
+        sendAll: Boolean = false,
+    ): Boolean = withContext(io) {
+        lastError = null
+        heldSend = null
+        val epoch = heldEpoch
+        if (unconfirmedSend != null) {
+            lastError = EARLIER_UNSETTLED
+            return@withContext false
+        }
+        if (!balanceKnown) {
+            lastError = BALANCE_UNKNOWN
+            return@withContext false
+        }
+        val k = keySession ?: run {
+            lastError = MISSING_KEY_SEND_LINE
+            return@withContext false
+        }
+        val prepared = try {
+            if (sendAll) {
+                prepareAll(k.words, k.passphrase, network, wallet.addressType, destination, feeRateSatVb.toULong())
+            } else {
+                prepareAtRate(k.words, k.passphrase, network, wallet.addressType, destination, amountSats.toULong(), feeRateSatVb.toULong())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = sendErrorThai(e.message)
+            return@withContext false
+        }
+        if (epoch != heldEpoch) return@withContext false
+        heldSend = HeldSend(prepared, network)
+        true
+    }
+
+    fun heldQuestion(shown: SendQuote): Pair<PreparedSend, FeeQuestion>? =
+        heldSend?.prepared?.let { held -> feeQuestion(held, shown)?.let { held to it } }
+
+    fun dropHeldSend() {
+        heldEpoch++
+        heldSend = null
+    }
+
+    suspend fun post(): Boolean = withContext(io) {
+        lastError = null
+        if (unconfirmedSend != null) {
+            lastError = EARLIER_UNSETTLED
+            return@withContext false
+        }
+        if (keySession == null) {
+            heldSend = null
+            lastError = MISSING_KEY_SEND_LINE
+            return@withContext false
+        }
+        val (prepared, net) = heldSend ?: return@withContext false
+        heldSend = null
+        val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
+        val posted = postWithGuard(
+            pending,
+            prepared.hex,
+            net,
+            core.postHex,
+            claim = { send -> payments.claim(wallet.guardKey, send).also { if (it == Claim.Written) unconfirmedSend = send } },
+            clear = { clearUnconfirmedSend(it) },
+        )
+        when (posted) {
+            is Posted.Taken -> unconfirmedSend = posted.earlier
+            Posted.Damaged -> unconfirmedSend = DamagedGuard
+            else -> Unit
+        }
+        lastError = postedLine(posted)
+        if (posted != Posted.Out) return@withContext false
+        lastTxid = prepared.txid
+        lastFeeSats = prepared.feeSats.toLong()
+        lastAmountSats = prepared.amountSats.toLong()
+        lastSentAtSeconds = nowSeconds()
+        try {
+            show(core.snapshot(wallet.descriptor, network))
+        } catch (_: Exception) {
+        }
+        true
+    }
+
+    override suspend fun repost(): Repost = withContext(io) {
+        val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
+        val outcome = payments.repost(wallet.guardKey, pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
+        if (outcome == Repost.Out && !pending.holdsCancel) {
+            payments.settle(wallet.guardKey, pending, others())
+            if (unconfirmedSend == pending) unconfirmedSend = null
+        }
+        outcome
+    }
+
+    suspend fun prepareFeeBump(feeRateSatVb: Long): Boolean = prepareReplacement(Replacement.FeeBump, feeRateSatVb)
+
+    suspend fun prepareCancel(feeRateSatVb: Long): Boolean = prepareReplacement(Replacement.Cancel, feeRateSatVb)
+
+    suspend fun prepareReplacement(kind: Replacement, feeRateSatVb: Long): Boolean = withContext(io) {
+        lastError = null
+        heldReplacement = null
+        val epoch = replacementEpoch
+        val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext false
+        val hex = pending.hex ?: return@withContext false
+        if (kind == Replacement.FeeBump && pending.holdsCancel) return@withContext false
+        if (!balanceKnown) {
+            lastError = BALANCE_UNKNOWN
+            return@withContext false
+        }
+        val k = keySession ?: run {
+            lastError = MISSING_KEY_SEND_LINE
+            return@withContext false
+        }
+        val sign = when (kind) {
+            Replacement.FeeBump -> bumpAtRate
+            Replacement.Cancel -> cancelAtRate
+        }
+        val prepared = try {
+            sign(k.words, k.passphrase, network, wallet.addressType, hex, feeRateSatVb.toULong())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = sendErrorThai(e.message)
+            return@withContext false
+        }
+        if (epoch != replacementEpoch) return@withContext false
+        heldReplacement = HeldReplacement(prepared, network, pending, kind, feeRateSatVb)
+        true
+    }
+
+    fun dropHeldReplacement() {
+        replacementEpoch++
+        heldReplacement = null
+    }
+
+    suspend fun postReplacement(): Repost = withContext(io) {
+        val held = heldReplacement ?: return@withContext Repost.Failed
+        heldReplacement = null
+        if (keySession == null) {
+            lastError = MISSING_KEY_SEND_LINE
+            return@withContext Repost.Failed
+        }
+        val earlier = held.replaces
+        if ((unconfirmedSend as? UnconfirmedSend)?.txid != earlier.txid) return@withContext Repost.Failed
+        val prepared = held.prepared
+        val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
+        when (val swap = payments.swap(wallet.guardKey, earlier, next)) {
+            Swap.Written -> unconfirmedSend = next
+            is Swap.Changed -> {
+                unconfirmedSend = swap.now
+                return@withContext Repost.Failed
+            }
+            Swap.NotSaved -> return@withContext Repost.Failed
+        }
+        val outcome = payments.repost(wallet.guardKey, next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
+        if (outcome == Repost.Out && !next.holdsCancel) {
+            clearUnconfirmedSend(next)
+            lastTxid = prepared.txid
+            lastFeeSats = prepared.feeSats.toLong()
+            lastAmountSats = prepared.amountSats.toLong()
+            lastSentAtSeconds = nowSeconds()
+        }
+        outcome
+    }
+
+    override fun clearUnconfirmedSend(guard: Unsettled): Boolean {
+        if (!payments.settle(wallet.guardKey, guard, others())) return false
+        if (unconfirmedSend == guard) unconfirmedSend = null
+        return true
+    }
+}

@@ -314,7 +314,7 @@ private fun silentProbe(service: String, unlocked: Boolean): StoreProbe {
  * UIKit wants the main thread, so a call from another thread waits for it. Read it before taking the store's lock, because
  * the main thread may itself be waiting for that lock.
  */
-private fun protectedDataAvailable(): Boolean {
+internal fun protectedDataAvailable(): Boolean {
     if (NSThread.isMainThread) return UIApplication.sharedApplication.protectedDataAvailable
     var available = false
     dispatch_sync(dispatch_get_main_queue()) { available = UIApplication.sharedApplication.protectedDataAvailable }
@@ -373,7 +373,7 @@ private fun add(service: String, account: String, bytes: ByteArray): Int {
 private fun delete(service: String, account: String?): Int = memScoped { SecItemDelete(query(service, account)) }
 
 /** Whether this phone has a passcode, without which an item of this class cannot exist. Never prompts. */
-private fun passcodeSet(): Boolean = LAContext().canEvaluatePolicy(LAPolicyDeviceOwnerAuthentication, null)
+internal fun passcodeSet(): Boolean = LAContext().canEvaluatePolicy(LAPolicyDeviceOwnerAuthentication, null)
 
 /**
  * Whether the app became active within 3 s, polled on the main queue every 100 ms, so the owner check is never asked from an

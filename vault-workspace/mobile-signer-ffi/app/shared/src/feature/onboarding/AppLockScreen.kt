@@ -74,6 +74,7 @@ fun AppLockScreen(
     onDone: () -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
+    onEnableLock: () -> Unit = {},
 ) {
     var attemptsLeft by remember { mutableIntStateOf(ATTEMPTS) }
     var failed by remember { mutableStateOf(false) }
@@ -97,7 +98,10 @@ fun AppLockScreen(
             }
             busy = false
             if (scanOpens(result, enable, allowPasscode, copyGivenUp = readBack && !session.holdsCopy)) {
-                if (enable && result == BiometricResult.Success) session.markAppLockEnabled()
+                if (enable && result == BiometricResult.Success) {
+                    session.markAppLockEnabled()
+                    onEnableLock()
+                }
                 onDone()
                 return@launch
             }

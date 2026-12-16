@@ -89,14 +89,17 @@ class CreateWalletDraft(
     var preset: Preset by mutableStateOf(Preset.TwoOfThree)
         private set
 
-    /** Penpot 3.2.1 to 3.2.3's one pick for a one-key wallet: null for a new key on this phone, else the id of a key in [oneKeyChoices]. */
+    /** Penpot 3.2.1 to 3.2.3's one pick for a one-key wallet: the id of a key in [oneKeyChoices], or null to auto-select the first available. */
     var deviceKey: String? by mutableStateOf(null)
 
-    /** Penpot 3.3.2's pick, the address type of a one-key hardware wallet, Native SegWit until one is tapped. */
+    /** Penpot 3.3.2's pick, the address type of a one-key wallet, Native SegWit until one is tapped. */
     var addressType: AddressType by mutableStateOf(AddressType.NATIVE_SEGWIT)
 
-    /** The key [deviceKey] picks, while [keys] still offer it ([oneKeyChoices]). Null for this phone, or for a key gone since its tap. */
-    fun device(keys: List<SavedKey>): SavedKey? = deviceKey?.let { id -> oneKeyChoices(keys).find { it.id == id } }
+    /** The key [deviceKey] picks while [keys] still offer it ([oneKeyChoices]), else the first available choice, or null when none exist. */
+    fun device(keys: List<SavedKey>): SavedKey? {
+        val choices = oneKeyChoices(keys)
+        return deviceKey?.let { id -> choices.find { it.id == id } } ?: choices.firstOrNull()
+    }
 
     private val picked = mutableStateListOf<String>()
 
@@ -212,11 +215,14 @@ class CreateWalletDraft(
 }
 
 /**
- * Pure. The keys Choose Key offers after this phone for a one-key wallet: each confirmed Jade or Safe 7 key, in keyring order, because
- * the wallet's key is read from that device. A demo key stands for no device, so it is not offered.
+ * Pure. The keys Choose Key offers for a single-sig wallet: every phone key (backed up or not) and every confirmed non-mock Jade or Safe 7
+ * key, in keyring order, distinct by id. Creating a wallet always picks an existing key from the Keyring and never generates one implicitly.
  */
 internal fun oneKeyChoices(keys: List<SavedKey>): List<SavedKey> =
-    keys.filter { it.verified && !it.isMock && (it.source == KeySourceLabel.Jade || it.source == KeySourceLabel.TrezorSafe7) }.distinctBy { it.id }
+    keys.filter {
+        it.source == KeySourceLabel.ThisDevice ||
+            (it.verified && !it.isMock && (it.source == KeySourceLabel.Jade || it.source == KeySourceLabel.TrezorSafe7))
+    }.distinctBy { it.id }
 
 /** Pure. `wsh(sortedmulti(m,[fp/path]xpub,...))`, a bare xpub for a key whose fingerprint or path is not valid. */
 internal fun walletDescriptor(m: Int, keys: List<SavedKey>): String = "wsh(sortedmulti($m,${keys.joinToString(",") { descriptorKey(it) }}))"

@@ -37,13 +37,22 @@ import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
 /**
- * Pure. Penpot 2.1.A1 to A4's item for a key. Every wallet that still uses the key is named: its own one-key wallet ([ownWalletName]) first,
- * then the several-key wallets in [usingWallets], which is null while the book cannot be judged. Penpot 2.1.A2 to A4 are the in-use lines.
+ * Pure. Deleting a key from the Keyring NEVER blocks on wallets referencing it (wallets stay intact and enter missing-key / watch-only mode).
+ * Phone keys require being saved in secure storage; book keys require the book to be judged.
  */
-internal fun keyDeleteItem(ownWalletName: String?, usingWallets: List<String>?): DeleteItem {
-    if (ownWalletName == null && usingWallets == null) return DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
-    val names = listOfNotNull(ownWalletName) + usingWallets.orEmpty()
-    return if (names.isEmpty()) DeleteItem.Offered else DeleteItem.Blocked(inUseLine(names, "ยังใช้กุญแจนี้อยู่"))
+internal fun keyDeleteItem(isPhoneKey: Boolean, saved: Boolean, bookJudged: Boolean): DeleteItem = when {
+    isPhoneKey -> if (saved) DeleteItem.Offered else DeleteItem.Blocked(KEY_NOT_SAVED_LINE)
+    else -> if (bookJudged) DeleteItem.Offered else DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
+}
+
+/**
+ * Pure. A phone single-sig wallet lives in the book and can be removed whenever the book is saved and judged, even if it is the last wallet.
+ * Removing it keeps its key intact in the Keyring.
+ */
+internal fun singleSigDeleteItem(saving: BookSaving): DeleteItem = when (saving) {
+    BookSaving.MemoryOnly -> DeleteItem.Blocked(WALLET_NOT_SAVED_LINE)
+    BookSaving.Unjudged -> DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
+    BookSaving.Ready -> DeleteItem.Offered
 }
 
 /**
@@ -74,6 +83,8 @@ internal fun hardwareDeleteItem(saving: BookSaving): DeleteItem = when (saving) 
     BookSaving.Unjudged -> DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
     BookSaving.Ready -> DeleteItem.Offered
 }
+
+private const val KEY_NOT_SAVED_LINE = "ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง"
 
 private const val WALLET_NOT_SAVED_LINE = "ลบไม่ได้ · กระเป๋านี้ยังไม่ได้บันทึกในเครื่อง"
 
@@ -108,12 +119,30 @@ private fun deleteWords(name: String): String {
     return if (latin) "ลบ $name" else "ลบ$name"
 }
 
-/** Pure. Penpot 2.1.9's line: where the key still lives once it leaves this phone, so the user knows it can come back. */
-internal fun deleteKeyBody(source: KeySourceLabel): String = when (source) {
-    KeySourceLabel.Jade -> "Jade ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
-    KeySourceLabel.TrezorSafe7 -> "Trezor ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
-    KeySourceLabel.MebitOther -> "เครื่องนั้นยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
-    KeySourceLabel.ThisDevice -> "กุญแจจะถูกลบออกจากคลังกุญแจในเครื่องนี้"
+/** Pure. Confirmation copy when deleting a key from the Keyring, including non-blocking warnings for unbacked-up phone keys or referencing wallets. */
+internal fun deleteKeyBody(
+    source: KeySourceLabel,
+    backedUp: Boolean = true,
+    usingWallets: List<String> = emptyList(),
+): String {
+    val base = when (source) {
+        KeySourceLabel.Jade -> "Jade ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
+        KeySourceLabel.TrezorSafe7 -> "Trezor ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
+        KeySourceLabel.MebitOther -> "เครื่องนั้นยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
+        KeySourceLabel.ThisDevice -> "กุญแจจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้"
+    }
+    val backupWarning = if (source == KeySourceLabel.ThisDevice && !backedUp) {
+        "\nกุญแจนี้ยังไม่ได้สำรอง 24 คำ ถ้าลบตอนนี้จะกู้คืนไม่ได้"
+    } else {
+        ""
+    }
+    val walletWarning = if (usingWallets.isNotEmpty()) {
+        val joined = if (usingWallets.size == 1) usingWallets[0] else usingWallets.dropLast(1).joinToString(", ") + " และ " + usingWallets.last()
+        "\n$joined ยังอ้างอิงกุญแจนี้อยู่ · กระเป๋าจะไม่ถูกลบ แต่จะส่งเงินด้วยกุญแจนี้ไม่ได้จนกว่าจะเพิ่มกลับมา"
+    } else {
+        ""
+    }
+    return base + backupWarning + walletWarning
 }
 
 /** Pure. Penpot 1.8.9's line: the coins stay on the network, and the BSMS file and [m] of the [n] keys, all still on the Keyring, spend them. */
@@ -148,14 +177,20 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
     }
 }
 
+/** Pure. Confirmation copy when deleting a phone single-sig wallet: the wallet leaves this phone while its key (if present) stays in the Keyring. */
+internal fun removeSingleSigBody(keyMissing: Boolean): String = if (keyMissing) {
+    "กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย และ 24 คำเดิมนำกระเป๋ากลับมาได้"
+} else {
+    "กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย และกุญแจยังอยู่ในคลังกุญแจ"
+}
+
 /** Penpot 1.8.8, the one-key wallet's confirm. */
 @Composable
-internal fun RemoveWalletSheet(name: String, backedUp: Boolean, onConfirm: () -> Unit, onCancel: () -> Unit) {
+internal fun RemoveWalletSheet(name: String, keyMissing: Boolean = false, onConfirm: () -> Unit, onCancel: () -> Unit) {
     ConfirmSheet(
         tag = "dialog_remove_wallet",
         title = removeSheetTitle(name),
-        body = "กระเป๋าจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้" +
-            if (backedUp) "" else "\nกระเป๋านี้ยังไม่ได้สำรอง 24 คำ ถ้าลบตอนนี้จะกู้คืนไม่ได้",
+        body = removeSingleSigBody(keyMissing),
         onCancel = onCancel,
     ) {
         PrimaryCta("ลบออกจากเครื่องนี้", "cta_remove_confirm", onConfirm)

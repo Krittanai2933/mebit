@@ -13,10 +13,10 @@ import kotlin.test.assertNull
 class SeveralWalletsLinesTest {
     @Test
     fun eachRefusalHasItsOwnLine() {
-        assertEquals("เครื่องนี้เก็บกระเป๋าได้สูงสุด 10 ใบ", addRefusalLine(AddRefusal.Full))
-        assertEquals("เครื่องนี้ยังบันทึกกระเป๋าไม่ได้ ตั้งรหัสล็อกหน้าจอก่อน จึงจะเพิ่มกระเป๋าได้", addRefusalLine(AddRefusal.NotSavedHere))
-        assertEquals("ตั้งค่ากระเป๋าที่ยังไม่เสร็จก่อน จึงจะเพิ่มกระเป๋าใหม่ได้", addRefusalLine(AddRefusal.SetupUnfinished))
-        assertEquals("เปิดกระเป๋าบางใบไม่ได้ในตอนนี้ ปิดแล้วเปิดแอปใหม่ก่อนเพิ่มกระเป๋า", addRefusalLine(AddRefusal.Unopened))
+        assertEquals("เครื่องนี้เก็บกุญแจได้สูงสุด 10 ดอก", addRefusalLine(AddRefusal.Full))
+        assertEquals("เครื่องนี้ยังบันทึกกุญแจไม่ได้ ตั้งรหัสล็อกหน้าจอก่อน จึงจะเพิ่มกุญแจได้", addRefusalLine(AddRefusal.NotSavedHere))
+        assertEquals("ตั้งค่ากุญแจที่ยังไม่เสร็จก่อน จึงจะเพิ่มกุญแจใหม่ได้", addRefusalLine(AddRefusal.SetupUnfinished))
+        assertEquals("เปิดกุญแจบางดอกไม่ได้ในตอนนี้ ปิดแล้วเปิดแอปใหม่ก่อนเพิ่มกุญแจ", addRefusalLine(AddRefusal.Unopened))
     }
 
     @Test
@@ -24,7 +24,7 @@ class SeveralWalletsLinesTest {
         assertNull(unopenedNotice(emptyMap()))
         val broken = UnlockResult.Broken(Cause.Corrupt)
         assertEquals(
-            "เปิด กระเป๋า 2, กระเป๋า 4 ไม่ได้ในตอนนี้ กระเป๋าอื่นใช้ได้ตามปกติ",
+            "เปิด มือถือ 2, มือถือ 4 ไม่ได้ในตอนนี้ กุญแจอื่นใช้ได้ตามปกติ",
             unopenedNotice(linkedMapOf(Place.parse(2)!! to broken, Place.parse(4)!! to broken)),
         )
     }

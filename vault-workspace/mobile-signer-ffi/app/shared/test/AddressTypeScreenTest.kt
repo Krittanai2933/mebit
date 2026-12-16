@@ -76,6 +76,56 @@ class AddressTypeScreenTest {
         assertFalse(createFingerprintDue(imported), "an import")
     }
 
+    @Test
+    fun passphraseFingerprintDueRequiresFirstSetupCreatedKeyWithPassphraseRegardlessOfBackupState() {
+        val created = session(FakeSecureStore())
+        created.generateThisDevice()
+        assertFalse(passphraseFingerprintDue(created), "new key without passphrase before backup")
+        created.markBackupConfirmed()
+        assertFalse(passphraseFingerprintDue(created), "new key without passphrase after backup")
+
+        created.changeNewKeyPassphrase("a passphrase")
+        assertFalse(created.backupConfirmed, "changing passphrase resets backup confirmation")
+        assertTrue(passphraseFingerprintDue(created), "created key with passphrase in first setup before backup")
+
+        created.markBackupConfirmed()
+        assertTrue(passphraseFingerprintDue(created), "created key with passphrase stays due while still in first setup after backup")
+
+        created.changeNewKeyPassphrase("")
+        assertFalse(passphraseFingerprintDue(created), "clearing passphrase clears fingerprint requirement")
+
+        created.changeNewKeyPassphrase("a passphrase")
+        assertTrue(passphraseFingerprintDue(created), "re-adding passphrase in first setup requires fingerprint again")
+        created.endFirstSetup()
+        assertFalse(passphraseFingerprintDue(created), "leaving first setup clears requirement when unbacked-up")
+        created.markBackupConfirmed()
+        assertFalse(passphraseFingerprintDue(created), "outside first setup stays false after backup")
+
+        val store = FakeSecureStore()
+        val persisted = session(store).apply {
+            generateThisDevice("a passphrase")
+            markBackupConfirmed()
+        }
+        assertTrue(passphraseFingerprintDue(persisted), "in first setup before restart")
+        val opened = assertIs<UnlockResult.Opened>(SavedWallet(store).openNow())
+        val restarted = session(FakeSecureStore())
+        assertTrue(restarted.install(opened.record, opened.version), "install")
+        assertFalse(restarted.inFirstSetup, "confirmed key leaves first setup after restart")
+        assertFalse(passphraseFingerprintDue(restarted), "restarted key outside first setup does not re-prompt")
+
+        val importedPlain = session(FakeSecureStore()).apply { restoreFromWords(PUBLIC_WORDS_24) }
+        assertTrue(importedPlain.inFirstSetup, "fresh import is in first setup")
+        assertFalse(passphraseFingerprintDue(importedPlain), "plain import never uses create passphrase gate")
+
+        val importedStaged = session(FakeSecureStore()).apply { restoreFromWords(PUBLIC_WORDS_24, "a passphrase", accepted = false) }
+        assertTrue(importedStaged.inFirstSetup, "staged passphrase import is in first setup")
+        assertFalse(passphraseFingerprintDue(importedStaged), "staged passphrase import uses ImportSeedScreen sheet, not create gate")
+        importedStaged.acceptStagedKey()
+        assertFalse(passphraseFingerprintDue(importedStaged), "accepted passphrase import never uses create gate")
+        importedStaged.endFirstSetup()
+        assertFalse(passphraseFingerprintDue(importedStaged), "imported key outside first setup")
+    }
+
     private fun session(store: FakeSecureStore) = OnboardingSession(
         SavedWallet(store),
         newKey = { p, _, _ -> key(p) },

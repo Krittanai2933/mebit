@@ -57,6 +57,7 @@ import com.mebit.app.QrCode
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.HomeSource
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.imageOfCard
@@ -104,9 +105,44 @@ fun S2ReceiveBackupGateScreen(
     onOpenCatalog: () -> Unit,
 ) {
     LaunchedEffect(session.backupConfirmed) { if (session.backupConfirmed) onBackedUp() }
+    ReceiveBackupGateLayout(
+        onGoBackup = onGoBackup,
+        onBack = onBack,
+        behind = {
+            SingleSigHome(wallet, session, quotes, onReceive = {}, onSend = {}, onHistory = {}, onOpenTx = {}, onOpenCatalog = {}, onClose = onBack ?: {}, tag = "s2_home_behind")
+        },
+    )
+}
+
+@Composable
+fun S2ReceiveBackupGateScreen(
+    wallet: PhoneSingleSigChain,
+    keySession: OnboardingSession,
+    quotes: QuoteCache,
+    onBackedUp: () -> Unit,
+    onGoBackup: () -> Unit,
+    onBack: (() -> Unit)?,
+    onOpenCatalog: () -> Unit,
+) {
+    LaunchedEffect(keySession.backupConfirmed) { if (keySession.backupConfirmed) onBackedUp() }
+    ReceiveBackupGateLayout(
+        onGoBackup = onGoBackup,
+        onBack = onBack,
+        behind = {
+            PhoneSingleSigHome(wallet, quotes, onReceive = {}, onSend = {}, onHistory = {}, onOpenTx = {}, onOpenCatalog = {}, onClose = onBack ?: {}, tag = "s2_home_behind")
+        },
+    )
+}
+
+@Composable
+private fun ReceiveBackupGateLayout(
+    onGoBackup: () -> Unit,
+    onBack: (() -> Unit)?,
+    behind: @Composable () -> Unit,
+) {
     Box(modifier = Modifier.fillMaxSize().testTag("screen_send/s2")) {
         // The scrim covers the home's X, so only Android Back reaches its onClose, and Back then closes the sheet as ยกเลิก does.
-        SingleSigHome(wallet, session, quotes, onReceive = {}, onSend = {}, onHistory = {}, onOpenTx = {}, onOpenCatalog = {}, onClose = onBack ?: {}, tag = "s2_home_behind")
+        behind()
         // The scrim swallows every tap, and a tap on it closes the sheet like the cancel link does.
         Box(
             modifier = Modifier

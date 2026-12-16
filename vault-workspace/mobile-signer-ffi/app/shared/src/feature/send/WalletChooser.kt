@@ -13,10 +13,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mebit.app.Place
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.HardwareWallet
+import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.feature.vault.WalletListCard
 import com.mebit.app.ui.components.MebitScreen
 
@@ -24,7 +24,7 @@ private val ChooserMuted = Color(0xFF687E90)
 
 /** One wallet the user owns. A later wallet is one more row, not another screen. */
 sealed interface WalletChoice {
-    data class Spending(val place: Place) : WalletChoice
+    data class SingleSig(val wallet: SingleSigRecord) : WalletChoice
 
     /** A one-key wallet whose key is on a Jade or a Safe 7. */
     data class Hardware(val wallet: HardwareWallet) : WalletChoice
@@ -42,11 +42,11 @@ internal fun vaultLine(vault: CreatedVault, knownSats: Long?, quote: FiatQuote?,
     WalletLine(vault.name, homeBalanceText(knownSats ?: 0L, known = knownSats != null, loading = false, unit = unit), knownSats?.let { fiatLine(it, quote) })
 
 /**
- * The order of every list of wallets, the Wallet list's and the รับ/ส่ง chooser's, as the user set it on 12 Nov 2026: this phone's
- * wallets in place order, then the Jade and Trezor wallets, then the several-key wallets, each in the order it was made.
+ * The order of every list of wallets, the Wallet list's and the รับ/ส่ง chooser's: phone single-sig wallets in creation order,
+ * then the Jade and Trezor wallets, then the several-key wallets, each in the order it was made.
  */
-internal fun walletChoices(spending: List<Place>, hardware: List<HardwareWallet>, vaults: List<CreatedVault>): List<WalletChoice> =
-    spending.map { WalletChoice.Spending(it) } + hardware.map { WalletChoice.Hardware(it) } + vaults.map { WalletChoice.Vault(it) }
+internal fun walletChoices(singleSigs: List<SingleSigRecord>, hardware: List<HardwareWallet>, vaults: List<CreatedVault>): List<WalletChoice> =
+    singleSigs.map { WalletChoice.SingleSig(it) } + hardware.map { WalletChoice.Hardware(it) } + vaults.map { WalletChoice.Vault(it) }
 
 /** One wallet's card on the chooser: Home's Wallet list card without its ⋯. */
 data class ChoiceCard(val name: String, val detail: String, val balance: String)
@@ -79,7 +79,7 @@ fun ChooseWalletScreen(
             if (i > 0) Spacer(modifier = Modifier.height(12.dp))
             val c = card(choice)
             val tag = when (choice) {
-                is WalletChoice.Spending -> if (choice.place == Place.FIRST) "choose_spending" else "choose_spending_${choice.place.number}"
+                is WalletChoice.SingleSig -> "choose_sig_${choice.wallet.id}"
                 is WalletChoice.Hardware -> "choose_hw_${choice.wallet.id}"
                 is WalletChoice.Vault -> "choose_vault_${choice.vault.id}"
             }

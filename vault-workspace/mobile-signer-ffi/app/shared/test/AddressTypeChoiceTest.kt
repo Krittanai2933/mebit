@@ -76,7 +76,7 @@ class AddressTypeChoiceTest {
         shown.endFirstSetup()
         shown.chooseAddressType(AddressType.TAPROOT)
         assertEquals(AddressType.NATIVE_SEGWIT, shown.addressType, "a wallet Home has shown changed its type")
-        assertEquals(2, store.writes.size, "a wallet Home has shown was rewritten")
+        assertEquals(1, store.writes.size, "a wallet Home has shown was rewritten")
 
         val loaded = session(FakeSecureStore())
         assertTrue(loaded.install(store.savedCopy(), ANY_VERSION), "install")
@@ -147,14 +147,14 @@ class AddressTypeChoiceTest {
         assertEquals(AddressType.TAPROOT, store.savedCopy().addressType, "the saved copy dropped the choice")
     }
 
-    // A restart during Address Type must not finalize Native SegWit. A new key is saved with its type pending, each tap saves its type
-    // pending, and only leaving the step forward saves it confirmed, once.
+    // Adding a phone key no longer goes through Address Type setup, so a new key saves with addressTypeConfirmed = true.
+    // An explicit chooseAddressType (legacy screen) marks it pending until confirmAddressType saves it confirmed once.
     @Test
-    fun aNewKeyIsSavedWithItsTypePendingEachTapStaysPendingAndTheConfirmIsSavedOnce() {
+    fun aNewKeyIsSavedWithTypeConfirmedAndLegacyTypeChoiceStaysPendingUntilConfirmed() {
         val store = FakeSecureStore()
         val session = session(store)
         session.generateThisDevice()
-        assertEquals(AddressType.NATIVE_SEGWIT to false, store.savedType(), "the key's first save")
+        assertEquals(AddressType.NATIVE_SEGWIT to true, store.savedType(), "the key's first save")
         session.chooseAddressType(AddressType.TAPROOT)
         assertEquals(AddressType.TAPROOT to false, store.savedType(), "a tap")
         session.confirmAddressType()
@@ -164,13 +164,12 @@ class AddressTypeChoiceTest {
         assertEquals(writes, store.writes.size, "a second confirm wrote again")
     }
 
-    // An import without a passphrase is saved pending as a new key is. A passphrase import is written once, when its fingerprint is
-    // accepted, already confirmed because the screen confirms the type first.
+    // Both plain and staged imports save with addressTypeConfirmed = true once persisted.
     @Test
-    fun anImportIsSavedPendingAndAStagedOneIsWrittenOnceAlreadyConfirmed() {
+    fun anImportSavesConfirmedAndAStagedOneIsWrittenOnceAlreadyConfirmed() {
         val plain = FakeSecureStore()
         session(plain).restoreFromWords(PUBLIC_WORDS_24)
-        assertEquals(AddressType.NATIVE_SEGWIT to false, plain.savedType())
+        assertEquals(AddressType.NATIVE_SEGWIT to true, plain.savedType())
         val store = FakeSecureStore()
         val staged = session(store)
         staged.restoreFromWords(PUBLIC_WORDS_24, "a passphrase", accepted = false)
@@ -182,16 +181,16 @@ class AddressTypeChoiceTest {
         assertEquals(AddressType.NESTED_SEGWIT to true, store.savedType())
     }
 
-    // Another passphrase is another wallet, so the type confirmed for the first waits for the user's confirm again.
+    // A passphrase change keeps the chosen address type and leaves addressTypeConfirmed = true (keys do not have a pending Address Type step).
     @Test
-    fun aPassphraseChangeReopensTheType() {
+    fun aPassphraseChangeKeepsTypeConfirmed() {
         val store = FakeSecureStore()
         val session = session(store)
         session.generateThisDevice()
         session.chooseAddressType(AddressType.TAPROOT)
         session.confirmAddressType()
         session.changeNewKeyPassphrase("a passphrase")
-        assertEquals(AddressType.TAPROOT to false, store.savedType())
+        assertEquals(AddressType.TAPROOT to true, store.savedType())
     }
 
     // A cold start of a wallet whose type was not confirmed comes back to first setup with the user's last tap, which can still change

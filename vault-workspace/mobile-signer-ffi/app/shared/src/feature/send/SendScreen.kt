@@ -61,6 +61,7 @@ import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.DescribedWallet
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.HomeSource
+import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.SendDraft
@@ -75,6 +76,7 @@ import com.mebit.app.data.sendIssue
 import com.mebit.app.data.thousands
 import com.mebit.app.plainText
 import com.mebit.app.rememberCameraAvailable
+import com.mebit.app.ui.components.IssueBanner
 import com.mebit.app.ui.components.KeyboardDismissBox
 import com.mebit.app.ui.components.MebitScreen
 import com.mebit.app.ui.components.PrimaryCta
@@ -145,6 +147,42 @@ fun S4SendScreen(
     )
 }
 
+@Composable
+fun S4SendScreen(
+    wallet: PhoneSingleSigChain,
+    draft: SendDraft,
+    quotes: QuoteCache,
+    confirmRepost: suspend () -> Boolean,
+    confirmReplacement: suspend (Replacement) -> Boolean,
+    onContinue: () -> Unit,
+    onReceive: () -> Unit,
+    onBack: (() -> Unit)?,
+    onOpenCatalog: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val repost = remember { RepostAttempt() }
+    DisposableEffect(wallet) {
+        onDispose { wallet.dropHeldReplacement() }
+    }
+    SendForm(
+        wallet = wallet,
+        network = wallet.network,
+        walletName = wallet.wallet.name,
+        draft = draft,
+        quotes = quotes,
+        tiers = { wallet.feeTiers() },
+        repost = repost,
+        onContinue = onContinue,
+        onReceive = onReceive,
+        onBack = onBack,
+        onOpenCatalog = onOpenCatalog,
+        tag = "screen_send/s4",
+        keyMissing = !wallet.keyPresent,
+        unconfirmed = { quote -> UnconfirmedClearControl(wallet, draft, quote, repost, scope, confirmRepost, confirmReplacement) },
+        reposted = { RepostedNote(repost, wallet) },
+    )
+}
+
 /**
  * Penpot 4.4 Send of a Jade or Safe 7 one-key wallet, "Send 4.3 as the phone wallet's": the same form over [wallet]. A payment that may be
  * out shows the same panel with the phone wallet's retry of its kept bytes behind [confirmRepost] and its clear, and no fee bump or
@@ -199,6 +237,7 @@ private fun SendForm(
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
     tag: String,
+    keyMissing: Boolean = false,
     unconfirmed: @Composable (FiatQuote?) -> Unit,
     reposted: @Composable () -> Unit,
 ) {
@@ -233,13 +272,21 @@ private fun SendForm(
             tag = tag,
             bottom = {
                 Spacer(modifier = Modifier.height(12.dp))
-                PrimaryCta("ตรวจสอบ", "cta_s4_review", onContinue, enabled = addressOk == true && draft.amountSats > 0 && issue == null)
+                PrimaryCta("ตรวจสอบ", "cta_s4_review", onContinue, enabled = !keyMissing && addressOk == true && draft.amountSats > 0 && issue == null)
                 // The boards put a link under this button. Keep its room so the button sits where they put it.
                 Spacer(modifier = Modifier.height(38.dp))
             },
         ) {
             ReceiveSendSwitch(sendSelected = true, onReceive = repost.unlessRunning(onReceive), onSend = {})
             Spacer(modifier = Modifier.height(20.dp))
+            if (keyMissing) {
+                IssueBanner(
+                    title = "ไม่พบกุญแจนี้ในเครื่อง",
+                    message = "กระเป๋านี้ดูยอดและรับเงินได้เท่านั้น · นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน",
+                    tag = "missing_key_banner",
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
             SendFormFields(draft, entry, quote, wallet.balanceKnown, wallet.spendableSats, issue, enter, onScan = if (cameraAvailable) ({ scanning = true }) else null)
             when (issue) {
                 SendIssue.InvalidAddress -> {

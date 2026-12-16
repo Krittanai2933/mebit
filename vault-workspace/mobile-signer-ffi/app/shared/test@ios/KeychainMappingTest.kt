@@ -400,6 +400,99 @@ class KeychainMappingTest {
         assertEquals("kept", markerContent(Marker.Kept))
         listOf(Marker.Absent, Marker.Unsupported, Marker.Unreadable).forEach { assertNull(markerContent(it), "$it") }
     }
+
+    @Test
+    fun vaultsProbeWithoutPasscodeIsUnavailableNoScreenLock() {
+        val cases = listOf(
+            listOf(errSecItemNotFound, errSecItemNotFound),
+            listOf(errSecSuccess, errSecItemNotFound),
+            listOf(errSecInteractionNotAllowed, errSecItemNotFound),
+            listOf(errSecNotAvailable, errSecNotAvailable),
+        )
+        cases.forEach { statuses ->
+            listOf(true, false).forEach { unlocked ->
+                assertEquals(
+                    VaultsProbe.Unavailable(Why.NoScreenLock),
+                    vaultsProbeOutcome(statuses, passcodeSet = false, unlocked = unlocked),
+                    "statuses $statuses unlocked $unlocked",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun vaultsProbeWithAnySuccessIsPresent() {
+        val cases = listOf(
+            listOf(errSecSuccess, errSecItemNotFound),
+            listOf(errSecItemNotFound, errSecSuccess),
+            listOf(errSecSuccess, errSecSuccess),
+            listOf(errSecSuccess, errSecNotAvailable),
+        )
+        cases.forEach { statuses ->
+            listOf(true, false).forEach { unlocked ->
+                assertEquals(
+                    VaultsProbe.Present,
+                    vaultsProbeOutcome(statuses, passcodeSet = true, unlocked = unlocked),
+                    "statuses $statuses unlocked $unlocked",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun vaultsProbeWithInteractionNotAllowedIsPresentWhenUnlockedAndTryLaterWhenLocked() {
+        val cases = listOf(
+            listOf(errSecInteractionNotAllowed, errSecItemNotFound),
+            listOf(errSecItemNotFound, errSecInteractionNotAllowed),
+            listOf(errSecInteractionNotAllowed, errSecInteractionNotAllowed),
+            listOf(errSecInteractionNotAllowed, errSecNotAvailable),
+        )
+        cases.forEach { statuses ->
+            assertEquals(
+                VaultsProbe.Present,
+                vaultsProbeOutcome(statuses, passcodeSet = true, unlocked = true),
+                "unlocked statuses $statuses",
+            )
+            assertEquals(
+                VaultsProbe.Unavailable(Why.TryLater),
+                vaultsProbeOutcome(statuses, passcodeSet = true, unlocked = false),
+                "locked statuses $statuses",
+            )
+        }
+    }
+
+    @Test
+    fun vaultsProbeWithAllSlotsNotFoundIsEmpty() {
+        listOf(true, false).forEach { unlocked ->
+            assertEquals(
+                VaultsProbe.Empty,
+                vaultsProbeOutcome(listOf(errSecItemNotFound, errSecItemNotFound), passcodeSet = true, unlocked = unlocked),
+                "unlocked $unlocked",
+            )
+        }
+    }
+
+    @Test
+    fun vaultsProbeWithTransientErrorsOrEmptyStatusesIsUnavailableTryLater() {
+        val cases = listOf(
+            listOf(errSecNotAvailable, errSecNotAvailable),
+            listOf(errSecItemNotFound, errSecNotAvailable),
+            listOf(errSecNotAvailable, errSecItemNotFound),
+            listOf(errSecMissingEntitlement, errSecItemNotFound),
+            listOf(errSecParam, errSecItemNotFound),
+            listOf(errSecAuthFailed, errSecItemNotFound),
+            emptyList(),
+        )
+        cases.forEach { statuses ->
+            listOf(true, false).forEach { unlocked ->
+                assertEquals(
+                    VaultsProbe.Unavailable(Why.TryLater),
+                    vaultsProbeOutcome(statuses, passcodeSet = true, unlocked = unlocked),
+                    "statuses $statuses unlocked $unlocked",
+                )
+            }
+        }
+    }
 }
 
 /** Both write kinds. A Replace names a version, so the sealed WriteMode has no entries list. */

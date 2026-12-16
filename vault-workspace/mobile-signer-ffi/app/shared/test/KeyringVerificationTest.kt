@@ -98,13 +98,19 @@ class KeyringVerificationTest {
     }
 
     @Test
-    fun aRefusedDeleteLeavesNoErrorLineForTheNextKeyScreen() {
+    fun deletingAKeyUsedByAVaultSucceedsWithoutRemovingTheVaultAndRefusedPhoneKeyDeleteLeavesNoErrorLine() {
         val jade = SavedKey("key_1_aaaa1111", "Jade", "aaaa1111", "xpub", "m/48'/1'/0'/2'", KeySourceLabel.Jade, true)
+        val phone = SavedKey("onboard_bbbb2222", "มือถือของฉัน", "bbbb2222", "xpub-p", "m/48'/1'/0'/2'", KeySourceLabel.ThisDevice, true)
         val vault = CreatedVault("vault_1", "Wallet 1", 1, 1, CustodyPolicy.PersonalCustody, "addr", "bsms", listOf(jade.fingerprint))
         val book = SavedVaults.memoryOnly().also { it.edit { b -> b.copy(keys = listOf(jade), vaults = listOf(vault)) } }
-        val store = KeyringStore(book = book)
-        assertFalse(store.tryDelete(jade.id))
-        assertEquals(listOf(jade), store.keys)
+        val store = KeyringStore(book = book, ownKeys = { listOf(phone) })
+
+        assertTrue(store.tryDelete(jade.id), "deleting an external key is never blocked by vaults")
+        assertEquals(listOf(vault), book.current.vaults, "the referencing vault survives intact")
+        assertEquals(listOf(phone), store.keys)
+
+        assertFalse(store.tryDelete(phone.id), "phone keys are deleted via Wallets.removeKey, not KeyringStore.tryDelete")
+        assertEquals(listOf(phone), store.keys)
         assertNull(store.lastError)
     }
 

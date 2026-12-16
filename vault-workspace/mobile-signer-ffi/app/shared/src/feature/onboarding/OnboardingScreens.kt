@@ -39,7 +39,6 @@ import com.mebit.app.data.KeySourceLabel
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.StartNotice
-import com.mebit.app.data.THIS_PHONE_KEY_NAME
 import com.mebit.app.feature.keys.KeyLogo
 import com.mebit.app.resources.Res
 import com.mebit.app.resources.ic_hardware_wallet
@@ -252,6 +251,7 @@ fun KeyCreatedScreen(
     onSkip: () -> Unit,
     onOpenCatalog: () -> Unit,
 ) {
+    var showFingerprint by remember { mutableStateOf(false) }
     MebitScreen(
         eyebrow = "NEW WALLET · ขั้น 1 / 4",
         title = "สร้างกุญแจแล้ว",
@@ -260,11 +260,20 @@ fun KeyCreatedScreen(
         onOpenCatalog = onOpenCatalog,
         subtitle = "กุญแจดอกนี้เก็บอยู่ในชิปความปลอดภัยของเครื่องนี้เท่านั้น ไม่ถูกส่งออกไปที่ไหน รวมถึง mebit",
         tag = "screen_onboarding/key-created",
-        bottom = { BottomActions("สำรองตอนนี้", "cta_backup", onBackup, "ทำทีหลัง", "cta_skip_backup", onSkip) },
+        bottom = {
+            BottomActions(
+                "สำรองตอนนี้",
+                "cta_backup",
+                onBackup,
+                "ทำทีหลัง",
+                "cta_skip_backup",
+                { if (passphraseFingerprintDue(session)) showFingerprint = true else onSkip() },
+            )
+        },
     ) {
         Spacer(modifier = Modifier.height(19.dp))
         KeyCard(
-            title = THIS_PHONE_KEY_NAME,
+            title = session.keyName,
             meta = "mebit บนเครื่องนี้ · " + session.fingerprint.chunked(4).joinToString(" ").ifBlank { "—" },
             metaTag = "fingerprint",
             badge = "ยังไม่สำรอง",
@@ -276,6 +285,20 @@ fun KeyCreatedScreen(
         // Not on board 1.3: an iOS reinstall wipes the wallet (the user's decision), so say so where it is made.
         DeleteWarning(session, "delete_warning")
         NotSavedNotice(session, Modifier.padding(top = 16.dp))
+    }
+    if (showFingerprint) {
+        FingerprintSheet(
+            session = session,
+            copy = CreateFingerprintCopy,
+            onConfirm = {
+                showFingerprint = false
+                onSkip()
+            },
+            onReject = {
+                showFingerprint = false
+                onBackup()
+            },
+        )
     }
 }
 
@@ -383,6 +406,7 @@ fun BackupWordsScreen(
     // Penpot 1.4 and 1.4.1: a passphrase for the key just created, offered in first setup only.
     val offerPassphrase = session.inFirstSetup && !session.imported
     var sheetOpen by remember { mutableStateOf(false) }
+    var showFingerprint by remember { mutableStateOf(false) }
     MebitScreen(
         eyebrow = "BACKUP · ขั้น 2 / 4",
         title = "จด 24 คำนี้ลงกระดาษ",
@@ -391,7 +415,15 @@ fun BackupWordsScreen(
         subtitle = "เรียงตามลำดับเลข ใครได้คำเหล่านี้ไปจะใช้เงินในกระเป๋าได้ทันที ห้ามถ่ายภาพหน้าจอหรือเก็บในแชต",
         tag = "screen_onboarding/backup-words",
         bottom = {
-            BottomActions("จดครบแล้ว ไปยืนยัน", "cta_to_verify", onVerifiedReady, "ทำทีหลัง", "cta_skip_backup", onSkip, enabled = session.words.size >= 12)
+            BottomActions(
+                "จดครบแล้ว ไปยืนยัน",
+                "cta_to_verify",
+                onVerifiedReady,
+                "ทำทีหลัง",
+                "cta_skip_backup",
+                { if (passphraseFingerprintDue(session)) showFingerprint = true else onSkip() },
+                enabled = session.words.size >= 12,
+            )
         },
     ) {
         Spacer(modifier = Modifier.height(19.dp))
@@ -436,7 +468,22 @@ fun BackupWordsScreen(
             onDismiss = { sheetOpen = false },
         )
     }
+    if (showFingerprint) {
+        FingerprintSheet(
+            session = session,
+            copy = CreateFingerprintCopy,
+            onConfirm = {
+                showFingerprint = false
+                onSkip()
+            },
+            onReject = { showFingerprint = false },
+        )
+    }
 }
+
+/** Whether leaving first setup for a newly created key requires confirming its passphrase fingerprint sheet first. */
+internal fun passphraseFingerprintDue(session: OnboardingSession): Boolean =
+    session.inFirstSetup && !session.imported && session.passphrase.isNotEmpty()
 
 /** Penpot 1.4.2: the user sets a passphrase for a new wallet, so the text differs from Import's. */
 private val CreatePassphraseCopy = PassphraseCopy(
@@ -535,11 +582,13 @@ fun VerifyWordsScreen(
     onVerified: () -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
+    onEditPassphrase: () -> Unit = { onBack?.invoke() },
 ) {
     val guard = rememberCaptureGuard()
     val quiz = remember(session.words) { verifyQuestions(session.words) }
     val picks = remember(quiz) { mutableStateListOf<String?>().apply { repeat(quiz.size) { add(null) } } }
     var wrong by remember { mutableStateOf(false) }
+    var showFingerprint by remember { mutableStateOf(false) }
     MebitScreen(
         eyebrow = "BACKUP · ขั้น 2 / 4",
         title = "ยืนยันว่าจดถูก",
@@ -556,8 +605,12 @@ fun VerifyWordsScreen(
                     primaryTag = "cta_verify",
                     onPrimary = {
                         if (quiz.indices.all { picks[it] == quiz[it].answer }) {
-                            session.markBackupConfirmed()
-                            onVerified()
+                            if (passphraseFingerprintDue(session)) {
+                                showFingerprint = true
+                            } else {
+                                session.markBackupConfirmed()
+                                onVerified()
+                            }
                         } else {
                             wrong = true
                         }
@@ -588,6 +641,21 @@ fun VerifyWordsScreen(
             Spacer(modifier = Modifier.height(12.dp))
             Text("ไม่ถูก · ลองใหม่", color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("verify_error"))
         }
+    }
+    if (showFingerprint) {
+        FingerprintSheet(
+            session = session,
+            copy = CreateFingerprintCopy,
+            onConfirm = {
+                showFingerprint = false
+                session.markBackupConfirmed()
+                onVerified()
+            },
+            onReject = {
+                showFingerprint = false
+                onEditPassphrase()
+            },
+        )
     }
 }
 

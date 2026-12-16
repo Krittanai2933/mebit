@@ -28,19 +28,23 @@ private val SwitchSides = listOf(
 
 /** Whether [to] is the other side of [from]'s switch, of the same wallet. Opening another wallet's Receive or Send stays a push. */
 private fun switches(from: Stop, to: Stop): Boolean =
-    from.place == to.place && from.hardware == to.hardware && SwitchSides.any { from.route in it && to.route in it }
+    from.place == to.place && from.hardware == to.hardware && from.singleSig == to.singleSig && SwitchSides.any { from.route in it && to.route in it }
 
 /**
  * Pure. The Stop a plain open of [route] from [top] makes: a hardware wallet's screen ([MovieRoute.hardware]) stays on the wallet [top]
- * names, and any other screen names none, so no phone screen ever carries a hardware wallet along.
+ * names, a phone single-sig wallet's screen ([MovieRoute.singleSig]) stays on the wallet [top] names, and any other screen names none.
  */
-internal fun stopFor(top: Stop, route: MovieRoute, place: Place = top.place): Stop = Stop(route, place, top.hardware.takeIf { route.hardware })
+internal fun stopFor(top: Stop, route: MovieRoute, place: Place = top.place): Stop =
+    Stop(route, place, top.hardware.takeIf { route.hardware }, top.singleSig.takeIf { route.singleSig })
 
 /**
  * Pure. Wallet Created 3.5.2 alone, for the hardware wallet [id] just saved. The wizard leaves the stack, as [stackAfterCreate] has it for
  * a several-key wallet, so nothing can reach Confirm Key and save the device's key again.
  */
-internal fun stackAfterHardwareCreate(stack: List<Stop>, id: String): List<Stop> = listOf(Stop(MovieRoute.HardwareCreated, stack.last().place, id))
+internal fun stackAfterHardwareCreate(stack: List<Stop>, id: String): List<Stop> = listOf(Stop(MovieRoute.HardwareCreated, stack.last().place, hardware = id))
+
+/** Pure. Wallet Created alone, for the phone single-sig wallet [id] just saved. */
+internal fun stackAfterSingleSigCreate(stack: List<Stop>, id: String): List<Stop> = listOf(Stop(MovieRoute.SingleSigCreated, stack.last().place, singleSig = id))
 
 /** The screens of one payment, from the form to the signature, by the slip that takes their place once the payment is out. */
 private val PaymentScreens = mapOf(
@@ -65,32 +69,31 @@ internal fun stackAfterSlipHome(stack: List<Stop>, home: MovieRoute): List<Stop>
 }
 
 /**
- * The wallet leaves first setup here, because the list shows it from now on and a
- * vault may use its key, so its passphrase and address type are final. Names the Wallet list, which [stackAfterAdd] opens as the only entry
- * unless the add began on Choose Keys.
+ * The phone key leaves first setup here. Adding a key never auto-creates a wallet, so this lands on the Keyring unless the add began on
+ * Choose Key or Choose Keys ([stackAfterAdd]).
  */
 internal fun endSetup(session: OnboardingSession): MovieRoute {
     session.endFirstSetup()
-    return MovieRoute.VaultList
+    return MovieRoute.Keyring
 }
 
 /**
  * Pure. Whether the create-wallet wizard is open, which is while its first screen, Policy, is on [stack]. NavGraph keeps one
- * CreateWalletDraft exactly while this holds: the + starts a fresh one, the Add Key detour from Choose Keys keeps it, and Back,
+ * CreateWalletDraft exactly while this holds: the + starts a fresh one, the Add Key detour from Choose Key / Choose Keys keeps it, and Back,
  * a tab and [stackAfterCreate] drop Policy and so the draft.
  */
 internal fun inCreateFlow(stack: List<Stop>): Boolean = stack.any { it.route == MovieRoute.Policy }
 
 /**
- * Pure. The Back stack once an add ends, by Confirm Key's match ([otherwise] is the Keyring) or by the end of a phone wallet's setup
- * ([otherwise] is the Wallet list). An add opened from Choose Keys, the Stop right under the last Add Key, returns there with every
- * Stop above it gone and each kept Stop on its own place, so the wizard is on screen again with its picks. Any other add opens
- * [otherwise], a tab, as before. [stack] is never empty.
+ * Pure. The Back stack once an add ends, by Confirm Key's match or by the end of a phone key's setup ([otherwise] is the Keyring).
+ * An add opened from Choose Key or Choose Keys, the Stop right under the last Add Key, returns there with every Stop above it gone and
+ * each kept Stop on its own place, so the wizard is on screen again with its picks. Any other add opens [otherwise], a tab. [stack] is never empty.
  */
 internal fun stackAfterAdd(stack: List<Stop>, otherwise: MovieRoute): List<Stop> {
     require(otherwise.tab) { "${otherwise.name} is not a tab" }
     val add = stack.indexOfLast { it.route == MovieRoute.AddKey }
-    return if (add > 0 && stack[add - 1].route == MovieRoute.ChooseKeys) stack.take(add)
+    val opener = stack.getOrNull(add - 1)?.route
+    return if (add > 0 && (opener == MovieRoute.ChooseKeys || opener == MovieRoute.ChooseKey)) stack.take(add)
     else stackAfterOpen(stack, Stop(otherwise, stack.last().place))
 }
 
@@ -127,12 +130,16 @@ internal fun stackAfterAdjustFee(stack: List<Stop>): List<Stop> {
 internal fun stackAfterCreate(stack: List<Stop>): List<Stop> = listOf(Stop(MovieRoute.VaultCreated, stack.last().place))
 
 /**
- * Pure. The Back stack once Backup Words or Verify Words ends, by a verify or a skip. In first setup the flow goes on to Address Type.
- * A later backup returns to the screen that opened it, every Stop above it gone. With none under the backup screens it ends on the list.
+ * Pure. The Back stack once Backup Words or Verify Words ends, by a verify or a skip. In first setup from Welcome the flow goes on to
+ * App Lock; from Add Key it completes the key add via [stackAfterAdd]. A later backup returns to the screen that opened it, every Stop
+ * above it gone. With none under the backup screens it ends on the Keyring.
  */
 internal fun stackAfterBackup(stack: List<Stop>, inFirstSetup: Boolean): List<Stop> {
     val top = stack.last()
-    if (inFirstSetup) return stackAfterOpen(stack, Stop(MovieRoute.AddressType, top.place))
+    if (inFirstSetup) {
+        return if (stack.first().route == MovieRoute.Welcome) stackAfterOpen(stack, Stop(MovieRoute.AppLock, top.place))
+        else stackAfterAdd(stack, MovieRoute.Keyring)
+    }
     val opener = stack.indexOfLast { it.route != MovieRoute.BackupWords && it.route != MovieRoute.VerifyWords }
-    return if (opener >= 0) stack.take(opener + 1) else stackAfterOpen(stack, Stop(MovieRoute.VaultList, top.place))
+    return if (opener >= 0) stack.take(opener + 1) else stackAfterOpen(stack, Stop(MovieRoute.Keyring, top.place))
 }

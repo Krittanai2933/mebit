@@ -48,14 +48,12 @@ import com.mebit.app.rememberTextFilePicker
 import com.mebit.app.resources.ic_export
 import com.mebit.app.ui.components.CoverableDialog
 import com.mebit.app.ui.components.MenuAction
-import com.mebit.app.Place
 import com.mebit.app.ui.components.TotalLine
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.WalletImport
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.HardwareWallet
 import com.mebit.app.data.SavedVaults
-import com.mebit.app.data.THIS_PHONE_KEY_NAME
 import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultsNotice
 import com.mebit.app.data.OnboardingSession
@@ -90,13 +88,20 @@ import com.mebit.app.ui.theme.MbWhite
 import org.jetbrains.compose.resources.painterResource
 
 /**
- * A one-key wallet's card on Penpot 1.8. [known] is false until its balance is read, so the card shows a dash and the total adds no guess.
+ * A phone single-sig wallet's card on Penpot 1.8. [known] is false until its balance is read, so the card shows a dash and the total
+ * adds no guess. [badge] shows "ยังไม่ได้สำรอง" when its key is present and unbacked up, "ไม่มีกุญแจ" when its key was deleted, or null.
  * [delete] is the item in its ⋯ menu.
  */
-data class SpendingCard(val place: Place, val name: String, val sats: Long, val known: Boolean, val backedUp: Boolean, val delete: DeleteItem) {
-    /** Penpot 1.3.3 and 1.8 put this tag at the card's top right while the words are not backed up. It is only a label, and the card still opens Home. */
-    val backupTag: String? get() = if (backedUp) null else "ยังไม่ได้สำรอง"
-}
+data class SpendingCard(
+    val id: String,
+    val name: String,
+    val keyDetail: String,
+    val sats: Long,
+    val known: Boolean,
+    val badge: String?,
+    val keyMissing: Boolean,
+    val delete: DeleteItem,
+)
 
 /** A Jade or Safe 7 one-key wallet's card on Penpot 1.8.1, under the phone's wallets: its key's name, and [sats] once [known], as [SpendingCard]'s. */
 data class HardwareCard(val wallet: HardwareWallet, val keyName: String, val sats: Long, val known: Boolean, val delete: DeleteItem)
@@ -151,8 +156,8 @@ fun VaultListScreen(
     inUse: OnboardingSession,
     unopenedNotice: String?,
     removeLine: String?,
-    onOpenSpending: (Place) -> Unit,
-    onRemoveSpending: (Place) -> Unit,
+    onOpenSpending: (String) -> Unit,
+    onRemoveSpending: (String) -> Unit,
     onOpenDetail: () -> Unit,
     onRemoveVault: (CreatedVault) -> Unit,
     onCreate: () -> Unit,
@@ -227,15 +232,15 @@ fun VaultListScreen(
             WalletListCard(
                 kind = "SINGLE-SIG",
                 name = card.name,
-                detail = "กุญแจเดียว · $THIS_PHONE_KEY_NAME",
+                detail = "กุญแจเดียว · ${card.keyDetail}",
                 balance = cardBalanceText(card.sats, card.known, LocalBtcUnit.current),
                 dark = false,
-                badge = card.backupTag,
-                tag = if (card.place == Place.FIRST) "card_spending" else "card_spending_${card.place.number}",
-                menuTag = "spending_${card.place.number}",
+                badge = card.badge,
+                tag = "card_spending_${card.id}",
+                menuTag = card.id,
                 item = card.delete,
                 onDelete = { removing = card },
-                onClick = { onOpenSpending(card.place) },
+                onClick = { onOpenSpending(card.id) },
             )
             Spacer(modifier = Modifier.height(11.dp))
         }
@@ -341,10 +346,10 @@ fun VaultListScreen(
     removing?.let { card ->
         RemoveWalletSheet(
             name = card.name,
-            backedUp = card.backedUp,
+            keyMissing = card.keyMissing,
             onConfirm = {
                 removing = null
-                onRemoveSpending(card.place)
+                onRemoveSpending(card.id)
             },
             onCancel = { removing = null },
         )

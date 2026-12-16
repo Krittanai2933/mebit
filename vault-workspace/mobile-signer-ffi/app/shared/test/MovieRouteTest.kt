@@ -7,10 +7,13 @@ import kotlin.test.assertTrue
 class MovieRouteTest {
     @Test
     fun coversEveryMoviePageBoard() {
-        assertEquals(67, MovieRoute.entries.size)
+        assertEquals(69, MovieRoute.entries.size)
         assertEquals(MovieRoute.Welcome, MovieRoute.start)
         assertEquals("onboarding/import-seed", MovieRoute.ImportSeed.path)
         assertEquals("IMPORT SEED", MovieRoute.ImportSeed.eyebrow)
+        assertEquals("vault/single-sig-address-type", MovieRoute.SingleSigAddressType.path)
+        assertEquals("vault/single-sig-created", MovieRoute.SingleSigCreated.path)
+        assertTrue(MovieRoute.SingleSigCreated.singleSig)
     }
 
     @Test

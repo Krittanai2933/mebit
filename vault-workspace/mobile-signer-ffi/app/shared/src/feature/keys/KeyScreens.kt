@@ -143,7 +143,7 @@ fun AddKeyScreen(
         )
         Spacer(modifier = Modifier.height(13.dp))
         OptionCard(
-            title = "นำเข้ากระเป๋าเดิม",
+            title = "นำเข้ากุญแจ 24 คำ",
             body = "ใช้ 24 คำที่คุณจดไว้",
             tag = "cta_add_import",
             leading = { Text("24", color = MbNavy, fontSize = 14.sp, fontWeight = FontWeight.Bold) },
@@ -355,7 +355,11 @@ internal fun keyArrival(source: KeySourceLabel, isMock: Boolean): Pair<String, S
 fun KeyringScreen(
     store: KeyringStore,
     deleteItem: (SavedKey) -> DeleteItem,
+    usingWallets: (SavedKey) -> List<String> = { emptyList() },
     backup: (SavedKey) -> (() -> Unit)? = { null },
+    onDeleteKey: ((SavedKey) -> Unit)? = null,
+    deleteError: String? = null,
+    onClearDeleteError: () -> Unit = {},
     onAddKey: () -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
@@ -363,7 +367,8 @@ fun KeyringScreen(
 ) {
     val keys = keyringOrder(store.keys)
     var deleting by remember { mutableStateOf<SavedKey?>(null) }
-    var deleteFailed by remember { mutableStateOf(false) }
+    var localDeleteFailed by remember { mutableStateOf(false) }
+    val shownError = deleteError ?: if (localDeleteFailed) "ลบกุญแจไม่สำเร็จ ลองอีกครั้ง" else null
     MebitScreen(
         eyebrow = null,
         // The title is drawn below so the + shares its row, as on the board.
@@ -388,18 +393,37 @@ fun KeyringScreen(
             TotalLine("${keys.size} กุญแจ", "keyring_total")
         }
         Spacer(modifier = Modifier.height(25.dp))
-        if (deleteFailed) {
-            Text("ลบกุญแจไม่สำเร็จ ลองอีกครั้ง", color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.testTag("delete_failed"))
+        shownError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.testTag("delete_failed"))
             Spacer(modifier = Modifier.height(12.dp))
         }
         keys.forEach { key ->
-            KeyCard(key, deleteItem(key), backup(key), onOpen = { deleteFailed = false }) { deleting = key }
+            KeyCard(
+                key,
+                deleteItem(key),
+                backup(key),
+                onOpen = {
+                    localDeleteFailed = false
+                    onClearDeleteError()
+                },
+            ) { deleting = key }
             Spacer(modifier = Modifier.height(10.dp))
         }
     }
     deleting?.let { key ->
-        // A delete refused now, because a wallet started using the key or the save failed, leaves the key on the list and says so.
-        DeleteKeySheet(key, onConfirm = { deleting = null; deleteFailed = !store.tryDelete(key.id) }, onCancel = { deleting = null })
+        DeleteKeySheet(
+            key = key,
+            usingWallets = usingWallets(key),
+            onConfirm = {
+                deleting = null
+                if (onDeleteKey != null) {
+                    onDeleteKey(key)
+                } else {
+                    localDeleteFailed = !store.tryDelete(key.id)
+                }
+            },
+            onCancel = { deleting = null },
+        )
     }
 }
 
@@ -458,10 +482,15 @@ private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, on
     }
 }
 
-/** Penpot 2.1.9. No owner check: the Keyring holds only a key's public half, and the device that made the key keeps it. */
+/** Penpot 2.1.9. Shows non-blocking warnings when the key is unbacked up or still referenced by wallets. */
 @Composable
-private fun DeleteKeySheet(key: SavedKey, onConfirm: () -> Unit, onCancel: () -> Unit) {
-    ConfirmSheet(tag = "dialog_delete_key", title = removeSheetTitle(key.label), body = deleteKeyBody(key.source), onCancel = onCancel) {
+private fun DeleteKeySheet(key: SavedKey, usingWallets: List<String>, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    ConfirmSheet(
+        tag = "dialog_delete_key",
+        title = removeSheetTitle(key.label),
+        body = deleteKeyBody(key.source, backedUp = key.verified, usingWallets = usingWallets),
+        onCancel = onCancel,
+    ) {
         PrimaryCta("ลบกุญแจ", "cta_delete_key_confirm", onConfirm)
         Spacer(modifier = Modifier.height(10.dp))
         SecondaryCta("ยกเลิก", "cta_delete_key_cancel", onCancel)

@@ -101,7 +101,7 @@ class SavedVaultsTest {
     fun everyCutOfAGoodTextIsDamagedNotOpened() {
         // The two wallet numbers cut off whole leave the MV2 text of a build before them, which opens.
         val older = setOf(GOLDEN.removeSuffix("1 0\n1 0\n"), GOLDEN_HW_36C71CF)
-        for (golden in listOf(GOLDEN, GOLDEN_HW, GOLDEN_MV1)) {
+        for (golden in listOf(GOLDEN, GOLDEN_HW, GOLDEN_MV1, GOLDEN_MV3, GOLDEN_SIG_MV3)) {
             for (cut in 1 until golden.length) {
                 val text = golden.substring(0, cut)
                 if (text in older) continue
@@ -145,13 +145,14 @@ class SavedVaultsTest {
     @Test
     fun aNewerTextIsNeverOpenedOrOverwritten() {
         val newer = listOf(
-            "version 3" to GOLDEN.replaceFirst("MV2", "MV3"),
-            "a version too long for an int" to GOLDEN.replaceFirst("MV2", "MV99999999999"),
+            "version 4" to GOLDEN_MV3.replaceFirst("MV3", "MV4"),
+            "a version too long for an int" to GOLDEN_MV3.replaceFirst("MV3", "MV99999999999"),
             "an unknown source" to GOLDEN.replaceFirst("1 2\n", "1 9\n"),
             "an unknown policy" to GOLDEN.replaceFirst("1 0\n13", "1 9\n13"),
             "an unknown source in MV1" to GOLDEN_MV1.replaceFirst("1 2\n", "1 9\n"),
             "an unknown device" to GOLDEN_HW.replaceFirst("1 2\n1 0\n8 $PUBLIC_FINGERPRINT", "1 9\n1 0\n8 $PUBLIC_FINGERPRINT"),
             "an unknown address type" to GOLDEN_HW.replaceFirst("1 2\n1 0\n8 $PUBLIC_FINGERPRINT", "1 2\n1 9\n8 $PUBLIC_FINGERPRINT"),
+            "an unknown single-sig address type" to GOLDEN_SIG_MV3.replaceFirst("1 0\n8 $PUBLIC_FINGERPRINT", "1 9\n8 $PUBLIC_FINGERPRINT"),
         )
         for ((case, text) in newer) {
             val storage = FakeVaultsStorage(text)
@@ -353,13 +354,15 @@ class SavedVaultsTest {
     }
 
     @Test
-    fun aKeyUsedByASavedVaultCannotBeDeletedAfterARestart() {
+    fun aKeyUsedByASavedVaultCanBeDeletedAfterARestartAndKeepsTheVaultIntact() {
         val storage = FakeVaultsStorage(GOLDEN)
         val vaults = opened(storage)
         val keyring = KeyringStore(book = vaults)
-        assertFalse(keyring.tryDelete(JADE.id))
-        assertEquals(listOf(JADE), keyring.keys)
-        assertEquals(0, storage.writes)
+        assertTrue(keyring.tryDelete(JADE.id), "deleting a key is decoupled from wallets")
+        assertEquals(emptyList(), keyring.keys)
+        assertEquals(listOf(VAULT), vaults.current.vaults, "the vault stays intact")
+        assertEquals(1, storage.writes)
+        assertEquals(listOf(VAULT), opened(storage).current.vaults, "the vault survives restart")
     }
 
     @Test
@@ -394,25 +397,38 @@ class SavedVaultsTest {
         val storage = FakeVaultsStorage()
         val vaults = opened(storage)
         vaults.edit { VaultBook(listOf(JADE), listOf(VAULT)) }
-        assertEquals(GOLDEN, storage.text)
+        assertEquals(GOLDEN_MV3, storage.text)
         assertEquals(VaultBook(listOf(JADE), listOf(VAULT)), opened(storage).current)
 
         vaults.edit { HW_BOOK }
-        assertEquals(GOLDEN_HW, storage.text, "a hardware wallet, a wallet's key ids and its send in progress")
+        assertEquals(GOLDEN_HW_MV3, storage.text, "a hardware wallet, a wallet's key ids and its send in progress")
         assertEquals(HW_BOOK, opened(storage).current)
+
+        vaults.edit { SINGLE_SIG_BOOK }
+        assertEquals(GOLDEN_SIG_MV3, storage.text, "MV3 single-sig wallets, lastSingleSigNumber, and appLockEnabled")
+        assertEquals(SINGLE_SIG_BOOK, opened(storage).current)
     }
 
     @Test
-    fun anMv1BookOpensWithTheNewFieldsEmptyAndItsNextSaveIsMv2() {
+    fun mv1AndMv2BooksOpenBackwardCompatiblyAndUpgradeToMv3OnNextSave() {
         val storage = FakeVaultsStorage(GOLDEN_MV1)
         val vaults = opened(storage)
         assertEquals(VaultsHealth.Ok, vaults.health)
-        assertEquals(VaultBook(listOf(JADE), listOf(VAULT)), vaults.current, "no key ids, no send in progress, no hardware wallet")
+        assertEquals(VaultBook(listOf(JADE), listOf(VAULT)), vaults.current, "MV1 opens with MV2 and MV3 fields empty")
         assertEquals(GOLDEN_MV1, storage.text, "an open writes nothing")
 
         vaults.edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET)) }
-        assertTrue(storage.text.startsWith("MV2\n"))
+        assertTrue(storage.text.startsWith("MV3\n"))
         assertEquals(VaultBook(listOf(JADE), listOf(VAULT), listOf(PUBLIC_JADE_WALLET)), opened(storage).current)
+
+        val v2Storage = FakeVaultsStorage(GOLDEN_HW)
+        val v2Vaults = opened(v2Storage)
+        assertEquals(VaultsHealth.Ok, v2Vaults.health)
+        assertEquals(HW_BOOK, v2Vaults.current, "MV2 opens with empty singleSigs and appLockEnabled = false")
+        assertEquals(GOLDEN_HW, v2Storage.text, "an open writes nothing")
+        v2Vaults.edit { it.copy(appLockEnabled = true) }
+        assertTrue(v2Storage.text.startsWith("MV3\n"))
+        assertTrue(opened(v2Storage).current.appLockEnabled)
     }
 
     @Test
@@ -431,10 +447,68 @@ class SavedVaultsTest {
     @Test
     fun theBookNamesItsWalletsGuardsOnlyWhileItCanBeJudged() {
         assertEquals(listOf(PUBLIC_JADE_WALLET.guardKey), opened(FakeVaultsStorage(GOLDEN_HW)).guardKeys())
+        assertEquals(listOf(PUBLIC_SINGLE_SIG.guardKey), opened(FakeVaultsStorage(GOLDEN_SIG_MV3)).guardKeys())
         assertEquals(emptyList(), opened(FakeVaultsStorage(GOLDEN)).guardKeys())
         assertNull(opened(FakeVaultsStorage("not a book")).guardKeys(), "damaged")
-        assertNull(opened(FakeVaultsStorage(GOLDEN.replaceFirst("MV2", "MV3"))).guardKeys(), "newer")
+        assertNull(opened(FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV4"))).guardKeys(), "newer")
         assertNull(SavedVaults(FakeVaultsStorage(GOLDEN_HW).apply { unreadable = true }, KeyNetwork.TEST, owners = one { TEST_CHECK }).apply { sync() }.guardKeys(), "not read yet")
+    }
+
+    @Test
+    fun aSingleSigWalletWhoseKeyDoesNotDeriveItsAddressDamagesTheBook() {
+        val storage = FakeVaultsStorage()
+        opened(storage).edit { it.copy(singleSigs = listOf(PUBLIC_SINGLE_SIG.copy(address = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0))) }
+        val written = storage.text
+        val reopened = opened(storage)
+        assertEquals(VaultsHealth.Damaged, reopened.health, "tampered single-sig address")
+        assertEquals(VaultBook(), reopened.current)
+        assertEquals(written, storage.text)
+
+        val refusing = SavedVaults(FakeVaultsStorage(GOLDEN_SIG_MV3), KeyNetwork.TEST, owners = one { TEST_CHECK }, deriveAddress = FAKE_DERIVE, describe = { _, _ -> throw IllegalArgumentException("no") })
+        refusing.sync()
+        assertEquals(VaultsHealth.Damaged, refusing.health, "a single-sig descriptor the core refuses")
+    }
+
+    @Test
+    fun aDeviceOwnedBookSurvivesHandOverAndColdStartWithZeroPhoneKeys() {
+        val storage = FakeVaultsStorage()
+        var savedCallbacks = 0
+        val first = SavedVaults(
+            storage,
+            KeyNetwork.TEST,
+            owners = { VaultOwners(listOf(TEST_CHECK), everyPlaceOpened = true) },
+            deriveAddress = FAKE_DERIVE,
+            onSaved = { savedCallbacks++ },
+        ).apply { sync() }
+        first.edit { SINGLE_SIG_BOOK }
+        assertTrue(savedCallbacks >= 1, "onSaved fires on edit")
+        assertTrue(first.handOver(TEST_CHECK, DEVICE_BOOK_OWNER))
+        assertEquals(DEVICE_BOOK_OWNER, storedOwner(storage))
+
+        val zeroKeys = SavedVaults(
+            storage,
+            KeyNetwork.TEST,
+            owners = { VaultOwners(emptyList(), everyPlaceOpened = true) },
+            deriveAddress = FAKE_DERIVE,
+        ).apply { sync() }
+        assertEquals(VaultsHealth.Ok, zeroKeys.health)
+        assertEquals(0, storage.deletes, "device-owned book is never deleted as orphan")
+        assertEquals(SINGLE_SIG_BOOK, zeroKeys.current)
+        assertTrue(zeroKeys.current.appLockEnabled)
+    }
+
+    @Test
+    fun walletsUsingMatchesSingleSigHardwareAndMultisigCaseInsensitively() {
+        val book = VaultBook(
+            vaults = listOf(VAULT.copy(name = "Vault A", keyFingerprints = listOf(PUBLIC_FINGERPRINT.uppercase()))),
+            hardware = listOf(PUBLIC_JADE_WALLET.copy(name = "กระเป๋า Jade")),
+            singleSigs = listOf(PUBLIC_SINGLE_SIG.copy(name = "กระเป๋าใช้จ่าย")),
+        )
+        assertEquals(
+            listOf("กระเป๋าใช้จ่าย", "กระเป๋า Jade", "Vault A"),
+            book.walletsUsing(PUBLIC_FINGERPRINT.uppercase()),
+        )
+        assertEquals(emptyList(), book.walletsUsing("deadbeef"))
     }
 
     @Test
@@ -507,7 +581,7 @@ class SavedVaultsTest {
 
     @Test
     fun aHandOverNeverOverwritesANewerBook() {
-        val newer = GOLDEN.replaceFirst("MV2", "MV3")
+        val newer = GOLDEN_MV3.replaceFirst("MV3", "MV4")
         val storage = FakeVaultsStorage(newer)
         val vaults = SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(TEST_CHECK, OTHER_CHECK), everyPlaceOpened = true) }, deriveAddress = FAKE_DERIVE).apply { sync() }
         assertEquals(VaultsHealth.Newer, vaults.health)
@@ -522,7 +596,7 @@ class SavedVaultsTest {
         assertTrue(healthy.judged)
         assertEquals(true, healthy.usesKey("ABCD0123"), "a fingerprint in a vault, in any case")
         assertEquals(false, healthy.usesKey(OTHER_CHECK), "a fingerprint in no vault")
-        for ((case, storage) in listOf("damaged" to FakeVaultsStorage("not a book"), "newer" to FakeVaultsStorage(GOLDEN.replaceFirst("MV2", "MV3")))) {
+        for ((case, storage) in listOf("damaged" to FakeVaultsStorage("not a book"), "newer" to FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV4")))) {
             assertFalse(opened(storage).judged, case)
             assertNull(opened(storage).usesKey("abcd0123"), case)
         }
@@ -607,7 +681,7 @@ class SavedVaultsTest {
     fun aRemovalOnABookThatCannotBeJudgedKeepsTheWallet() {
         val cases = listOf(
             "damaged" to FakeVaultsStorage("not a book"),
-            "written by a newer app" to FakeVaultsStorage(GOLDEN.replaceFirst("MV2", "MV3")),
+            "written by a newer app" to FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV4")),
             "not readable this moment" to FakeVaultsStorage(GOLDEN).apply { unreadable = true },
         )
         for ((case, storage) in cases) {
@@ -648,9 +722,9 @@ class SavedVaultsTest {
         val keyring = KeyringStore(book = vaults)
 
         assertTrue(vaults.judged)
-        assertFalse(keyring.tryDelete(JADE.id), "the wallet still uses the key")
+        assertTrue(keyring.tryDelete(JADE.id), "deleting a key succeeds even while a vault references it")
+        assertEquals(listOf(VAULT), vaults.current.vaults, "the vault stays intact")
         assertTrue(VaultDraft(vaults).remove(VAULT.id))
-        assertTrue(keyring.tryDelete(JADE.id))
         assertEquals(VaultBook(), vaults.current)
         assertEquals(0, storage.writes, "nothing is stored without a saved wallet")
     }
@@ -695,7 +769,7 @@ class SavedVaultsTest {
 
         owner = TEST_CHECK
         vaults.edit { VaultBook(listOf(JADE), listOf(VAULT)) }
-        assertEquals(GOLDEN, storage.text)
+        assertEquals(GOLDEN_MV3, storage.text)
         owner = null
         assertFalse(vaults.judged, "before the next sync")
         vaults.sync()
@@ -866,3 +940,41 @@ private val GOLDEN_HW_36C71CF =
         "7 vault_1\n7 Vault 1\n1 1\n1 1\n1 0\n13 addr-1-tpub-a\n28 x\nwsh(sortedmulti(1,tpub-a))\n1 1\n1 1\n8 abcd0123\n1 1\n14 key_1_abcd0123\n8 cHNidP8B\n" +
         "1 1\n" +
         "4 hw_1\n4 Jade\n1 2\n1 0\n8 $PUBLIC_FINGERPRINT\n111 ${PUBLIC_JADE_WALLET.xpub}\n42 ${PUBLIC_JADE_WALLET.address}\n0 \n"
+
+/** [GOLDEN] as MV3 writes it: adds empty singleSigs, lastSingleSigNumber = 0, appLockEnabled = 0. */
+private val GOLDEN_MV3 = GOLDEN.replaceFirst("MV2\n", "MV3\n") + "1 0\n1 0\n1 0\n"
+
+/** [GOLDEN_HW] as MV3 writes it. */
+private val GOLDEN_HW_MV3 = GOLDEN_HW.replaceFirst("MV2\n", "MV3\n") + "1 0\n1 0\n1 0\n"
+
+private val PUBLIC_SINGLE_SIG = SingleSigRecord(
+    id = "sig_1",
+    name = "กระเป๋าใช้จ่าย",
+    addressType = AddressType.NATIVE_SEGWIT,
+    fingerprint = PUBLIC_FINGERPRINT,
+    xpub = PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).xpub,
+    address = PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).receive0,
+    pending = "",
+    network = KeyNetwork.TEST,
+)
+
+private val SINGLE_SIG_BOOK = VaultBook(
+    keys = listOf(JADE),
+    vaults = listOf(VAULT),
+    singleSigs = listOf(PUBLIC_SINGLE_SIG),
+    lastSingleSigNumber = 3,
+    appLockEnabled = true,
+)
+
+private val GOLDEN_SIG_MV3 =
+    "MV3\n" +
+        "8 0a1b2c3d\n" +
+        "1 1\n" +
+        "14 key_1_abcd0123\n9 กุญแจบ้าน\n8 abcd0123\n6 tpub-a\n14 m/48'/1'/0'/2'\n1 2\n1 0\n" +
+        "1 1\n" +
+        "7 vault_1\n7 Vault 1\n1 1\n1 1\n1 0\n13 addr-1-tpub-a\n28 x\nwsh(sortedmulti(1,tpub-a))\n1 1\n1 1\n8 abcd0123\n1 0\n0 \n" +
+        "1 0\n" +
+        "1 0\n1 0\n" +
+        "1 1\n" +
+        "5 sig_1\n14 กระเป๋าใช้จ่าย\n1 0\n8 $PUBLIC_FINGERPRINT\n111 ${PUBLIC_SINGLE_SIG.xpub}\n42 ${PUBLIC_SINGLE_SIG.address}\n0 \n" +
+        "1 3\n1 1\n"

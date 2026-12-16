@@ -8,7 +8,7 @@ import com.mebit.app.Place
 import com.mebit.app.StoreVersion
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
-import com.mebit.app.feature.vault.duplicateLine
+import com.mebit.app.keyName
 import com.mebit.app.walletName
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.KeyNetwork
@@ -50,6 +50,7 @@ class OnboardingSession(
     private val hardwareWith: (fingerprint: String, type: AddressType) -> String? = { _, _ -> null },
 ) {
     val walletName: String get() = place.walletName
+    val keyName: String get() = place.keyName
 
     var words: List<String> by mutableStateOf(emptyList())
         private set
@@ -265,11 +266,6 @@ class OnboardingSession(
         // Before applyKey, so a refused duplicate leaves this session exactly as it was. A staged import is checked here too, with its passphrase's fingerprint.
         if (onPhone(key.masterFingerprint)) {
             lastError = ON_PHONE
-            return
-        }
-        // An import starts at the preselected Native SegWit (applyKey), where a hardware wallet of this key would share every address.
-        hardwareWith(key.masterFingerprint, AddressType.NATIVE_SEGWIT)?.let {
-            lastError = duplicateLine(it)
             return
         }
         applyKey(key, passphrase)
@@ -562,7 +558,7 @@ class OnboardingSession(
         backupConfirmed = false
         imported = false
         addressType = AddressType.NATIVE_SEGWIT
-        addressTypeConfirmed = false
+        addressTypeConfirmed = true
         held = Held.Nothing
         testnetWords = false
     }

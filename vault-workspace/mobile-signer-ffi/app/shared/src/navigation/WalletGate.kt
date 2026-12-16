@@ -15,8 +15,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.mebit.app.BiometricResult
+import com.mebit.app.Marker
 import com.mebit.app.Place
 import com.mebit.app.SystemBack
+import com.mebit.app.Why
 import com.mebit.app.data.NetworkSettings
 import com.mebit.app.data.networkRefusal
 import com.mebit.app.data.openableNetwork
@@ -24,6 +27,7 @@ import com.mebit.app.data.NodeSettings
 import com.mebit.app.data.UnitSettings
 import com.mebit.app.data.PendingPayments
 import com.mebit.app.data.SavedVaults
+import com.mebit.app.data.UnlockResult
 import com.mebit.app.data.Wallets
 import com.mebit.app.feature.onboarding.NoScreenLockScreen
 import com.mebit.app.feature.onboarding.UnlockScreen
@@ -118,9 +122,10 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
     val storage = rememberVaultsStorage(network)
     val shelf = rememberSecureShelf(network)
     val pairings = rememberPairings(network)
+    val biometrics = rememberBiometrics()
     // The pay-twice guard files, one-key and several-key, and the last-used wallet sit beside the scan files. Built together, because
     // each asks the other: the book is saved for the wallets' keys, and a wallet's clear of a damaged guard file names the book's wallets.
-    val (wallets, vaults) = remember(shelf, scanDir, storage, pairings) {
+    val (wallets, vaults) = remember(shelf, scanDir, storage, pairings, biometrics) {
         lateinit var book: SavedVaults
         val wallets = Wallets(
             shelf,
@@ -134,8 +139,28 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             testnetKeys = appDir?.let { plainFile("$it/testnet-keys") },
+            probeBook = storage::probe,
+            bookOwnerCheck = { reason ->
+                if (storage.ownerReady()) {
+                    null
+                } else {
+                    when (biometrics.authenticate(reason, allowPasscode = true)) {
+                        BiometricResult.Success -> null
+                        BiometricResult.Failed -> UnlockResult.Denied
+                        BiometricResult.Cancelled -> UnlockResult.Cancelled
+                        BiometricResult.LockedOut -> UnlockResult.LockedOut
+                        is BiometricResult.Unavailable -> UnlockResult.Unavailable(if (biometrics.available()) Why.TryLater else Why.NoScreenLock)
+                    }
+                }
+            },
+            bookSingleSigs = { book.current.singleSigs },
         )
-        book = SavedVaults(storage, network, owners = { wallets.vaultOwners() })
+        book = SavedVaults(
+            storage,
+            network,
+            owners = { wallets.vaultOwners() },
+            onSaved = { shelf.store(Place.FIRST).writeMarker(Marker.Kept) },
+        )
         wallets to book
     }
     val gate = remember(wallets) { WalletGateState(wallets) }

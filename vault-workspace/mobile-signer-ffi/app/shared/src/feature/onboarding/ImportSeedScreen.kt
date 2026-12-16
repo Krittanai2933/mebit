@@ -74,6 +74,7 @@ import com.mebit.app.data.ImportSeedDraft
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.POPOVER_ROW
 import com.mebit.app.data.PassphraseField
+import com.mebit.app.data.SaveState
 import com.mebit.app.data.SEED_CARD_HEIGHT
 import com.mebit.app.data.SEED_CARD_PAD
 import com.mebit.app.data.SEED_ROWS
@@ -128,6 +129,7 @@ fun ImportSeedScreen(
     var engaged by remember { mutableStateOf(false) }
     var taps by remember { mutableIntStateOf(0) }
     var sheet by remember { mutableStateOf<ImportSheet?>(null) }
+    var fingerprintCopy by remember { mutableStateOf<FingerprintCopy?>(null) }
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -144,8 +146,12 @@ fun ImportSeedScreen(
 
     fun restore() {
         session.restoreFromWords(draft.words(), draft.passphrase)
-        // A passphrase import, or mainnet words that are this phone's testnet words, goes on staged: Address Type shows its fingerprint (the only check of a mistyped passphrase) or the warning.
-        if (session.lastError == null) onRestored() // else shown under the grid
+        if (session.lastError != null) return
+        if (session.saved == SaveState.Staged) {
+            fingerprintCopy = if (session.testnetWords) TestnetWordsCopy else ImportFingerprintCopy
+        } else {
+            onRestored()
+        }
     }
 
     MebitScreen(
@@ -199,6 +205,22 @@ fun ImportSeedScreen(
             onDismiss = { sheet = null },
         )
         null -> Unit
+    }
+
+    fingerprintCopy?.let { copy ->
+        FingerprintSheet(
+            session = session,
+            copy = copy,
+            onConfirm = {
+                fingerprintCopy = null
+                session.acceptStagedKey()
+                if (session.lastError == null) onRestored()
+            },
+            onReject = {
+                fingerprintCopy = null
+                session.clear()
+            },
+        )
     }
 }
 

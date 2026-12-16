@@ -14,6 +14,8 @@ enum class MovieRoute(
     val tab: Boolean = false,
     /** A screen of one Jade or Safe 7 wallet, the one its Stop names ([Stop.hardware]). Only these carry that name on. */
     val hardware: Boolean = false,
+    /** A screen of one phone single-sig wallet, the one its Stop names ([Stop.singleSig]). Only these carry that id on. */
+    val singleSig: Boolean = false,
 ) {
     Welcome(
         "welcome",
@@ -216,66 +218,77 @@ enum class MovieRoute(
         "กระเป๋าใช้จ่าย",
         "Home กุญแจเดียว",
         BarTab.Wallets,
+        singleSig = true,
     ),
     S2ReceiveBackupGate(
         "send/s2",
         "RECEIVE",
         "สำรองกุญแจก่อนรับเงิน",
         "backup gate",
+        singleSig = true,
     ),
     S3Receive(
         "send/s3",
         "RECEIVE",
         "รับ Bitcoin",
         "ที่อยู่รับ",
+        singleSig = true,
     ),
     S4Send(
         "send/s4",
         "SEND",
         "ส่ง Bitcoin",
         "จำนวน · ค่าธรรมเนียม",
+        singleSig = true,
     ),
     S5ReviewSign(
         "send/s5",
         "REVIEW & SIGN",
         "ตรวจแล้วเซ็น",
         "เซ็นบนเครื่องนี้",
+        singleSig = true,
     ),
     S6Sent(
         "send/s6",
         "SENT",
         "ส่งสำเร็จ",
         "แชร์ใบเสร็จ",
+        singleSig = true,
     ),
     S6SentSlip(
         "send/s6b",
         "SENT · SLIP",
         "ใบเสร็จแบบสลิป",
         "รูปแบบแชร์ B",
+        singleSig = true,
     ),
     S6SentBlock(
         "send/s6c",
         "SENT · BLOCK",
         "ใบเสร็จแบบบล็อก",
         "รูปแบบแชร์ C",
+        singleSig = true,
     ),
     S6SentPoster(
         "send/s6d",
         "SENT · POSTER",
         "ใบเสร็จแบบโปสเตอร์",
         "รูปแบบแชร์ D",
+        singleSig = true,
     ),
     S7History(
         "send/s7",
         "HISTORY",
         "ประวัติธุรกรรม",
         "ธุรกรรมทั้งหมดของกระเป๋านี้",
+        singleSig = true,
     ),
     S8TxDetail(
         "send/s8",
         "TRANSACTION",
         "รายละเอียดธุรกรรม",
         "สถานะ · ค่าธรรมเนียม · TXID",
+        singleSig = true,
     ),
     M1SendVault(
         "send/m1",
@@ -342,6 +355,19 @@ enum class MovieRoute(
         "POLICY · ขั้น 2 / 3",
         "เลือกกุญแจมาประกอบ",
         "เลือกแล้ว 1 / 1 ใบ",
+    ),
+    SingleSigAddressType(
+        "vault/single-sig-address-type",
+        "POLICY · ขั้น 3 / 3",
+        "เลือกรูปแบบที่อยู่",
+        "กำหนดรูปแบบที่อยู่และเส้นทางกุญแจของกระเป๋านี้",
+    ),
+    SingleSigCreated(
+        "vault/single-sig-created",
+        "WALLET CREATED",
+        "พร้อมใช้งาน",
+        "เข้าใช้งานกระเป๋า",
+        singleSig = true,
     ),
     HardwareAddressType(
         "vault/hw-address-type",
