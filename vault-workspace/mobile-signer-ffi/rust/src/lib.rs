@@ -786,6 +786,10 @@ mod tests {
                 hot_wallet::uniffi_mobile_signer_ffi_checksum_func_hot_account_path(),
             ),
             (
+                "func_hot_account_xpub",
+                hot_wallet::uniffi_mobile_signer_ffi_checksum_func_hot_account_xpub(),
+            ),
+            (
                 "func_hot_typical_vsize",
                 hot_wallet::uniffi_mobile_signer_ffi_checksum_func_hot_typical_vsize(),
             ),

@@ -1158,6 +1158,8 @@ internal typealias UniffiVTableCallbackInterfaceSignStepsUniffiByValue = UniffiV
 
 
 
+
+
 @Synchronized
 private fun findLibraryName(componentName: String): String {
     val libOverride = System.getProperty("uniffi.component.$componentName.libraryOverride")
@@ -1225,6 +1227,9 @@ internal object IntegrityCheckingUniffiLib : Library {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_hot_account_path() != 64869.toShort()) {
+            throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+        }
+        if (uniffi_mobile_signer_ffi_checksum_func_hot_account_xpub() != 31916.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_hot_address_type_enabled() != 59358.toShort()) {
@@ -1400,6 +1405,9 @@ internal object IntegrityCheckingUniffiLib : Library {
     ): Short
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_hot_account_path(
+    ): Short
+    @JvmStatic
+    external fun uniffi_mobile_signer_ffi_checksum_func_hot_account_xpub(
     ): Short
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_hot_address_type_enabled(
@@ -1724,6 +1732,14 @@ internal object UniffiLib : Library {
     external fun uniffi_mobile_signer_ffi_fn_func_hot_account_path(
         `addressType`: RustBufferByValue,
         `network`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): RustBufferByValue
+    @JvmStatic
+    external fun uniffi_mobile_signer_ffi_fn_func_hot_account_xpub(
+        `mnemonicWords`: RustBufferByValue,
+        `passphrase`: RustBufferByValue,
+        `network`: RustBufferByValue,
+        `addressType`: RustBufferByValue,
         uniffiCallStatus: UniffiRustCallStatus,
     ): RustBufferByValue
     @JvmStatic
@@ -5299,6 +5315,24 @@ public actual fun `hotAccountPath`(`addressType`: AddressType, `network`: KeyNet
         UniffiLib.uniffi_mobile_signer_ffi_fn_func_hot_account_path(
             FfiConverterTypeAddressType.lower(`addressType`),
             FfiConverterTypeKeyNetwork.lower(`network`),
+            uniffiRustCallStatus,
+        )
+    })
+}
+
+/**
+ * Account extended public key, master fingerprint and derivation path for `address_type`'s
+ * account on `network`. `passphrase` is the BIP-39 passphrase, empty for none. Mainnet takes
+ * Native SegWit only.
+ */
+@Throws(MobileSignerException::class)
+public actual fun `hotAccountXpub`(`mnemonicWords`: List<kotlin.String>, `passphrase`: kotlin.String, `network`: KeyNetwork, `addressType`: AddressType): HwAccountKey {
+    return FfiConverterTypeHwAccountKey.lift(uniffiRustCallWithError(MobileSignerExceptionErrorHandler) { uniffiRustCallStatus ->
+        UniffiLib.uniffi_mobile_signer_ffi_fn_func_hot_account_xpub(
+            FfiConverterSequenceString.lower(`mnemonicWords`),
+            FfiConverterString.lower(`passphrase`),
+            FfiConverterTypeKeyNetwork.lower(`network`),
+            FfiConverterTypeAddressType.lower(`addressType`),
             uniffiRustCallStatus,
         )
     })

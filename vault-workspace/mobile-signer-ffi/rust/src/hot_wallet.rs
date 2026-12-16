@@ -23,6 +23,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::address_type::AddressType;
+use crate::ble::HwAccountKey;
 use crate::chain::{
     ChainSource, Confirmed, EsploraSource, Http, Operator, Summary, TxView, Txo, Utxo, WINDOW,
     check_network, history_error, throttled, tx_error,
@@ -43,6 +44,7 @@ use bitcoin::{
     Address, Amount, BlockHash, CompressedPublicKey, Network, OutPoint, PrivateKey, Script,
     ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness, sighash::SighashCache,
 };
+use vault_core::keys::generate_seed;
 
 /// How long after a sync of a wallet ended the next call shares its answer with no request, so the
 /// app's snapshot followed by history costs one sync. A used address's balance is never older than this.
@@ -801,6 +803,42 @@ pub fn hot_receive_address(
 #[uniffi::export]
 pub fn hot_account_path(address_type: AddressType, network: KeyNetwork) -> String {
     format!("m/{}", address_type.account_path(network_of(network)))
+}
+
+/// Account extended public key, master fingerprint and derivation path for `address_type`'s
+/// account on `network`. `passphrase` is the BIP-39 passphrase, empty for none. Mainnet takes
+/// Native SegWit only.
+#[uniffi::export]
+pub fn hot_account_xpub(
+    mnemonic_words: Vec<String>,
+    passphrase: String,
+    network: KeyNetwork,
+    address_type: AddressType,
+) -> Result<HwAccountKey, MobileSignerError> {
+    let net = network_of(network);
+    if !address_type.enabled_on(net) {
+        return Err(MobileSignerError::InvalidPsbtJson(format!(
+            "{address_type:?} is not enabled on mainnet in this build"
+        )));
+    }
+    let bad = |e: bitcoin::bip32::Error| MobileSignerError::InvalidPsbtJson(e.to_string());
+    let mnemonic = mnemonic_from(&mnemonic_words)?;
+    let path = address_type.account_path(net);
+    let seed = generate_seed(&mnemonic, &passphrase);
+    let secp = Secp256k1::new();
+    let mut master = Xpriv::new_master(net, &*seed).map_err(bad)?;
+    drop(seed);
+    let fingerprint = master.fingerprint(&secp);
+    let derived = master.derive_priv(&secp, &path);
+    master.private_key.non_secure_erase();
+    let mut account = derived.map_err(bad)?;
+    let xpub = Xpub::from_priv(&secp, &account);
+    account.private_key.non_secure_erase();
+    Ok(HwAccountKey {
+        xpub: xpub.to_string(),
+        master_fingerprint: fingerprint.to_string(),
+        derivation_path: format!("m/{path}"),
+    })
 }
 
 /// Whether a wallet on `network` can take `address_type`, as every call that derives one of its keys
@@ -14333,6 +14371,225 @@ pub(crate) mod tests {
             let by_keyless = plan_from(&source, &keyless, OWN_SPEND, &dest, amount, 7, summary)
                 .map_err(|e| e.to_string());
             assert_eq!(by_keyless, by_phone, "{amount:?}");
+        }
+    }
+
+    fn single_sig_descriptor(address_type: AddressType, key: &HwAccountKey) -> String {
+        let path = key
+            .derivation_path
+            .strip_prefix("m/")
+            .expect("derivation_path starts with m/");
+        let origin_key = format!("[{}/{path}]{}", key.master_fingerprint, key.xpub);
+        match address_type {
+            AddressType::Legacy => format!("pkh({origin_key})"),
+            AddressType::NestedSegwit => format!("sh(wpkh({origin_key}))"),
+            AddressType::NativeSegwit => format!("wpkh({origin_key})"),
+            AddressType::Taproot => format!("tr({origin_key})"),
+        }
+    }
+
+    #[test]
+    fn hot_account_xpub_on_testnet_derives_each_type_matching_hot_receive_address() {
+        let multisig = crate::restore_software_multisig_key(
+            abandon_about(),
+            String::new(),
+            KeyNetwork::Test,
+            0,
+        )
+        .unwrap();
+        let mut seen_xpubs = HashSet::new();
+        for address_type in AddressType::ALL {
+            let key = hot_account_xpub(
+                abandon_about(),
+                String::new(),
+                KeyNetwork::Test,
+                address_type,
+            )
+            .unwrap();
+            assert!(
+                key.xpub.starts_with("tpub"),
+                "{address_type:?}: {}",
+                key.xpub
+            );
+            let parsed = Xpub::from_str(&key.xpub).unwrap();
+            assert_eq!(
+                parsed.network,
+                bitcoin::NetworkKind::Test,
+                "{address_type:?}"
+            );
+            assert_eq!(
+                key.master_fingerprint, multisig.master_fingerprint,
+                "{address_type:?}"
+            );
+            assert_eq!(
+                key.derivation_path,
+                hot_account_path(address_type, KeyNetwork::Test),
+                "{address_type:?}"
+            );
+            assert!(
+                seen_xpubs.insert(key.xpub.clone()),
+                "duplicate xpub for {address_type:?}"
+            );
+
+            let shape = crate::script::wallet_describe(
+                single_sig_descriptor(address_type, &key),
+                KeyNetwork::Test,
+            )
+            .unwrap();
+            let expected_address = hot_receive_address(
+                abandon_about(),
+                String::new(),
+                KeyNetwork::Test,
+                address_type,
+                0,
+            )
+            .unwrap();
+            assert_eq!(shape.first_address, expected_address, "{address_type:?}");
+        }
+    }
+
+    #[test]
+    fn hot_account_xpub_on_mainnet_accepts_native_segwit_and_refuses_other_types() {
+        let multisig = crate::restore_software_multisig_key(
+            abandon_about(),
+            String::new(),
+            KeyNetwork::Main,
+            0,
+        )
+        .unwrap();
+        for address_type in AddressType::ALL {
+            let result = hot_account_xpub(
+                abandon_about(),
+                String::new(),
+                KeyNetwork::Main,
+                address_type,
+            );
+            match address_type {
+                AddressType::NativeSegwit => {
+                    let key = result.unwrap();
+                    assert!(key.xpub.starts_with("xpub"), "{}", key.xpub);
+                    let parsed = Xpub::from_str(&key.xpub).unwrap();
+                    assert_eq!(parsed.network, bitcoin::NetworkKind::Main);
+                    assert_eq!(key.derivation_path, "m/84'/0'/0'");
+                    assert_eq!(key.master_fingerprint, multisig.master_fingerprint);
+
+                    let shape = crate::script::wallet_describe(
+                        single_sig_descriptor(address_type, &key),
+                        KeyNetwork::Main,
+                    )
+                    .unwrap();
+                    let expected_address = hot_receive_address(
+                        abandon_about(),
+                        String::new(),
+                        KeyNetwork::Main,
+                        address_type,
+                        0,
+                    )
+                    .unwrap();
+                    assert_eq!(shape.first_address, expected_address);
+                    assert_eq!(
+                        shape.first_address,
+                        "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+                    );
+                }
+                _ => {
+                    assert!(
+                        matches!(&result, Err(MobileSignerError::InvalidPsbtJson(_))),
+                        "{address_type:?}: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hot_account_xpub_passphrase_changes_fingerprint_and_xpub_and_matches_hot_receive_address() {
+        let plain = hot_account_xpub(
+            abandon_about(),
+            String::new(),
+            KeyNetwork::Test,
+            AddressType::NativeSegwit,
+        )
+        .unwrap();
+        let with_pass = hot_account_xpub(
+            abandon_about(),
+            "TREZOR".into(),
+            KeyNetwork::Test,
+            AddressType::NativeSegwit,
+        )
+        .unwrap();
+        let multisig_with_pass = crate::restore_software_multisig_key(
+            abandon_about(),
+            "TREZOR".into(),
+            KeyNetwork::Test,
+            0,
+        )
+        .unwrap();
+
+        assert_ne!(with_pass.master_fingerprint, plain.master_fingerprint);
+        assert_ne!(with_pass.xpub, plain.xpub);
+        assert_eq!(with_pass.derivation_path, plain.derivation_path);
+        assert_eq!(
+            with_pass.master_fingerprint,
+            multisig_with_pass.master_fingerprint
+        );
+
+        let shape = crate::script::wallet_describe(
+            single_sig_descriptor(AddressType::NativeSegwit, &with_pass),
+            KeyNetwork::Test,
+        )
+        .unwrap();
+        let expected_address = hot_receive_address(
+            abandon_about(),
+            "TREZOR".into(),
+            KeyNetwork::Test,
+            AddressType::NativeSegwit,
+            0,
+        )
+        .unwrap();
+        assert_eq!(shape.first_address, expected_address);
+        assert_eq!(
+            shape.first_address,
+            "tb1qfwxzlmn42rh6wu6gt4f0yrfpe4gf0jtwgxagrr"
+        );
+    }
+
+    #[test]
+    fn hot_account_xpub_refuses_invalid_mnemonic_without_echoing_words() {
+        let mut unknown_word = abandon_about();
+        unknown_word[11] = "notabip39sentinel".into();
+        let mut bad_checksum = abandon_about();
+        bad_checksum[11] = "abandon".into();
+        let too_short: Vec<String> = ["abandon", "ability", "able"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let cases: [(&str, Vec<String>); 4] = [
+            ("unknown word", unknown_word),
+            ("bad checksum", bad_checksum),
+            ("too short", too_short),
+            ("empty", Vec::new()),
+        ];
+
+        for (label, words) in cases {
+            let err = hot_account_xpub(
+                words.clone(),
+                String::new(),
+                KeyNetwork::Test,
+                AddressType::NativeSegwit,
+            )
+            .expect_err(label);
+            assert!(
+                matches!(err, MobileSignerError::InvalidPsbtJson(_)),
+                "{label}: {err:?}"
+            );
+            let msg = err.to_string();
+            for word in &words {
+                assert!(
+                    !msg.contains(word.as_str()),
+                    "{label}: error message echoed mnemonic word {word:?}: {msg}"
+                );
+            }
         }
     }
 }

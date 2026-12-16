@@ -26,6 +26,21 @@ private const val THRESHOLD_PREFIX = "invalid multisig threshold: "
 private const val TPUB_DEPTH_254 =
     "tpubMNAEfDKmHDBtaurJdcdvF8x6fTFbHdivNRWmujozaDspRFarxF7PBMCr6guHaEMyJzapUbLhLvKbicbVcXtLeHwYBZKguGWbGbHdHY2CsnU"
 
+private val ABANDON_ABOUT =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split(" ")
+
+private fun singleSigDescriptor(type: AddressType, key: HwAccountKey): String {
+    require(key.derivationPath.startsWith("m/")) { "expected m/ prefix: ${key.derivationPath}" }
+    val path = key.derivationPath.removePrefix("m/")
+    val origin = "[${key.masterFingerprint}/$path]${key.xpub}"
+    return when (type) {
+        AddressType.LEGACY -> "pkh($origin)"
+        AddressType.NESTED_SEGWIT -> "sh(wpkh($origin))"
+        AddressType.NATIVE_SEGWIT -> "wpkh($origin)"
+        AddressType.TAPROOT -> "tr($origin)"
+    }
+}
+
 private inline fun <reified T : MobileSignerException> failureOf(call: () -> Unit): String =
     assertFailsWith<T> { call() }.message.orEmpty()
 
@@ -75,5 +90,33 @@ class MobileSignerFfiTest {
             "key at index 2 is the same as key at index 0",
             failureOf<MobileSignerException.DuplicateXpub> { computeVaultAddressMultisig(listOf(TPUB[0], TPUB[1], TPUB[0]), 2u) },
         )
+    }
+
+    @Test
+    fun hotAccountXpubMatchesHotReceiveAddressOverJna() {
+        for (type in AddressType.entries) {
+            val key = hotAccountXpub(ABANDON_ABOUT, "", KeyNetwork.TEST, type)
+            assertTrue(key.xpub.startsWith("tpub"), "$type: ${key.xpub}")
+            assertEquals(hotAccountPath(type, KeyNetwork.TEST), key.derivationPath)
+            assertEquals(
+                hotReceiveAddress(ABANDON_ABOUT, "", KeyNetwork.TEST, type, 0u),
+                walletDescribe(singleSigDescriptor(type, key), KeyNetwork.TEST).firstAddress,
+                "$type on TEST",
+            )
+        }
+
+        val mainKey = hotAccountXpub(ABANDON_ABOUT, "", KeyNetwork.MAIN, AddressType.NATIVE_SEGWIT)
+        assertTrue(mainKey.xpub.startsWith("xpub"), mainKey.xpub)
+        assertEquals("m/84'/0'/0'", mainKey.derivationPath)
+        assertEquals(
+            hotReceiveAddress(ABANDON_ABOUT, "", KeyNetwork.MAIN, AddressType.NATIVE_SEGWIT, 0u),
+            walletDescribe(singleSigDescriptor(AddressType.NATIVE_SEGWIT, mainKey), KeyNetwork.MAIN).firstAddress,
+        )
+
+        for (refused in listOf(AddressType.LEGACY, AddressType.NESTED_SEGWIT, AddressType.TAPROOT)) {
+            assertFailsWith<MobileSignerException.InvalidPsbtJson> {
+                hotAccountXpub(ABANDON_ABOUT, "", KeyNetwork.MAIN, refused)
+            }
+        }
     }
 }
