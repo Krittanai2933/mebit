@@ -134,7 +134,6 @@ class Wallets internal constructor(
     /** Null when passed, else why not. */
     private val bookOwnerCheck: suspend (String) -> UnlockResult? = { null },
     private val canPersistBook: () -> Boolean = { true },
-    private val bookSingleSigs: () -> List<SingleSigRecord> = { emptyList() },
     private val probeBook: () -> VaultsProbe = { VaultsProbe.Empty },
 ) {
     /** The network of this phone's shelf, which every wallet and read here follows. */
@@ -486,12 +485,6 @@ class Wallets internal constructor(
 
     /** Every phone key, in place order. */
     fun ownKeys(): List<SavedKey> = listed.mapNotNull { it.session.ownKey() }
-
-    /**
-     * The saved phone single-sig wallets, as [HardwareWallets.add] compares a device's key with them. Null while a place that did not open
-     * may open at the next launch.
-     */
-    fun phoneWallets(): List<PhoneWallet>? = if (unreadMayOpen) null else bookSingleSigs().map { PhoneWallet(it.name, it.fingerprint, it.addressType) }
 
     /**
      * Called when the app returns and whenever the gate reads the phone's lock again ([lockPresent]). While the lock is gone, every wallet

@@ -153,7 +153,6 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
                     }
                 }
             },
-            bookSingleSigs = { book.current.singleSigs },
         )
         book = SavedVaults(
             storage,

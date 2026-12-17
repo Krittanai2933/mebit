@@ -131,7 +131,7 @@ class SingleSigWallets internal constructor(
 
     fun sendDraft(wallet: SingleSigRecord): SendDraft = drafts.getOrPut(wallet.descriptor) { SendDraft(wallet.addressType) }
 
-    suspend fun add(type: AddressType, key: HwAccountKey, hardware: List<HardwareWallet>): SingleSigAdd = withContext(io) {
+    suspend fun add(type: AddressType, key: HwAccountKey): SingleSigAdd = withContext(io) {
         if (key.derivationPath != oneKeyPath(type, book.network)) {
             return@withContext SingleSigAdd.Unreadable("the key was read at ${key.derivationPath}, not ${oneKeyPath(type, book.network)}")
         }
@@ -142,9 +142,6 @@ class SingleSigWallets internal constructor(
             return@withContext SingleSigAdd.Unreadable(e.message ?: e.toString())
         }
         val wallet = unnamed.copy(address = shape.firstAddress)
-        hardware.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == type }?.let {
-            return@withContext SingleSigAdd.Duplicate(it.name)
-        }
         var outcome: SingleSigAdd = SingleSigAdd.NotSaved
         val saved = book.editSaved { b ->
             b.hardware.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == type }?.let {

@@ -85,7 +85,6 @@ import com.mebit.app.data.VaultSend
 import com.mebit.app.data.keySigners
 import com.mebit.app.data.vaultGuardKey
 import com.mebit.app.data.Wallets
-import com.mebit.app.data.AddRefusal
 import com.mebit.app.data.addRefusalLine
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.unopenedNotice
@@ -312,7 +311,7 @@ internal fun MebitNavHost(
         val read = keyring.pending ?: return CREATE_FAILED_LINE
         val device = createDraft.device(keyring.keys) ?: return CREATE_FAILED_LINE
         val key = HwAccountKey(read.xpub, read.fingerprint, read.derivationPath)
-        return when (val added = hardware.add(hardwareKind(device.source), createDraft.addressType, key, wallets.phoneWallets())) {
+        return when (val added = hardware.add(hardwareKind(device.source), createDraft.addressType, key)) {
             is HardwareAdd.Added -> {
                 if (label != device.label) keyring.rename(device.id, label)
                 keyring.discardPending()
@@ -320,7 +319,6 @@ internal fun MebitNavHost(
                 null
             }
             is HardwareAdd.Duplicate -> duplicateLine(added.name)
-            HardwareAdd.Unopened -> addRefusalLine(AddRefusal.Unopened)
             is HardwareAdd.Unreadable, HardwareAdd.NotSaved -> CREATE_FAILED_LINE
         }
     }
@@ -423,7 +421,7 @@ internal fun MebitNavHost(
         } catch (_: Exception) {
             return CREATE_FAILED_LINE
         }
-        return when (val added = singleSigs.add(createDraft.addressType, accountKey, hardware.all)) {
+        return when (val added = singleSigs.add(createDraft.addressType, accountKey)) {
             is SingleSigAdd.Added -> {
                 land(stackAfterSingleSigCreate(backStack, added.wallet.id))
                 null

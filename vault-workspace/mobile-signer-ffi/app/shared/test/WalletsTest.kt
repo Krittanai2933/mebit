@@ -118,9 +118,6 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
     /** The book's Jade and Trezor wallets. */
     var bookHardware: List<HardwareWallet> = emptyList()
 
-    /** The book's phone single-sig wallets. */
-    var bookSingleSigs: List<SingleSigRecord> = emptyList()
-
     /** What the saved book store holds, learned without prompting. */
     var probeBook: () -> VaultsProbe = { VaultsProbe.Empty }
 
@@ -181,7 +178,6 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
         bookHardware = { bookHardware },
         probeBook = { probeBook() },
         bookOwnerCheck = { bookOwnerCheck(it) },
-        bookSingleSigs = { bookSingleSigs },
     )
 
     private fun key(w: List<String>, passphrase: String) = SoftwareAccountKey(w, derive(w, passphrase), "tpub-${derive(w, passphrase)}", "m/48'/1'/0'/2'")
@@ -696,36 +692,60 @@ class WalletsTest {
     }
 
     @Test
-    fun aHardwareWalletIsRefusedWhileAPlaceThatMayOpenLaterDidNotOpen(): Unit = runBlocking {
+    fun hardwareDuplicateCheckUsesSavedVaultBookEvenWhileAPhoneKeyPlaceIsUnopened(): Unit = runBlocking {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, testRecord(words = words(2), fingerprint = PUBLIC_FINGERPRINT, backupConfirmed = true))
         phone.derive = { w, p -> if (w == words(2) && p.isEmpty()) PUBLIC_FINGERPRINT else check(w, p) }
-        phone.place(P2).read = ReadResult.Unavailable(Why.TryLater)
-        val wallets = phone.unlocked()
-        val storage = FakeVaultsStorage()
         val type = AddressType.NATIVE_SEGWIT
         val key = HwAccountKey(PUBLIC_ACCOUNTS.getValue(type).xpub, PUBLIC_FINGERPRINT, oneKeyPath(type, KeyNetwork.TEST))
+        val taprootKey = HwAccountKey(PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).xpub, PUBLIC_FINGERPRINT, oneKeyPath(AddressType.TAPROOT, KeyNetwork.TEST))
 
-        val added = HardwareWallets(book(storage, wallets).apply { sync() }).add(WalletKind.JADE, type, key, wallets.phoneWallets())
-        assertEquals(HardwareAdd.Unopened, added, "refused as a phone add is then")
+        // Save a phone single-sig wallet for P2's key in VaultBook before P2 fails to open on a later launch.
+        val bookWithSigStorage = FakeVaultsStorage()
+        val initialWallets = phone.unlocked()
+        val initialBook = book(bookWithSigStorage, initialWallets).apply { sync() }
+        val sig = assertIs<SingleSigAdd.Added>(SingleSigWallets(initialBook, phoneKeys = { initialWallets.listed }).add(type, key)).wallet
 
-        phone.place(P2).read = null
-        val next = phone.unlocked()
-        val reread = book(storage, next).apply { sync() }
-        assertEquals(emptyList(), reread.current.hardware, "a Jade wallet over place 2's addresses, added as $added")
-        assertIs<HardwareAdd.Added>(
-            HardwareWallets(reread).add(WalletKind.JADE, type, key, next.phoneWallets()),
-            "a phone key with no single-sig wallet does not block creating a hardware wallet",
-        )
-        val sig = SingleSigRecord("sig_1", "กระเป๋าใช้จ่าย", type, PUBLIC_FINGERPRINT, PUBLIC_ACCOUNTS.getValue(type).xpub, PUBLIC_ACCOUNTS.getValue(type).receive0, network = KeyNetwork.TEST)
-        phone.bookSingleSigs = listOf(sig)
-        val freshBook = book(FakeVaultsStorage(), next).apply { sync() }
+        phone.place(P2).read = ReadResult.Unavailable(Why.TryLater)
+        val walletsWithUnopened = phone.unlocked()
+        assertEquals(setOf(P2), walletsWithUnopened.unopened.keys)
+        assertEquals(AddRefusal.Unopened, walletsWithUnopened.addRefusal(), "adding another phone key is still refused while P2 may open")
+
+        // Even while P2 is unopened, VaultBook.singleSigs is the single source of truth: matching hardware add is refused as Duplicate.
+        val openedBookWithSig = book(bookWithSigStorage, walletsWithUnopened)
         assertEquals(
             HardwareAdd.Duplicate(sig.name),
-            HardwareWallets(freshBook).add(WalletKind.JADE, type, key, next.phoneWallets()),
-            "a saved single-sig wallet of the same fingerprint and type blocks the duplicate hardware wallet",
+            HardwareWallets(openedBookWithSig).add(WalletKind.JADE, type, key.copy(masterFingerprint = PUBLIC_FINGERPRINT.uppercase())),
+            "a saved single-sig wallet in VaultBook blocks the duplicate hardware wallet even while P2 is unopened",
         )
-        val broken = ShelfPhone().saved(P1, 1).saved(P2, 2).apply { place(P2).read = ReadResult.Unreadable }.unlocked()
-        assertNotNull(broken.phoneWallets(), "a place that can never open in this build holds no add back")
+        assertEquals(emptyList(), openedBookWithSig.current.hardware)
+
+        // Another address type for the same fingerprint has no single-sig wallet in the book, so it is allowed.
+        assertIs<HardwareAdd.Added>(
+            HardwareWallets(openedBookWithSig).add(WalletKind.JADE, AddressType.TAPROOT, taprootKey),
+            "another address type of the same fingerprint is allowed",
+        )
+
+        // A phone key at an unopened place with NO single-sig wallet in the book does not block adding a hardware wallet.
+        val emptyBookStorage = FakeVaultsStorage()
+        val emptyBook = book(emptyBookStorage, walletsWithUnopened).apply { sync() }
+        assertIs<HardwareAdd.Added>(
+            HardwareWallets(emptyBook).add(WalletKind.JADE, type, key),
+            "a phone key with no single-sig wallet does not block creating a hardware wallet",
+        )
+
+        // If the book itself cannot be read or judged, HardwareWallets.add returns NotSaved.
+        val unreadableStorage = FakeVaultsStorage(bookWithSigStorage.text).apply { unreadable = true }
+        assertEquals(
+            HardwareAdd.NotSaved,
+            HardwareWallets(book(unreadableStorage, walletsWithUnopened)).add(WalletKind.JADE, type, key),
+            "an unreadable book returns NotSaved",
+        )
+        val damagedBook = book(FakeVaultsStorage("not a book"), walletsWithUnopened).apply { sync() }
+        assertEquals(
+            HardwareAdd.NotSaved,
+            HardwareWallets(damagedBook).add(WalletKind.JADE, type, key),
+            "a damaged book returns NotSaved",
+        )
     }
 
     @Test

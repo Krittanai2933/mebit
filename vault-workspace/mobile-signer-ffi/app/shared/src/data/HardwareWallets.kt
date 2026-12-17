@@ -16,21 +16,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
-/** A phone wallet as the duplicate rule sees it: one key in one address type has one set of addresses. */
-data class PhoneWallet(val name: String, val fingerprint: String, val addressType: AddressType)
-
 /** How [HardwareWallets.add] ended. Only [Added] saved anything. */
 sealed interface HardwareAdd {
     data class Added(val wallet: HardwareWallet) : HardwareAdd
 
     /** The same addresses are on this phone already, in the wallet [name]: shown with the duplicate line, `duplicateLine(name)`. */
     data class Duplicate(val name: String) : HardwareAdd
-
-    /**
-     * A place that did not open may hold a phone wallet of the same addresses, so the add is refused with a phone add's line,
-     * `addRefusalLine(AddRefusal.Unopened)`.
-     */
-    data object Unopened : HardwareAdd
 
     /** The core refused the key the device gave, so no wallet this app reads would come of it. [message] is the core's text. */
     data class Unreadable(val message: String) : HardwareAdd
@@ -119,12 +110,10 @@ class HardwareWallets internal constructor(
 
     /**
      * Saves the wallet of [key], which a [kind] device read at [type]'s [oneKeyPath], once wallet_describe reads its descriptor back,
-     * named and numbered by the book. A [HardwareAdd.Duplicate] when a saved hardware wallet has the same descriptor, or a wallet in
-     * [phones] the same key and address type, because either has the same addresses. [HardwareAdd.Unopened] while [phones] is null
-     * ([Wallets.phoneWallets]), as a phone add is refused then.
+     * named and numbered by the book. A [HardwareAdd.Duplicate] when the book already holds a hardware wallet with the same descriptor,
+     * or a saved phone single-sig wallet with the same key and address type, because either has the same addresses.
      */
-    suspend fun add(kind: WalletKind, type: AddressType, key: HwAccountKey, phones: List<PhoneWallet>?): HardwareAdd = withContext(Dispatchers.Default) {
-        if (phones == null) return@withContext HardwareAdd.Unopened
+    suspend fun add(kind: WalletKind, type: AddressType, key: HwAccountKey): HardwareAdd = withContext(Dispatchers.Default) {
         // An account xpub does not say its path, so the core reads a key from another path too, and the device could never sign for it.
         if (key.derivationPath != oneKeyPath(type, book.network)) return@withContext HardwareAdd.Unreadable("the key was read at ${key.derivationPath}, not ${oneKeyPath(type, book.network)}")
         val unnamed = HardwareWallet("", "", kind, type, key.masterFingerprint.lowercase(), key.xpub, address = "", network = book.network)
@@ -134,7 +123,6 @@ class HardwareWallets internal constructor(
             return@withContext HardwareAdd.Unreadable(e.message ?: e.toString())
         }
         val wallet = unnamed.copy(address = shape.firstAddress)
-        phones.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == type }?.let { return@withContext HardwareAdd.Duplicate(it.name) }
         var outcome: HardwareAdd = HardwareAdd.NotSaved
         // Decided inside the edit, on the newest book, so two adds never both take one number or both pass the duplicate check.
         val saved = book.editSaved { b ->

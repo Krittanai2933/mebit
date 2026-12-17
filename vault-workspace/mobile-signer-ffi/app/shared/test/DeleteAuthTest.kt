@@ -55,7 +55,6 @@ class DeleteAuthTest {
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             probeBook = storage::probe,
-            bookSingleSigs = { book.current.singleSigs },
         )
 
         val book: SavedVaults = SavedVaults(
@@ -424,8 +423,8 @@ class DeleteAuthTest {
         val rig = Rig()
         val phone = rig.addPhoneKey(PUBLIC_WORDS_12)
         rig.book.sync()
-        val s1 = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT), rig.hardware.all)).wallet
-        val s2 = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT), rig.hardware.all)).wallet
+        val s1 = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT))).wallet
+        val s2 = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT))).wallet
         val extKey = SavedKey("key_1_11223344", "Jade", "11223344", "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
         val hw = hardwareWallet(id = "hw_1", fp = "11223344", addressType = AddressType.NATIVE_SEGWIT)
         val v = vault(id = "vault_1", fp = PUBLIC_FINGERPRINT)

@@ -62,7 +62,6 @@ class SingleSigWalletsTest {
             bookHardware = { book.current.hardware },
             probeBook = storage::probe,
             bookOwnerCheck = bookOwnerCheck,
-            bookSingleSigs = { book.current.singleSigs },
         )
         book = SavedVaults(
             storage,
@@ -171,12 +170,12 @@ class SingleSigWalletsTest {
         val nativeKey = hotAccountXpub(w.session.words, w.session.passphrase, KeyNetwork.TEST, AddressType.NATIVE_SEGWIT)
         val taprootKey = hotAccountXpub(w.session.words, w.session.passphrase, KeyNetwork.TEST, AddressType.TAPROOT)
 
-        val segwit = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, nativeKey, rig.hardware.all)).wallet
+        val segwit = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, nativeKey)).wallet
         assertEquals("sig_1", segwit.id)
         assertEquals("กระเป๋าใช้จ่าย", segwit.name)
         assertEquals(PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).receive0, segwit.address)
 
-        val taproot = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.TAPROOT, taprootKey, rig.hardware.all)).wallet
+        val taproot = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.TAPROOT, taprootKey)).wallet
         assertEquals("sig_2", taproot.id)
         assertEquals("กระเป๋า 2", taproot.name)
         assertEquals(PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0, taproot.address)
@@ -186,29 +185,90 @@ class SingleSigWalletsTest {
         val upperDup = nativeKey.copy(masterFingerprint = nativeKey.masterFingerprint.uppercase())
         assertEquals(
             SingleSigAdd.Duplicate("กระเป๋าใช้จ่าย"),
-            rig.singleSigs.add(AddressType.NATIVE_SEGWIT, upperDup, rig.hardware.all),
+            rig.singleSigs.add(AddressType.NATIVE_SEGWIT, upperDup),
         )
 
         // Duplicate against an existing hardware wallet of the same fingerprint & address type.
         val legacyKey = accountKey(AddressType.LEGACY)
-        val hwLegacy = assertIs<HardwareAdd.Added>(rig.hardware.add(WalletKind.JADE, AddressType.LEGACY, legacyKey, rig.wallets.phoneWallets())).wallet
+        val hwLegacy = assertIs<HardwareAdd.Added>(rig.hardware.add(WalletKind.JADE, AddressType.LEGACY, legacyKey)).wallet
         assertEquals(
             SingleSigAdd.Duplicate(hwLegacy.name),
-            rig.singleSigs.add(AddressType.LEGACY, legacyKey.copy(masterFingerprint = PUBLIC_FINGERPRINT.uppercase()), rig.hardware.all),
+            rig.singleSigs.add(AddressType.LEGACY, legacyKey.copy(masterFingerprint = PUBLIC_FINGERPRINT.uppercase())),
         )
 
         // HardwareWallets.add also refuses a duplicate against an existing phone SingleSigRecord.
         assertEquals(
             HardwareAdd.Duplicate("กระเป๋า 2"),
-            rig.hardware.add(WalletKind.JADE, AddressType.TAPROOT, taprootKey, rig.wallets.phoneWallets()),
+            rig.hardware.add(WalletKind.JADE, AddressType.TAPROOT, taprootKey),
         )
 
         // Wrong derivation path is refused as Unreadable.
         assertIs<SingleSigAdd.Unreadable>(
-            rig.singleSigs.add(AddressType.NESTED_SEGWIT, nativeKey, rig.hardware.all),
+            rig.singleSigs.add(AddressType.NESTED_SEGWIT, nativeKey),
             "BIP84 key cannot be added under BIP49",
         )
         assertEquals(listOf("sig_1", "sig_2"), rig.singleSigs.all.map { it.id })
+    }
+
+    @Test
+    fun singleSigAddReturnsNotSavedOnUnjudgedBookAndChecksHardwareDuplicatesInsideEditSaved(): Unit = runBlocking {
+        // 1. Unreadable book returns NotSaved even if stale memory holds a duplicate hardware wallet or a valid non-duplicate key.
+        val unreadStorage = FakeVaultsStorage().apply { unreadable = true }
+        val unreadBook = SavedVaults(unreadStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) })
+        unreadBook.edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET)) }
+        val unreadSingleSigs = SingleSigWallets(unreadBook, phoneKeys = { emptyList() })
+        assertEquals(
+            SingleSigAdd.NotSaved,
+            unreadSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT)),
+            "unreadable book returns NotSaved instead of stale in-memory Duplicate",
+        )
+        assertEquals(
+            SingleSigAdd.NotSaved,
+            unreadSingleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)),
+            "unreadable book returns NotSaved for a valid key",
+        )
+        assertEquals(emptyList(), unreadBook.current.singleSigs)
+
+        // 2. Damaged and Newer books also return NotSaved even when stale memory holds a duplicate.
+        for ((label, badText) in listOf("damaged" to "not a book", "newer" to "MV99\n")) {
+            val badBook = SavedVaults(FakeVaultsStorage(badText), KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) }).apply {
+                sync()
+                edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET)) }
+            }
+            val badSingleSigs = SingleSigWallets(badBook, phoneKeys = { emptyList() })
+            assertEquals(SingleSigAdd.NotSaved, badSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT)), "$label: stale duplicate")
+            assertEquals(SingleSigAdd.NotSaved, badSingleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)), "$label: valid key")
+            assertEquals(emptyList(), badBook.current.singleSigs, label)
+        }
+
+        // 3. Save failure returns NotSaved without mutating book.
+        val failStorage = FakeVaultsStorage()
+        val failBook = SavedVaults(failStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) }).apply { sync() }
+        failStorage.failWrite = true
+        assertEquals(
+            SingleSigAdd.NotSaved,
+            SingleSigWallets(failBook, phoneKeys = { emptyList() }).add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)),
+        )
+        assertEquals(emptyList(), failBook.current.singleSigs)
+
+        // 4. Duplicate against book.current.hardware is caught atomically inside book.editSaved even before sync() populates memory.
+        val sharedStorage = FakeVaultsStorage()
+        val writerBook = SavedVaults(sharedStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) }).apply { sync() }
+        val hw = assertIs<HardwareAdd.Added>(HardwareWallets(writerBook).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT))).wallet
+
+        val unsyncedBook = SavedVaults(sharedStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) })
+        assertEquals(emptyList(), unsyncedBook.current.hardware, "memory has not synced yet")
+        val unsyncedSingleSigs = SingleSigWallets(unsyncedBook, phoneKeys = { emptyList() })
+        assertEquals(
+            SingleSigAdd.Duplicate(hw.name),
+            unsyncedSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT, PUBLIC_FINGERPRINT.uppercase())),
+            "editSaved reads storage and catches hardware duplicate case-insensitively",
+        )
+        assertEquals(emptyList(), unsyncedBook.current.singleSigs)
+        assertIs<SingleSigAdd.Added>(
+            unsyncedSingleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)),
+            "another address type of the same fingerprint is allowed",
+        )
     }
 
     @Test
@@ -218,7 +278,7 @@ class SingleSigWalletsTest {
         val phone = assertNotNull(rig.wallets.beginAdd())
         phone.session.restoreFromWords(PUBLIC_WORDS_12)
         val key = accountKey(AddressType.NATIVE_SEGWIT)
-        val created = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, key, rig.hardware.all)).wallet
+        val created = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, key)).wallet
 
         assertEquals(SingleSigRemoval.Refused, rig.singleSigs.remove(created.id) { false })
         assertEquals(listOf(created), rig.singleSigs.all, "refused owner check keeps the wallet")
@@ -230,7 +290,7 @@ class SingleSigWalletsTest {
         assertEquals(listOf(PUBLIC_FINGERPRINT), rig.keyring.keys.map { it.fingerprint }, "phone key stays in Keyring")
 
         // The surviving phone key can immediately create a new single-sig wallet with a non-reused id.
-        val recreated = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, key, rig.hardware.all)).wallet
+        val recreated = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, key)).wallet
         assertEquals("sig_2", recreated.id, "removed sig_1 id is never reused")
         assertEquals("กระเป๋าใช้จ่าย", recreated.name)
 
@@ -252,7 +312,7 @@ class SingleSigWalletsTest {
         val phone = assertNotNull(rig.wallets.beginAdd())
         phone.session.restoreFromWords(PUBLIC_WORDS_12)
 
-        val wallet = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT), rig.hardware.all)).wallet
+        val wallet = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT))).wallet
         val vault = CreatedVault(
             "vault_1", "Wallet 1", 2, 2, CustodyPolicy.PersonalCustody, "addr-2",
             "BSMS 1.0\nwsh(sortedmulti(2,[$PUBLIC_FINGERPRINT/48'/1'/0'/2']$bip48Xpub,[$jadeFp/48'/1'/0'/2']tpub-jade))\n/0/*,/1/*",
@@ -358,7 +418,7 @@ class SingleSigWalletsTest {
         rig.book.sync()
         val phone = assertNotNull(rig.wallets.beginAdd())
         phone.session.restoreFromWords(PUBLIC_WORDS_12)
-        val wallet = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT), rig.hardware.all)).wallet
+        val wallet = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT))).wallet
         val chain = rig.singleSigs.chain(wallet)
         chain.refresh()
         assertTrue(chain.prepare(10_000L, 5L, "tb1qdest"))
@@ -380,7 +440,7 @@ class SingleSigWalletsTest {
         first.book.sync()
         val phone = assertNotNull(first.wallets.beginAdd())
         phone.session.restoreFromWords(PUBLIC_WORDS_12)
-        val sig = assertIs<SingleSigAdd.Added>(first.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT), first.hardware.all)).wallet
+        val sig = assertIs<SingleSigAdd.Added>(first.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT))).wallet
         val vault = CreatedVault("vault_1", "Wallet 1", 1, 1, CustodyPolicy.PersonalCustody, "addr-1-tpub-jade", "x\nwsh(sortedmulti(1,tpub-jade))", listOf(jadeFp))
         first.book.edit { it.copy(keys = listOf(jadeKey), vaults = listOf(vault), appLockEnabled = true) }
 
