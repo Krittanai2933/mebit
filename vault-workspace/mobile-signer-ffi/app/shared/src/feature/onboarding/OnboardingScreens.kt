@@ -481,7 +481,6 @@ fun BackupWordsScreen(
     }
 }
 
-/** Whether leaving first setup for a newly created key requires confirming its passphrase fingerprint sheet first. */
 internal fun passphraseFingerprintDue(session: OnboardingSession): Boolean =
     session.inFirstSetup && !session.imported && session.passphrase.isNotEmpty()
 

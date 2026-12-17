@@ -473,7 +473,6 @@ private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, on
     }
 }
 
-/** Penpot 2.1.9. Shows non-blocking warnings when the key is unbacked up or still referenced by wallets. */
 @Composable
 private fun DeleteKeySheet(key: SavedKey, usingWallets: List<String>, onConfirm: () -> Unit, onCancel: () -> Unit) {
     ConfirmSheet(

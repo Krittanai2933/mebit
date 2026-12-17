@@ -36,19 +36,11 @@ import com.mebit.ffi.signer.WalletKind
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
-/**
- * Pure. Deleting a key from the Keyring NEVER blocks on wallets referencing it (wallets stay intact and enter missing-key / watch-only mode).
- * Phone keys require being saved in secure storage; book keys require the book to be judged.
- */
 internal fun keyDeleteItem(isPhoneKey: Boolean, saved: Boolean, bookJudged: Boolean): DeleteItem = when {
     isPhoneKey -> if (saved) DeleteItem.Offered else DeleteItem.Blocked(KEY_NOT_SAVED_LINE)
     else -> if (bookJudged) DeleteItem.Offered else DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
 }
 
-/**
- * Pure. A phone single-sig wallet lives in the book and can be removed whenever the book is saved and judged, even if it is the last wallet.
- * Removing it keeps its key intact in the Keyring.
- */
 internal fun singleSigDeleteItem(saving: BookSaving): DeleteItem = when (saving) {
     BookSaving.MemoryOnly -> DeleteItem.Blocked(WALLET_NOT_SAVED_LINE)
     BookSaving.Unjudged -> DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
@@ -111,7 +103,6 @@ internal const val DELETE_KEY_FAILED_LINE = "ลบกุญแจไม่ส�
 /** The title of every delete and remove sheet, for a key, a one-key wallet or a several-key wallet. */
 internal fun removeSheetTitle(name: String) = "${deleteWords(name)} ออกจากเครื่องนี้ไหม"
 
-/** The reason the owner check shows before a wallet or key leaves this phone. */
 internal fun removeReason(name: String) = "${deleteWords(name)} ออกจากเครื่องนี้"
 
 /** "ลบ" and [name], spaced before a Latin letter or a digit ("ลบ Wallet 2") and joined before Thai ("ลบกระเป๋า 2"). */
@@ -121,7 +112,6 @@ private fun deleteWords(name: String): String {
     return if (latin) "ลบ $name" else "ลบ$name"
 }
 
-/** Pure. Confirmation copy when deleting a key from the Keyring, including non-blocking warnings for unbacked-up phone keys or referencing wallets. */
 internal fun deleteKeyBody(
     source: KeySourceLabel,
     backedUp: Boolean = true,
@@ -179,7 +169,6 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
     }
 }
 
-/** Pure. Confirmation copy when deleting a phone single-sig wallet: the wallet leaves this phone while its key (if present) stays in the Keyring. */
 internal fun removeSingleSigBody(keyMissing: Boolean): String = if (keyMissing) {
     "กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย และ 24 คำเดิมนำกระเป๋ากลับมาได้"
 } else {

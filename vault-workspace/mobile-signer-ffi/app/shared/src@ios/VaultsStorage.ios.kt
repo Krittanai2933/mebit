@@ -229,10 +229,6 @@ private fun MemScope.cfString(text: String): CFStringRef? = owned(CFStringCreate
 
 private fun <T : CPointer<*>> MemScope.owned(ref: T?): T? = ref?.also { defer { CFRelease(it) } }
 
-/**
- * What a silent probe of `book.a` and `book.b` means. Any transient Keychain error is [VaultsProbe.Unavailable]
- * so cold start never mistakes a Keychain outage for an empty store and wipes the book.
- */
 internal fun vaultsProbeOutcome(statuses: List<Int>, passcodeSet: Boolean, unlocked: Boolean): VaultsProbe = when {
     !passcodeSet -> VaultsProbe.Unavailable(Why.NoScreenLock)
     statuses.any { it == errSecSuccess } -> VaultsProbe.Present

@@ -414,7 +414,7 @@ class WalletGateStateTest {
         )
         SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) }, deriveAddress = { _, _ -> "addr-1" })
             .apply { sync(); edit { expectedBook } }
-        assertTrue(bookStorage.hasData())
+        assertEquals(VaultsProbe.Present, bookStorage.probe())
 
         val store = FakeSecureStore(probe = StoreProbe.Empty, marker = Marker.Kept)
         var ownerResult: UnlockResult? = UnlockResult.Cancelled
@@ -423,7 +423,7 @@ class WalletGateStateTest {
             OnePlaceShelf(store),
             forgetBook = { bookStorage.delete() },
             forgetScans = {},
-            hasSavedBook = { bookStorage.hasData() },
+            probeBook = bookStorage::probe,
             bookOwnerCheck = {
                 ownerChecks++
                 ownerResult
@@ -463,7 +463,7 @@ class WalletGateStateTest {
             OnePlaceShelf(store),
             forgetBook = { bookStorage.delete() },
             forgetScans = {},
-            hasSavedBook = { bookStorage.hasData() },
+            probeBook = bookStorage::probe,
             bookOwnerCheck = { ownerResult },
         )
         val gate = WalletGateState(wallets)
@@ -472,7 +472,7 @@ class WalletGateStateTest {
         gate.forget("test")
         assertEquals(Boot.Locked, gate.boot, "refused owner check does not forget surviving book")
         assertEquals(0, bookStorage.deletes)
-        assertTrue(bookStorage.hasData())
+        assertEquals(VaultsProbe.Present, bookStorage.probe())
 
         ownerResult = null
         gate.forget("test")
@@ -496,7 +496,7 @@ class WalletGateStateTest {
                 pairings.deleteAll()
             },
             forgetScans = {},
-            hasSavedBook = { bookStorage.hasData() },
+            probeBook = bookStorage::probe,
         )
         val gate = WalletGateState(wallets)
         assertEquals(Boot.Onboarding, gate.boot)

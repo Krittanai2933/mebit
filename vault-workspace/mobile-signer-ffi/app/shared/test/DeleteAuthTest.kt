@@ -54,7 +54,6 @@ class DeleteAuthTest {
             restoreKey = { words, passphrase, _, _ -> keyForWords(words, passphrase) },
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
-            hasSavedBook = { storage.hasData() },
             probeBook = storage::probe,
             bookSingleSigs = { book.current.singleSigs },
         )

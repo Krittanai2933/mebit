@@ -30,9 +30,6 @@ internal interface VaultsStorage {
         else -> VaultsProbe.Present
     }
 
-    /** Whether any saved book is present, learned without a prompt. */
-    fun hasData(): Boolean = probe() == VaultsProbe.Present
-
     /** True when an owner check already passed for this store's next read. */
     fun ownerReady(): Boolean = false
 }

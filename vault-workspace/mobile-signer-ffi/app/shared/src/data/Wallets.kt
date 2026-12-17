@@ -131,16 +131,11 @@ class Wallets internal constructor(
     private val bookHardware: () -> List<HardwareWallet> = { emptyList() },
     /** Testnet's fingerprints, one a line, in the app folder both networks can reach ([noteTestnetKeys]). Null where the phone has no such folder. */
     private val testnetKeys: PlainFile? = null,
-    /** Whether [VaultBook] has persisted data on this phone, learned without prompting. Prefer [probeBook] so transient store errors never read as empty. */
-    private val hasSavedBook: () -> Boolean = { false },
-    /** Owner check for book-only cold start / Forget when no phone key exists in [shelf]. Null when passed, else why not. */
+    /** Null when passed, else why not. */
     private val bookOwnerCheck: suspend (String) -> UnlockResult? = { null },
-    /** Whether this phone can persist [VaultBook] without any phone key in [shelf]. */
     private val canPersistBook: () -> Boolean = { true },
-    /** The book's phone single-sig wallets, for cross-wallet duplicate checks. */
     private val bookSingleSigs: () -> List<SingleSigRecord> = { emptyList() },
-    /** What [VaultBook]'s store holds, learned without prompting. Defaults to [hasSavedBook] for callers that pass a boolean. */
-    private val probeBook: () -> VaultsProbe = { if (hasSavedBook()) VaultsProbe.Present else VaultsProbe.Empty },
+    private val probeBook: () -> VaultsProbe = { VaultsProbe.Empty },
 ) {
     /** The network of this phone's shelf, which every wallet and read here follows. */
     val network: KeyNetwork get() = shelf.network
@@ -188,7 +183,6 @@ class Wallets internal constructor(
 
     private enum class ShelfState { Initial, Locked, Ready }
 
-    /** Tracks whether the shelf is known to have no unopened phone keys on disk. */
     private var shelfState by mutableStateOf(ShelfState.Initial)
 
     /** A place that did not open may open at the next launch, so a wallet whose fingerprint this run cannot know may be on the phone. A Broken place never opens in this build. */
@@ -264,7 +258,6 @@ class Wallets internal constructor(
                 decodedEvery(read)
             }
         }
-        // A wallet or book its owner has opened is theirs whatever the marker said. One write, not one per wallet.
         if (found.values.any { it is UnlockResult.Opened } || (found.isEmpty() && bookPresent)) {
             shelf.store(Place.FIRST).writeMarker(Marker.Kept)
         }

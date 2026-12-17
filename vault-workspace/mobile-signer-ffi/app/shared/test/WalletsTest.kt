@@ -121,8 +121,8 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
     /** The book's phone single-sig wallets. */
     var bookSingleSigs: List<SingleSigRecord> = emptyList()
 
-    /** Whether a saved book exists on disk. */
-    var hasSavedBook: () -> Boolean = { false }
+    /** What the saved book store holds, learned without prompting. */
+    var probeBook: () -> VaultsProbe = { VaultsProbe.Empty }
 
     /** Owner check for book-only unlock / forget when no phone keys exist. */
     var bookOwnerCheck: suspend (String) -> UnlockResult? = { null }
@@ -179,7 +179,7 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
         },
         bookGuardKeys = { bookKeys },
         bookHardware = { bookHardware },
-        hasSavedBook = { hasSavedBook() },
+        probeBook = { probeBook() },
         bookOwnerCheck = { bookOwnerCheck(it) },
         bookSingleSigs = { bookSingleSigs },
     )
@@ -1573,7 +1573,7 @@ class WalletsTest {
     fun removeKeyDeletesOnlyThePhoneKeyHandsOverTheBookAndSurvivesAsTheLastPhoneKey(): Unit = runBlocking {
         val storage = FakeVaultsStorage()
         val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        phone.hasSavedBook = { storage.hasData() }
+        phone.probeBook = storage::probe
         val wallets = phone.unlocked()
         val book = book(storage, wallets).apply { sync() }
         val vault = vaultUsing(check(words(1)))
@@ -1672,7 +1672,7 @@ class WalletsTest {
     fun removeKeyAfterFailedPassphraseReplaceHandsOverPhoneHeldOwnerSoBookSurvivesRestart(): Unit = runBlocking {
         val storage = FakeVaultsStorage()
         val phone = ShelfPhone()
-        phone.hasSavedBook = { storage.hasData() }
+        phone.probeBook = storage::probe
         phone.nextWords = words(1)
         val wallets = phone.launch()
         val w = wallets.at(P1)

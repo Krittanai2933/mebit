@@ -335,17 +335,14 @@ internal fun MebitNavHost(
         if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
     }
 
-    // Every add ends here: back to Choose Key / Choose Keys when the add began there, else on [otherwise].
     fun finishAdd(otherwise: MovieRoute) {
         val next = stackAfterAdd(backStack, otherwise)
         keyFlow = keyFlowAfter(next.last().route, keyFlow)
         land(next)
     }
 
-    // App Lock runs only on initial onboarding from Welcome; adding a key from AddKey finishes directly.
     fun afterKeySetup() = if (backStack.first().route == MovieRoute.Welcome) navigate(MovieRoute.AppLock) else finishAdd(endSetup(session))
 
-    // Backup ends in App Lock (initial Welcome setup), Keyring / wizard chooser (AddKey setup), or back to its opener.
     fun afterBackup() {
         val firstSetup = session.inFirstSetup
         val next = stackAfterBackup(backStack, firstSetup)
@@ -354,10 +351,8 @@ internal fun MebitNavHost(
         land(next)
     }
 
-    // A phone single-sig wallet's screen, for the wallet [id].
     fun openSingleSig(id: String, route: MovieRoute) = land(stackAfterOpen(backStack, Stop(route, backStack.last().place, singleSig = id)))
 
-    // A hardware wallet's screen, for the wallet [id]. The phone key slot stays the one under it.
     fun openHardware(id: String, route: MovieRoute) = land(stackAfterOpen(backStack, Stop(route, backStack.last().place, hardware = id)))
 
     fun openReceive(choice: WalletChoice) = when (choice) {
@@ -402,7 +397,6 @@ internal fun MebitNavHost(
         }
     }
 
-    // Add Key's two phone-key rows land here. Adding a key NEVER auto-creates a wallet.
     fun addKey(import: Boolean) {
         addLine = wallets.addRefusal()?.let(::addRefusalLine)
         val w = wallets.beginAdd(appLockEnabled) ?: return
@@ -551,7 +545,6 @@ internal fun MebitNavHost(
         navigate(MovieRoute.VaultTxDetail)
     }
 
-    // Back to the latest [route] on the stack, dropping every screen above it.
     fun backTo(route: MovieRoute) {
         val at = backStack.indexOfLast { it.route == route }
         if (at >= 0) while (backStack.lastIndex > at) backStack.removeAt(backStack.lastIndex)
@@ -560,7 +553,6 @@ internal fun MebitNavHost(
     // The wallet a hardware screen shows. Only the debug catalog opens one with none named, and it then shows the first.
     val shownHardware = if (current.hardware == null) hardware.all.firstOrNull() else hardware.find(current.hardware)
 
-    // The phone single-sig wallet a single-sig screen shows. Only the debug catalog opens one with none named, and it then shows the first.
     val shownSingleSig = if (current.singleSig == null) singleSigs.all.firstOrNull() else singleSigs.find(current.singleSig)
 
     // Posting a guarded payment's bytes again asks the owner as signing does, so a stranger cannot push out a payment the owner gave up on.
@@ -615,7 +607,6 @@ internal fun MebitNavHost(
                     MovieRoute.ImportSeed -> ImportSeedScreen(
                         session = session,
                         draft = importDraft,
-                        // An import skips backup and Address Type: importing adds a key to the Keyring, never auto-creating a wallet.
                         onRestored = {
                             importDraft = ffiImportSeedDraft()
                             afterKeySetup()
@@ -865,7 +856,6 @@ internal fun MebitNavHost(
                         onOpenCatalog = openCatalog,
                     )
                     MovieRoute.VaultList -> {
-                        // Keyed on the book's wallet lists, so a wallet loaded or created since is read on this visit.
                         LaunchedEffect(vaultDraft.created, singleSigs.all, hardware.all) {
                             singleSigs.refreshBalances()
                             hardware.refreshBalances()
@@ -1285,7 +1275,6 @@ internal fun MebitNavHost(
                         send = vaultSend,
                         signer = phoneSigner,
                         keyring = keyring.keys,
-                        // The owner check of the app, once per signature, as S5 asks before it signs.
                         confirmSign = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการเซ็นส่งเงิน") },
                         sample = phoneSample,
                         onContinue = { goBack() },

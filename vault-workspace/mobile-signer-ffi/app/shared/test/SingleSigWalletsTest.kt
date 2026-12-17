@@ -60,7 +60,7 @@ class SingleSigWalletsTest {
             restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, PUBLIC_FINGERPRINT, bip48Xpub, TESTNET_MULTISIG_ACCOUNT) },
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
-            hasSavedBook = { storage.hasData() },
+            probeBook = storage::probe,
             bookOwnerCheck = bookOwnerCheck,
             bookSingleSigs = { book.current.singleSigs },
         )

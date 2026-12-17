@@ -380,9 +380,10 @@ internal fun xpubsIn(bsms: String): List<String> =
 internal fun descriptorIn(bsms: String): String = bsms.lines().getOrNull(1)?.trim().orEmpty()
 
 /**
- * "MV2", then every value as "<length in UTF-16 units> <text>\n", so labels, Thai and BSMS newlines need no escaping, ending with the
- * two highest wallet numbers given, which an MV2 text from before f38e8f4 lacks. `verified` is not written, because a key is here only
- * after Verify Key. MV1, the format before the hardware wallets, reads with the new fields empty.
+ * "MV3", then every value as "<length in UTF-16 units> <text>\n", so labels, Thai and BSMS newlines need no escaping, followed by
+ * the vault/hardware numbers, MV3's single-sig wallets, single-sig number, and App Lock flag. `verified` is not written, because a key
+ * is here only after Verify Key. Reads MV1 (before hardware wallets), MV2 (before single-sig wallets and App Lock, and pre-f38e8f4 MV2
+ * texts without wallet numbers), and MV3 with older formats' new fields defaulted.
  */
 private object VaultBookCodec {
     private const val MAX_BYTES = 1_048_576
