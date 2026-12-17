@@ -340,7 +340,7 @@ class SingleSigWalletsTest {
         rig.pairings.write(PUBLIC_FINGERPRINT, byteArrayOf(7, 8, 9))
         rig.book.edit { it.copy(keys = listOf(safe7Key), vaults = listOf(vault), hardware = listOf(PUBLIC_JADE_WALLET)) }
 
-        assertTrue(rig.keyring.tryDelete(safe7Key.id), "deleting hardware key succeeds even when vault and hardware wallet reference its fingerprint")
+        assertEquals(KeyRemoval.Removed, rig.keyring.tryDelete(safe7Key.id) { true }, "deleting hardware key succeeds even when vault and hardware wallet reference its fingerprint")
         assertEquals(emptyList(), rig.keyring.keys)
         assertEquals(listOf(vault), rig.book.current.vaults, "multisig vault remains intact")
         assertEquals(listOf(PUBLIC_JADE_WALLET), rig.hardware.all, "hardware wallet remains intact")

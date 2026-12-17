@@ -79,14 +79,14 @@ sealed interface WalletRemoval {
     data object NotErased : WalletRemoval
 }
 
-/** How [Wallets.removeKey] ended. Only [Removed] erased the phone key. */
+/** How [Wallets.removeKey] or [KeyringStore.tryDelete] ended. Only [Removed] erased the key. */
 sealed interface KeyRemoval {
     data object Removed : KeyRemoval
 
     /** The owner check did not pass. */
     data object Refused : KeyRemoval
 
-    /** The key is only in memory, the book could not be handed over, or the erase failed. */
+    /** The key is only in memory, the book could not be judged or handed over, or the erase failed. */
     data object NotErased : KeyRemoval
 }
 
@@ -413,20 +413,21 @@ class Wallets internal constructor(
     }
 
     /**
-     * Removes ONLY the phone key [w] from secure storage and memory, even if it is the last phone key and even if wallets in [book]
-     * reference its fingerprint. Hands over [book] to another saved phone key or [DEVICE_BOOK_OWNER] before erasing so surviving wallets
-     * and keys outlive this deletion and survive cold restarts.
+     * Removes ONLY the phone key [w] from secure storage and memory once [ownerCheck] passes, even if it is the last phone key and even if
+     * wallets in [book] reference its fingerprint. Hands over [book] to another saved phone key or [DEVICE_BOOK_OWNER] before erasing so
+     * surviving wallets and keys outlive this deletion and survive cold restarts.
      */
     suspend fun removeKey(
         w: OpenWallet,
         book: SavedVaults,
-        ownerCheck: suspend () -> Boolean = { true },
+        ownerCheck: suspend () -> Boolean,
         appLockEnabled: Boolean = false,
         onGone: (next: OpenWallet) -> Unit = {},
     ): KeyRemoval {
         if (w.session.saved != SaveState.Saved) return KeyRemoval.NotErased
         val owner = w.session.vaultsOwner() ?: return KeyRemoval.NotErased
         withContext(Dispatchers.Default) { book.sync() }
+        if (!book.canHandOver(owner)) return KeyRemoval.NotErased
         if (!ownerCheck()) return KeyRemoval.Refused
         val nextOwner = listed.firstNotNullOfOrNull { if (it.place != w.place && it.session.saved == SaveState.Saved) it.session.vaultsOwner() else null }
             ?: DEVICE_BOOK_OWNER

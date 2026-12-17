@@ -163,9 +163,9 @@ class SingleSigWallets internal constructor(
         if (saved) outcome else SingleSigAdd.NotSaved
     }
 
-    suspend fun remove(id: String, ownerCheck: suspend () -> Boolean = { true }): SingleSigRemoval {
-        val gone = all.find { it.id == id } ?: return SingleSigRemoval.Removed
+    suspend fun remove(id: String, ownerCheck: suspend () -> Boolean): SingleSigRemoval {
         if (book.saving != BookSaving.Ready) return SingleSigRemoval.NotSaved
+        val gone = all.find { it.id == id } ?: return SingleSigRemoval.Removed
         if (!ownerCheck()) return SingleSigRemoval.Refused
         if (!book.editSaved { b -> b.copy(singleSigs = b.singleSigs.filterNot { it.id == id }) }) return SingleSigRemoval.NotSaved
         chains.remove(gone.descriptor)

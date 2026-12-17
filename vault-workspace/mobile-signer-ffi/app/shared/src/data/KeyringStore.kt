@@ -328,16 +328,18 @@ class KeyringStore internal constructor(
     fun rename(id: String, label: String): Boolean = book.editSaved { b -> b.copy(keys = b.keys.map { if (it.id == id) it.copy(label = label) else it }) }
 
     /**
-     * Deletes the saved key [id] from the book without removing any wallet that references it. Refused for a phone key (deleted through
-     * [Wallets.removeKey]) and while the book cannot be judged or written. The Safe 7 pairing of its fingerprint goes with the last key or
-     * hardware wallet that has it.
+     * Deletes the saved key [id] from the book once [ownerCheck] passes, without removing any wallet that references it. Refused for a
+     * phone key (deleted through [Wallets.removeKey]) and while the book cannot be judged or written. The Safe 7 pairing of its
+     * fingerprint goes with the last key or hardware wallet that has it.
      */
-    fun tryDelete(id: String): Boolean {
-        val key = keys.find { it.id == id } ?: return false
-        if (ownKeys().any { it.id == id }) return false
-        if (!book.editSaved { b -> b.copy(keys = b.keys.filterNot { it.id == id }) }) return false
+    suspend fun tryDelete(id: String, ownerCheck: suspend () -> Boolean): KeyRemoval {
+        val key = keys.find { it.id == id } ?: return KeyRemoval.NotErased
+        if (ownKeys().any { it.id == id }) return KeyRemoval.NotErased
+        if (!book.judged) return KeyRemoval.NotErased
+        if (!ownerCheck()) return KeyRemoval.Refused
+        if (!book.editSaved { b -> b.copy(keys = b.keys.filterNot { it.id == id }) }) return KeyRemoval.NotErased
         book.forgetUnusedPairing(pairings, key.fingerprint)
-        return true
+        return KeyRemoval.Removed
     }
 }
 

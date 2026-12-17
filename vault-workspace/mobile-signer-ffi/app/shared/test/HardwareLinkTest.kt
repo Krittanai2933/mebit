@@ -229,21 +229,21 @@ class HardwareLinkTest {
     }
 
     @Test
-    fun aSafe7PairingGoesWithTheLastKeyOrHardwareWalletOfItsFingerprint() {
+    fun aSafe7PairingGoesWithTheLastKeyOrHardwareWalletOfItsFingerprint(): Unit = runBlocking {
         val pairings = FakePairings().apply { write(PUBLIC_FINGERPRINT, byteArrayOf(7)) }
         val jadeKey = SavedKey("key_1_$PUBLIC_FINGERPRINT", "Jade", PUBLIC_FINGERPRINT, "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
         val safe7Key = jadeKey.copy(id = "key_2_$PUBLIC_FINGERPRINT", label = "Safe 7", source = KeySourceLabel.TrezorSafe7)
         val book = SavedVaults.memoryOnly().apply { edit { it.copy(keys = listOf(jadeKey, safe7Key)) } }
         val store = KeyringStore(book = book, pairings = pairings)
 
-        assertTrue(store.tryDelete(safe7Key.id))
+        assertEquals(KeyRemoval.Removed, store.tryDelete(safe7Key.id) { true })
         assertNotNull(pairings.of(PUBLIC_FINGERPRINT), "the Jade key of the same phrase still has that fingerprint")
-        assertTrue(store.tryDelete(jadeKey.id))
+        assertEquals(KeyRemoval.Removed, store.tryDelete(jadeKey.id) { true })
         assertNull(pairings.of(PUBLIC_FINGERPRINT), "the last key of the fingerprint took the pairing with it")
 
         pairings.write(PUBLIC_FINGERPRINT, byteArrayOf(7))
         book.edit { it.copy(keys = listOf(safe7Key), hardware = listOf(PUBLIC_JADE_WALLET)) }
-        assertTrue(store.tryDelete(safe7Key.id))
+        assertEquals(KeyRemoval.Removed, store.tryDelete(safe7Key.id) { true })
         assertNotNull(pairings.of(PUBLIC_FINGERPRINT), "a hardware wallet of the fingerprint keeps it")
     }
 }

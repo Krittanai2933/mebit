@@ -202,6 +202,17 @@ class SavedVaults internal constructor(
     }
 
     /**
+     * Whether [handOver] for [leaving] can proceed after a [sync]: the book is [judged], and if it is owned by another key no unsaved
+     * edits are still owed. Used to refuse before showing an owner-check prompt that could only fail at handover.
+     */
+    internal fun canHandOver(leaving: String): Boolean = synchronized(vaultsLock) {
+        if (!judgedNow()) return@synchronized false
+        val me = me() ?: return@synchronized true
+        if (opened == null) return@synchronized false
+        opened == leaving || !owed
+    }
+
+    /**
      * Before the wallet [leaving] is erased. When the stored book names it, writes the book under [next] first, so the owner survives its
      * first wallet being removed and a crash at any point leaves the book owned by a wallet that exists. False, with nothing erased by the
      * caller, when the book cannot be read or written now, so also while memory holds a change that the last [sync] could not save.

@@ -357,7 +357,7 @@ fun KeyringScreen(
     deleteItem: (SavedKey) -> DeleteItem,
     usingWallets: (SavedKey) -> List<String> = { emptyList() },
     backup: (SavedKey) -> (() -> Unit)? = { null },
-    onDeleteKey: ((SavedKey) -> Unit)? = null,
+    onDeleteKey: (SavedKey) -> Unit,
     deleteError: String? = null,
     onClearDeleteError: () -> Unit = {},
     onAddKey: () -> Unit,
@@ -367,8 +367,6 @@ fun KeyringScreen(
 ) {
     val keys = keyringOrder(store.keys)
     var deleting by remember { mutableStateOf<SavedKey?>(null) }
-    var localDeleteFailed by remember { mutableStateOf(false) }
-    val shownError = deleteError ?: if (localDeleteFailed) "ลบกุญแจไม่สำเร็จ ลองอีกครั้ง" else null
     MebitScreen(
         eyebrow = null,
         // The title is drawn below so the + shares its row, as on the board.
@@ -393,7 +391,7 @@ fun KeyringScreen(
             TotalLine("${keys.size} กุญแจ", "keyring_total")
         }
         Spacer(modifier = Modifier.height(25.dp))
-        shownError?.let {
+        deleteError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.testTag("delete_failed"))
             Spacer(modifier = Modifier.height(12.dp))
         }
@@ -402,10 +400,7 @@ fun KeyringScreen(
                 key,
                 deleteItem(key),
                 backup(key),
-                onOpen = {
-                    localDeleteFailed = false
-                    onClearDeleteError()
-                },
+                onOpen = onClearDeleteError,
             ) { deleting = key }
             Spacer(modifier = Modifier.height(10.dp))
         }
@@ -416,11 +411,7 @@ fun KeyringScreen(
             usingWallets = usingWallets(key),
             onConfirm = {
                 deleting = null
-                if (onDeleteKey != null) {
-                    onDeleteKey(key)
-                } else {
-                    localDeleteFailed = !store.tryDelete(key.id)
-                }
+                onDeleteKey(key)
             },
             onCancel = { deleting = null },
         )

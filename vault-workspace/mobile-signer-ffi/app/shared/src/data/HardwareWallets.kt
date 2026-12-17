@@ -162,8 +162,8 @@ class HardwareWallets internal constructor(
      * wallet back. Removing an id the book no longer holds changes nothing and is [HardwareRemoval.Removed].
      */
     suspend fun remove(id: String, ownerCheck: suspend () -> Boolean): HardwareRemoval {
-        val gone = all.find { it.id == id } ?: return HardwareRemoval.Removed
         if (book.saving != BookSaving.Ready) return HardwareRemoval.NotSaved
+        val gone = all.find { it.id == id } ?: return HardwareRemoval.Removed
         if (!ownerCheck()) return HardwareRemoval.Refused
         if (!book.editSaved { b -> b.copy(hardware = b.hardware.filterNot { it.id == id }) }) return HardwareRemoval.NotSaved
         chains.remove(gone.descriptor)

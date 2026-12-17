@@ -7,6 +7,7 @@ import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.WalletShape
 import com.mebit.ffi.signer.computeVaultAddressMultisig
 import com.mebit.ffi.signer.generateSoftwareMultisigKey
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -199,7 +200,7 @@ class CreateWalletDraftTest {
     }
 
     @Test
-    fun aWalletMadeAfterARemoveNeverRepeatsASavedIdOrName() {
+    fun aWalletMadeAfterARemoveNeverRepeatsASavedIdOrName(): Unit = runBlocking {
         val book = SavedVaults.memoryOnly()
         fun create(vararg picks: Int): CreatedVault = draft(book).run {
             pick(*picks)
@@ -207,7 +208,7 @@ class CreateWalletDraftTest {
         }
         val first = create(1, 2, 3)
         create(1, 2, 4)
-        assertTrue(VaultDraft(book).remove(first.id))
+        assertEquals(VaultRemoval.Removed, VaultDraft(book).remove(first.id) { true })
         val made = create(1, 2, 5)
         assertEquals("vault_3", made.id)
         assertEquals(listOf("Wallet 2", "Wallet 3"), book.current.vaults.map { it.name })
@@ -215,7 +216,7 @@ class CreateWalletDraftTest {
     }
 
     @Test
-    fun theNewestWalletsNumberIsNeverGivenAgainNotAfterARestartEither() {
+    fun theNewestWalletsNumberIsNeverGivenAgainNotAfterARestartEither(): Unit = runBlocking {
         val storage = FakeVaultsStorage()
         fun opened() = SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(TEST_CHECK), everyPlaceOpened = true) }, deriveAddress = fake).apply { sync() }
         fun SavedVaults.made(vararg picks: Int): CreatedVault = draft(this).run {
@@ -225,11 +226,11 @@ class CreateWalletDraftTest {
         val book = opened()
         book.made(1, 2, 3)
         val newest = book.made(1, 2, 4)
-        assertTrue(VaultDraft(book).remove(newest.id))
+        assertEquals(VaultRemoval.Removed, VaultDraft(book).remove(newest.id) { true })
 
         val next = book.made(1, 2, 5)
         assertEquals("vault_3" to "Wallet 3", next.id to next.name, "${newest.id} was removed, and its number is never given again")
-        assertTrue(VaultDraft(book).remove(next.id))
+        assertEquals(VaultRemoval.Removed, VaultDraft(book).remove(next.id) { true })
         assertEquals("vault_4", opened().made(1, 3, 4).id, "a new process reads the highest number from the stored book")
     }
 

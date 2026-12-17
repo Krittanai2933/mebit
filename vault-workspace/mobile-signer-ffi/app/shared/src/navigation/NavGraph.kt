@@ -32,7 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.mebit.app.BiometricResult
 import com.mebit.app.CloseNativeSheetsWhileCovered
 import com.mebit.app.Pairings
 import com.mebit.app.Place
@@ -40,7 +39,10 @@ import com.mebit.app.SystemBack
 import com.mebit.app.rememberLeaveApp
 import com.mebit.app.data.AppLockState
 import com.mebit.app.data.CreateWalletDraft
+import com.mebit.app.data.DELETE_AUTH_FAILED_LINE
+import com.mebit.app.data.DeleteAuthOutcome
 import com.mebit.app.data.DeviceLink
+import com.mebit.app.data.confirmOwnerForDelete
 import com.mebit.app.data.FakeDevice
 import com.mebit.app.data.bleLink
 import com.mebit.app.data.KeySigner
@@ -78,6 +80,7 @@ import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.StartNotice
 import com.mebit.app.data.VaultDraft
+import com.mebit.app.data.VaultRemoval
 import com.mebit.app.data.VaultSend
 import com.mebit.app.data.keySigners
 import com.mebit.app.data.vaultGuardKey
@@ -155,9 +158,9 @@ import com.mebit.app.feature.send.SentSlip
 import com.mebit.app.feature.send.hardwareDeleteItem
 import com.mebit.app.feature.send.DEMO_TX
 import com.mebit.app.feature.send.VaultReceiveScreen
+import com.mebit.app.feature.send.DELETE_KEY_FAILED_LINE
 import com.mebit.app.feature.send.REMOVE_FAILED_LINE
 import com.mebit.app.feature.send.WalletChoice
-import com.mebit.app.feature.send.removeReason
 import com.mebit.app.feature.send.singleSigDeleteItem
 import com.mebit.app.feature.send.walletChoices
 import com.mebit.app.feature.send.CollectSignaturesScreen
@@ -261,6 +264,7 @@ internal fun MebitNavHost(
     var addLine by remember { mutableStateOf<String?>(null) }
     var removeLine by remember { mutableStateOf<String?>(null) }
     var keyDeleteError by remember { mutableStateOf<String?>(null) }
+    var deleteBusy by remember { mutableStateOf(false) }
     // The file Import is reviewing, and the refusal the Wallet list shows for a file it cannot take. Memory only.
     var importing by remember { mutableStateOf<ImportPending?>(null) }
     var importProblem by remember { mutableStateOf<ImportProblem?>(null) }
@@ -435,11 +439,41 @@ internal fun MebitNavHost(
         }
     }
 
+    fun runDelete(
+        clearError: () -> Unit,
+        setError: (String) -> Unit,
+        block: suspend (ownerCheck: suspend (String) -> Boolean) -> Unit,
+    ) {
+        if (deleteBusy) return
+        deleteBusy = true
+        scope.launch {
+            try {
+                clearError()
+                var authFailed = false
+                block { targetName ->
+                    when (confirmOwnerForDelete(biometrics, targetName)) {
+                        DeleteAuthOutcome.Passed -> true
+                        DeleteAuthOutcome.Cancelled -> false
+                        DeleteAuthOutcome.Failed -> {
+                            authFailed = true
+                            false
+                        }
+                    }
+                }
+                if (authFailed) setError(DELETE_AUTH_FAILED_LINE)
+            } finally {
+                deleteBusy = false
+            }
+        }
+    }
+
     fun removeSingleSig(id: String) {
         val w = singleSigs.find(id) ?: return
-        scope.launch {
-            removeLine = null
-            when (singleSigs.remove(w.id) { biometrics.authenticate(removeReason(w.name), allowPasscode = true) == BiometricResult.Success }) {
+        runDelete(
+            clearError = { removeLine = null },
+            setError = { removeLine = it },
+        ) { check ->
+            when (singleSigs.remove(w.id) { check(w.name) }) {
                 SingleSigRemoval.Removed, SingleSigRemoval.Refused -> Unit
                 SingleSigRemoval.NotSaved -> removeLine = REMOVE_FAILED_LINE
             }
@@ -447,11 +481,53 @@ internal fun MebitNavHost(
     }
 
     fun removeHardware(w: HardwareWallet) {
-        scope.launch {
-            removeLine = null
-            when (hardware.remove(w.id) { biometrics.authenticate(removeReason(w.name), allowPasscode = true) == BiometricResult.Success }) {
+        runDelete(
+            clearError = { removeLine = null },
+            setError = { removeLine = it },
+        ) { check ->
+            when (hardware.remove(w.id) { check(w.name) }) {
                 HardwareRemoval.Removed, HardwareRemoval.Refused -> Unit
                 HardwareRemoval.NotSaved -> removeLine = REMOVE_FAILED_LINE
+            }
+        }
+    }
+
+    fun removeVault(vault: CreatedVault) {
+        runDelete(
+            clearError = { removeLine = null },
+            setError = { removeLine = it },
+        ) { check ->
+            when (vaultDraft.remove(vault.id) { check(vault.name) }) {
+                VaultRemoval.Removed, VaultRemoval.Refused -> Unit
+                VaultRemoval.NotSaved -> removeLine = REMOVE_FAILED_LINE
+            }
+        }
+    }
+
+    fun deleteKey(key: SavedKey) {
+        runDelete(
+            clearError = { keyDeleteError = null },
+            setError = { keyDeleteError = it },
+        ) { check ->
+            val phone = wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }
+            val result = if (phone != null) {
+                wallets.removeKey(
+                    w = phone,
+                    book = vaults,
+                    ownerCheck = { check(key.label) },
+                    appLockEnabled = appLockEnabled,
+                    onGone = { next ->
+                        for (i in backStack.indices) {
+                            if (backStack[i].place == phone.place) backStack[i] = backStack[i].copy(place = next.place)
+                        }
+                    },
+                )
+            } else {
+                keyring.tryDelete(key.id) { check(key.label) }
+            }
+            when (result) {
+                KeyRemoval.Removed, KeyRemoval.Refused -> Unit
+                KeyRemoval.NotErased -> keyDeleteError = DELETE_KEY_FAILED_LINE
             }
         }
     }
@@ -642,28 +718,7 @@ internal fun MebitNavHost(
                         usingWallets = { key -> if (vaults.judged) vaults.current.walletsUsing(key.fingerprint) else emptyList() },
                         // Only while the backup is unconfirmed: once it is, no screen shows the words again.
                         backup = { key -> if (key.verified) null else wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }?.let { w -> { openWords(w.place) } } },
-                        onDeleteKey = { key ->
-                            val phone = wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }
-                            if (phone != null) {
-                                scope.launch {
-                                    keyDeleteError = null
-                                    val result = wallets.removeKey(
-                                        w = phone,
-                                        book = vaults,
-                                        ownerCheck = { biometrics.authenticate(removeReason(key.label), allowPasscode = true) == BiometricResult.Success },
-                                        appLockEnabled = appLockEnabled,
-                                        onGone = { next ->
-                                            for (i in backStack.indices) {
-                                                if (backStack[i].place == phone.place) backStack[i] = backStack[i].copy(place = next.place)
-                                            }
-                                        },
-                                    )
-                                    if (result == KeyRemoval.NotErased) keyDeleteError = "ลบกุญแจไม่สำเร็จ ลองอีกครั้ง"
-                                }
-                            } else {
-                                keyDeleteError = if (keyring.tryDelete(key.id)) null else "ลบกุญแจไม่สำเร็จ ลองอีกครั้ง"
-                            }
-                        },
+                        onDeleteKey = { deleteKey(it) },
                         deleteError = keyDeleteError,
                         onClearDeleteError = { keyDeleteError = null },
                         onAddKey = { navigate(MovieRoute.AddKey) },
@@ -848,13 +903,7 @@ internal fun MebitNavHost(
                             onOpenSpending = { id -> openSingleSig(id, MovieRoute.S1HomeSingleSig) },
                             onRemoveSpending = { id -> removeSingleSig(id) },
                             onOpenDetail = { navigate(MovieRoute.VaultDetail) },
-                            onRemoveVault = { vault ->
-                                scope.launch {
-                                    removeLine = null
-                                    if (biometrics.authenticate(removeReason(vault.name), allowPasscode = true) != BiometricResult.Success) return@launch
-                                    if (!vaultDraft.remove(vault.id)) removeLine = REMOVE_FAILED_LINE
-                                }
-                            },
+                            onRemoveVault = { removeVault(it) },
                             onCreate = { navigate(MovieRoute.Policy) },
                             onExport = { navigate(MovieRoute.WalletExport) },
                             importProblem = importProblem,

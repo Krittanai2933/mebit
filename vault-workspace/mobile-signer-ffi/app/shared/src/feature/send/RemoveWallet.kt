@@ -106,10 +106,12 @@ private fun inUseLine(names: List<String>, verb: String): String {
 
 internal const val REMOVE_FAILED_LINE = "ลบกระเป๋าไม่สำเร็จ ลองอีกครั้ง"
 
+internal const val DELETE_KEY_FAILED_LINE = "ลบกุญแจไม่สำเร็จ ลองอีกครั้ง"
+
 /** The title of every delete and remove sheet, for a key, a one-key wallet or a several-key wallet. */
 internal fun removeSheetTitle(name: String) = "${deleteWords(name)} ออกจากเครื่องนี้ไหม"
 
-/** The reason the owner check shows before a wallet leaves this phone. */
+/** The reason the owner check shows before a wallet or key leaves this phone. */
 internal fun removeReason(name: String) = "${deleteWords(name)} ออกจากเครื่องนี้"
 
 /** "ลบ" and [name], spaced before a Latin letter or a digit ("ลบ Wallet 2") and joined before Thai ("ลบกระเป๋า 2"). */
