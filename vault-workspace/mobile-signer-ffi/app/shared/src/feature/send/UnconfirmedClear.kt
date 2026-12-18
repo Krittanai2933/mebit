@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mebit.app.data.EARLIER_UNSETTLED
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GuardExits
 import com.mebit.app.data.HomeSource
@@ -79,9 +80,16 @@ internal fun UnconfirmedClearControl(
     scope: CoroutineScope,
     confirmRepost: suspend () -> Boolean,
     confirmReplacement: suspend (Replacement) -> Boolean,
-) = UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost) { pending ->
-    if (wallet.keyPresent) {
-        PhoneReplacementControls(wallet, draft, quote, repost, scope, confirmReplacement, pending)
+) {
+    // A guard of the whole key that stops a replacement takes the place of the payment the lines below are keyed to, and may keep no bytes.
+    val shown = wallet.unconfirmedSend
+    val from = repost.signFailure?.from ?: repost.replaced?.from
+    val stopped = shown != null && from != null && from != (shown as? SingleSigWallet.UnconfirmedSend)?.txid && wallet.lastError == EARLIER_UNSETTLED
+    if (stopped) Note(EARLIER_UNSETTLED, "replacement_stopped")
+    UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost) { pending ->
+        if (wallet.keyPresent) {
+            PhoneReplacementControls(wallet, draft, quote, repost, scope, confirmReplacement, pending)
+        }
     }
 }
 
@@ -276,7 +284,7 @@ private fun PhoneReplacementControls(
             Repost.Out -> Unit
         }
     }
-    repost.signFailure?.takeIf { it.from == pending.txid }?.let { Note(it.line, "replacement_not_signed") }
+    repost.signFailure?.takeIf { it.from == pending.txid && it.line != EARLIER_UNSETTLED }?.let { Note(it.line, "replacement_not_signed") }
     when (val step = repost.step) {
         is Step.Sign -> Note(step.kind.copy.signing, "replacement_signing")
         is Step.Post -> Note(step.kind.copy.posting, "replacement_posting")

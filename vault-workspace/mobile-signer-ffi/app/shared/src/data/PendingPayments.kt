@@ -36,7 +36,8 @@ sealed interface Swap {
 }
 
 /**
- * The pay-twice guards on this phone: for each wallet, by master fingerprint, the payment that may be out. They live in [file], a
+ * The pay-twice guards on this phone: for each wallet, the payment that may be out. A key is 8 hex: a one-key wallet's guardKey, or the
+ * master fingerprint that a build before [SingleSigRecord] used, which stops every wallet of that key ([PhoneSingleSigChain]). They live in [file], a
  * plain file in app storage that no backup copies, not in the secure store, so a phone that cannot keep a secret still keeps its
  * guard. The file holds no key, address or amount in the clear, only txids, times, and the signed transaction of a guard written
  * since that kept it, which the chain makes public once a payment is out and which leaves with its line.

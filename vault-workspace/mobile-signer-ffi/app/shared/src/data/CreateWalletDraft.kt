@@ -101,6 +101,13 @@ class CreateWalletDraft(
         return deviceKey?.let { id -> choices.find { it.id == id } } ?: choices.firstOrNull()
     }
 
+    /**
+     * The Jade or Safe 7 key [deviceKey] picks, while [keys] still offer it. Null for a phone key or with none picked. Unlike [device] it
+     * falls back to no other key, so a hardware step never reads a device the user did not pick.
+     */
+    fun hardwareDevice(keys: List<SavedKey>): SavedKey? =
+        oneKeyChoices(keys).find { it.id == deviceKey && it.source != KeySourceLabel.ThisDevice }
+
     private val picked = mutableStateListOf<String>()
 
     /** Picked key ids in tap order, a copy. Read in composition, so a toggle redraws the rows and the counter. */
@@ -215,13 +222,14 @@ class CreateWalletDraft(
 }
 
 /**
- * Pure. The keys Choose Key offers for a single-sig wallet: every phone key (backed up or not) and every confirmed non-mock Jade or Safe 7
- * key, in keyring order, distinct by id. Creating a wallet always picks an existing key from the Keyring and never generates one implicitly.
+ * Pure. The keys Choose Key offers for a single-sig wallet: every phone key (backed up or not) and every confirmed Jade or Safe 7 key,
+ * no mock key of any source, in keyring order, distinct by id. Creating a wallet always picks an existing key from the Keyring and never
+ * generates one implicitly.
  */
 internal fun oneKeyChoices(keys: List<SavedKey>): List<SavedKey> =
     keys.filter {
-        it.source == KeySourceLabel.ThisDevice ||
-            (it.verified && !it.isMock && (it.source == KeySourceLabel.Jade || it.source == KeySourceLabel.TrezorSafe7))
+        !it.isMock && (it.source == KeySourceLabel.ThisDevice ||
+            (it.verified && (it.source == KeySourceLabel.Jade || it.source == KeySourceLabel.TrezorSafe7)))
     }.distinctBy { it.id }
 
 /** Pure. `wsh(sortedmulti(m,[fp/path]xpub,...))`, a bare xpub for a key whose fingerprint or path is not valid. */

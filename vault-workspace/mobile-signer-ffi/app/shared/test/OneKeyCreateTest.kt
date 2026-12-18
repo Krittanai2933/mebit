@@ -83,6 +83,14 @@ class OneKeyCreateTest {
     }
 
     @Test
+    fun aSamplePhoneKeyOfAnOldBookIsNotOfferedForAWallet() {
+        val phone = jadeKey.copy(id = "onboard_x", label = "มือถือของฉัน", source = KeySourceLabel.ThisDevice)
+        val sample = phone.copy(id = "key_1_abcd0123", label = "mebit · จำลอง", fingerprint = "abcd0123", isMock = true)
+        assertEquals(listOf(phone), oneKeyChoices(listOf(sample, phone)), "no key on this phone signs for a sample")
+        assertNull(CreateWalletDraft().device(listOf(sample)), "and the wizard never picks one by itself")
+    }
+
+    @Test
     fun theDraftsPickAutoSelectsFirstChoiceRemembersExplicitPickAndFallsBackWhenGone() {
         val draft = CreateWalletDraft()
         val phone = jadeKey.copy(id = "onboard_x", label = "มือถือของฉัน", source = KeySourceLabel.ThisDevice)

@@ -88,6 +88,9 @@ sealed interface KeyRemoval {
 
     /** The key is only in memory, the book could not be judged or handed over, or the erase failed. */
     data object NotErased : KeyRemoval
+
+    /** No other saved phone key would remain, and the places that did not open never will. Nothing changed. */
+    data object OnlyOneThatOpens : KeyRemoval
 }
 
 /** What an unlock did. */
@@ -185,8 +188,12 @@ class Wallets internal constructor(
     private var shelfState by mutableStateOf(ShelfState.Initial)
 
     /** A place that did not open may open at the next launch, so a wallet whose fingerprint this run cannot know may be on the phone. A Broken place never opens in this build. */
-    private val unreadMayOpen: Boolean
+    internal val unreadMayOpen: Boolean
         get() = unopened.values.any { it !is UnlockResult.Broken }
+
+    /** The wallets the last unlock read from the phone with their setup finished, for [KeyWalletUpgrade]. Never one this run added. */
+    internal var readFinished: List<OpenWallet> = emptyList()
+        private set
 
     /** The older guards (flag 8) of records read during an owner check or a failed install, which a Forget moves to the guard file first. */
     private var oldGuards = emptyList<Pair<String, SingleSigWallet.UnconfirmedSend>>()
@@ -292,6 +299,7 @@ class Wallets internal constructor(
                 unopened = left
                 shelfState = ShelfState.Ready
             }
+            readFinished = sorted.filter { it.session.addressTypeConfirmed }
         }
         return outcome
     }
@@ -345,6 +353,7 @@ class Wallets internal constructor(
         forgetBook()
         lastUsed?.delete()
         all.forEach { it.session.clear() }
+        readFinished = emptyList()
         // Outside the snapshot below, so a vault read that lands on another thread meanwhile cannot make its apply fail.
         synchronized(vaultWriteLock) {
             vaultGeneration++
@@ -393,21 +402,27 @@ class Wallets internal constructor(
     /**
      * The wallet a Create or an Import fills, or null with [addRefusal] saying why. Never writes: the new wallet writes itself through
      * its own session at the moment the key exists. Reuses an empty entry, or one holding a staged import, so an abandoned add leaves
-     * nothing to clean up.
+     * nothing to clean up. With App Lock on, the new or reused entry carries it.
      */
     fun beginAdd(appLockEnabled: Boolean = false): OpenWallet? {
         if (addRefusal() != null) return null
-        all.firstOrNull(::isEmptyEntry)?.let { return it }
+        val locked = appLockEnabled || all.any { it.session.appLockEnabled }
+        all.firstOrNull(::isEmptyEntry)?.let { reused ->
+            if (locked) reused.session.startLocked()
+            return reused
+        }
         val place = firstFreePlace() ?: return null
-        val w = empty(place, locked = appLockEnabled || all.any { it.session.appLockEnabled })
+        val w = empty(place, locked)
         all = (all + w).sortedBy { it.place.number }
         return w
     }
 
     /**
      * Removes ONLY the phone key [w] from secure storage and memory once [ownerCheck] passes, even if it is the last phone key and even if
-     * wallets in [book] reference its fingerprint. Hands over [book] to another saved phone key or [DEVICE_BOOK_OWNER] before erasing so
-     * surviving wallets and keys outlive this deletion and survive cold restarts.
+     * wallets in [book] reference its fingerprint. Saves App Lock in [book] and hands [book] over to another saved phone key or
+     * [DEVICE_BOOK_OWNER] before erasing, so surviving wallets, keys and App Lock outlive this deletion and survive cold restarts.
+     * Refused before [ownerCheck] when only Broken places would remain, because the next cold start would then offer nothing but a Forget,
+     * which erases the book. A place that may still open allows it, as that start only stays locked.
      */
     suspend fun removeKey(
         w: OpenWallet,
@@ -418,16 +433,17 @@ class Wallets internal constructor(
     ): KeyRemoval {
         if (w.session.saved != SaveState.Saved) return KeyRemoval.NotErased
         val owner = w.session.vaultsOwner() ?: return KeyRemoval.NotErased
+        if (unopened.isNotEmpty() && !unreadMayOpen && otherSavedOwner(w) == null) return KeyRemoval.OnlyOneThatOpens
         withContext(Dispatchers.Default) { book.sync() }
         if (!book.canHandOver(owner)) return KeyRemoval.NotErased
         if (!ownerCheck()) return KeyRemoval.Refused
-        val nextOwner = listed.firstNotNullOfOrNull { if (it.place != w.place && it.session.saved == SaveState.Saved) it.session.vaultsOwner() else null }
-            ?: DEVICE_BOOK_OWNER
-        if (!book.handOver(owner, nextOwner)) return KeyRemoval.NotErased
+        val locked = appLockEnabled || w.session.appLockEnabled
+        if (locked && !book.keepAppLock()) return KeyRemoval.NotErased
+        if (!book.handOver(owner, otherSavedOwner(w) ?: DEVICE_BOOK_OWNER)) return KeyRemoval.NotErased
         if (!w.session.forgetSavedWallet()) return KeyRemoval.NotErased
         if (probeBook() != VaultsProbe.Empty) shelf.store(Place.FIRST).writeMarker(Marker.Kept)
         val remaining = all - w
-        val nextAll = remaining.ifEmpty { listOf(empty(Place.FIRST, locked = appLockEnabled)) }
+        val nextAll = remaining.ifEmpty { listOf(empty(Place.all.first { it !in unopened }, locked)) } // the place of [w] is free now, so there is one
         val nextOpen = nextAll.first()
         Snapshot.withMutableSnapshot {
             all = nextAll
@@ -436,6 +452,10 @@ class Wallets internal constructor(
         }
         return KeyRemoval.Removed
     }
+
+    /** The first saved phone key other than [w], as the book's owner, or null when [w] is the only one. */
+    private fun otherSavedOwner(w: OpenWallet): String? =
+        listed.firstNotNullOfOrNull { if (it.place != w.place && it.session.saved == SaveState.Saved) it.session.vaultsOwner() else null }
 
     /**
      * From 4.1.1. Only a saved wallet whose own copy opens under the owner check, the same OS check as a Forget, with its fingerprint, because
@@ -467,20 +487,24 @@ class Wallets internal constructor(
         return WalletRemoval.Removed
     }
 
-    /** The book's owners. Allows 0 phone keys only when [canPersistBook] holds, no phone keys sit unopened on the shelf, and no unsaved phone words sit only in memory. */
+    /**
+     * The book's owners. Allows 0 phone keys when [canPersistBook] holds and the shelf was read or probed empty. A key this run cannot name,
+     * because its place did not open or it is only in memory, makes [VaultOwners.everyPlaceOpened] false, so no book is deleted as left
+     * behind. Null before the unlock, when nothing is known.
+     */
     fun vaultOwners(): VaultOwners? {
         val owners = all.mapNotNull { it.session.vaultsOwner() }
         val unknown = unopened.isNotEmpty() || all.any { it.session.words.isNotEmpty() && it.session.saved != SaveState.Saved }
         if (owners.isNotEmpty()) {
             return VaultOwners(owners, everyPlaceOpened = !unknown, earlier = all.flatMap { it.session.earlierVaultsOwners() })
         }
-        if (!canPersistBook() || unknown) return null
+        if (!canPersistBook()) return null
         val emptyShelfKnown = when (shelfState) {
             ShelfState.Ready -> true
             ShelfState.Locked -> false
             ShelfState.Initial -> shelf.store(Place.FIRST).probe() == StoreProbe.Empty
         }
-        return if (emptyShelfKnown) VaultOwners(emptyList(), everyPlaceOpened = true) else null
+        return if (emptyShelfKnown) VaultOwners(emptyList(), everyPlaceOpened = !unknown) else null
     }
 
     /** Every phone key, in place order. */

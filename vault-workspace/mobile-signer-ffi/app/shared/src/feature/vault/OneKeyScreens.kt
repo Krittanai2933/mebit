@@ -75,8 +75,8 @@ internal fun oneKeyNote(picked: SavedKey?): String? = picked?.takeIf { it.source
 }
 
 /** Pure. 3.3.2's line under its button, naming the device the next step reads the key from. */
-internal fun hardwareTypeNote(device: SavedKey?): String =
-    "ตัวเลือกนี้กำหนดรูปแบบที่อยู่ของกระเป๋านี้" + (device?.let { " ขั้นถัดไป mebit จะอ่านกุญแจของแบบนี้จาก ${deviceWord(it.source)}" } ?: "")
+internal fun hardwareTypeNote(device: SavedKey): String =
+    "ตัวเลือกนี้กำหนดรูปแบบที่อยู่ของกระเป๋านี้ ขั้นถัดไป mebit จะอ่านกุญแจของแบบนี้จาก ${deviceWord(device.source)}"
 
 /** Pure. 3.5.2's subtitle: the type, the first address shortened, and where the key lives. */
 internal fun hardwareCreatedSubtitle(wallet: HardwareWallet): String =
@@ -294,7 +294,7 @@ fun SingleSigCreatedScreen(
 @Composable
 fun HardwareAddressTypeScreen(
     draft: CreateWalletDraft,
-    device: SavedKey?,
+    device: SavedKey,
     onContinue: () -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
@@ -308,7 +308,7 @@ fun HardwareAddressTypeScreen(
         tag = "screen_vault/hw-address-type",
         bottom = {
             Spacer(modifier = Modifier.height(12.dp))
-            PrimaryCta("ต่อไป", "cta_hw_address_type", onContinue, enabled = device != null)
+            PrimaryCta("ต่อไป", "cta_hw_address_type", onContinue)
             Spacer(modifier = Modifier.height(12.dp))
             Text(hardwareTypeNote(device), color = MbSlate, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().testTag("hw_address_type_note"))
         },

@@ -85,6 +85,8 @@ class SavedVaults internal constructor(
     private val deriveAddress: (List<String>, UByte) -> String = { x, m -> computeVaultAddressMultisig(x, m) },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     private val onSaved: () -> Unit = {},
+    /** Runs after each [sync], outside its lock ([KeyWalletUpgrade.run]). */
+    private val afterSync: () -> Unit = {},
 ) {
     /** The one copy of the state. Screens read it through [KeyringStore.keys] and [VaultDraft.created]. */
     var current: VaultBook by mutableStateOf(VaultBook())
@@ -112,21 +114,24 @@ class SavedVaults internal constructor(
     private var storedEmpty: Boolean? by mutableStateOf(null)
 
     /** Reads the stored book once per owner this run sees and writes what is owed. Never prompts, never throws, and safe to run any number of times. */
-    fun sync(): Unit = synchronized(vaultsLock) {
-        val me = me()
-        if (me == null) {
-            if (opened != null) {
-                current = VaultBook()
-                health = VaultsHealth.Ok
-                opened = null
-                owed = false
-                unopened = emptyList()
+    fun sync() {
+        synchronized(vaultsLock) {
+            val me = me()
+            if (me == null) {
+                if (opened != null) {
+                    current = VaultBook()
+                    health = VaultsHealth.Ok
+                    opened = null
+                    owed = false
+                    unopened = emptyList()
+                }
+                if (storage != null) storedEmpty = storage.read() == ""
+                return@synchronized
             }
-            if (storage != null) storedEmpty = storage.read() == ""
-            return@synchronized
+            if (!readFor(me)) return@synchronized
+            if (owed) save()
         }
-        if (!readFor(me)) return@synchronized
-        if (owed) save()
+        afterSync()
     }
 
     /**
@@ -167,6 +172,9 @@ class SavedVaults internal constructor(
         onSaved()
         true
     }
+
+    /** Turns App Lock on in the saved book, where it outlives every phone key. True when the book holds it, and false when it could not be saved now. */
+    internal fun keepAppLock(): Boolean = synchronized(vaultsLock) { !owed && current.appLockEnabled || editSaved { it.copy(appLockEnabled = true) } }
 
     /**
      * Whether the book can be judged: the stored copy was read this run and is neither [VaultsHealth.Damaged] nor [VaultsHealth.Newer],

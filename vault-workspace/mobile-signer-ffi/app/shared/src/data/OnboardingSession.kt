@@ -31,7 +31,7 @@ enum class SaveState { NotSaved, Staged, Saved }
  * replace them because the host JVM has no native library.
  * [place] is this wallet's place on the phone, read only for its name, because [wallet] is already bound to that place.
  * [onPhone] says whether another wallet on the phone holds a fingerprint. [onTestnet] says whether a testnet wallet of this phone does, asked on mainnet only. [startsLocked] is App Lock as the phone has it when this
- * wallet is added, which its first save carries and [clear] returns to. [others] gives the other wallets' fingerprints, for the clear
+ * wallet is added, which its first save carries and [clear] returns to, and [startLocked] turns it on for a session made before the phone had it. [others] gives the other wallets' fingerprints, for the clear
  * of a damaged guard file, null while a wallet this run could not read may be on the phone. [hardwareWith] names the Jade or Trezor
  * wallet with a fingerprint in an address type, whose addresses a phone wallet of that key and type would share, or gives null.
  */
@@ -45,7 +45,7 @@ class OnboardingSession(
     val place: Place = Place.FIRST,
     private val onPhone: (String) -> Boolean = { false },
     private val onTestnet: (String) -> Boolean = { false },
-    private val startsLocked: Boolean = false,
+    private var startsLocked: Boolean = false,
     private val others: () -> List<String>? = { emptyList() },
     private val hardwareWith: (fingerprint: String, type: AddressType) -> String? = { _, _ -> null },
 ) {
@@ -364,6 +364,12 @@ class OnboardingSession(
     fun markBackupConfirmed() {
         backupConfirmed = true
         persist()
+    }
+
+    /** App Lock is on for this phone, so the next key this empty or staged session holds is saved with it. */
+    internal fun startLocked() {
+        startsLocked = true
+        appLockEnabled = true
     }
 
     fun markAppLockEnabled() {

@@ -7,6 +7,7 @@ import com.mebit.app.PlainFile
 import com.mebit.app.ReadResult
 import com.mebit.app.StoreProbe
 import com.mebit.app.VaultsProbe
+import com.mebit.app.VaultsStorage
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
@@ -1218,7 +1219,11 @@ class WalletsTest {
         phone.place(P1).write = WriteResult.Unavailable(Why.Other)
         val wallets = phone.launch()
         wallets.at(P1).session.generateThisDevice()
-        assertNull(wallets.vaultOwners(), "a wallet that could not be saved is no owner")
+        assertEquals(
+            VaultOwners(emptyList(), everyPlaceOpened = false),
+            wallets.vaultOwners(),
+            "a wallet that could not be saved is no owner, and the book is not judged owner-less by it",
+        )
     }
 
     @Test
@@ -1756,6 +1761,222 @@ class WalletsTest {
         assertEquals(0, booksForgotten)
     }
 
+    @Test
+    fun aKeyAddedOnAPhoneWithOnlyABookCarriesTheAppLockItWasAddedUnder(): Unit = runBlocking {
+        for (locked in listOf(true, false)) {
+            val storage = FakeVaultsStorage()
+            SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
+                .apply { sync(); edit { it.copy(keys = listOf(HARDWARE), appLockEnabled = locked) } }
+            val phone = ShelfPhone()
+            phone.probeBook = storage::probe
+            assertNotNull(phone.unlocked().beginAdd(appLockEnabled = locked)).session.generateThisDevice()
+            assertEquals(locked, phone.unlocked().listed.single().session.appLockEnabled, "the new key's App Lock after a restart")
+        }
+    }
+
+    @Test
+    fun deletingTheOneKeyThatCarriesAppLockNeverTurnsItOff(): Unit = runBlocking {
+        fun locked(book: SavedVaults, wallets: Wallets) = book.current.appLockEnabled || wallets.listed.any { it.session.appLockEnabled }
+        for (bookSaves in listOf(true, false)) {
+            val storage = FakeVaultsStorage()
+            val phone = ShelfPhone().saved(P1, 1).saved(P2, testRecord(words = words(2), fingerprint = check(words(2)), appLockEnabled = true))
+            phone.probeBook = storage::probe
+            val wallets = phone.unlocked()
+            val book = book(storage, wallets).apply { sync(); edit { it.copy(keys = listOf(HARDWARE)) } }
+            assertTrue(locked(book, wallets))
+
+            storage.failWrite = !bookSaves
+            val removal = wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }, appLockEnabled = true)
+            storage.failWrite = false
+            if (bookSaves) assertEquals(KeyRemoval.Removed, removal)
+            val later = phone.unlocked()
+            assertTrue(locked(book(storage, later).apply { sync() }, later), "App Lock after $removal and a restart, book saves: $bookSaves")
+        }
+    }
+
+    @Test
+    fun aKeyHeldOnlyInMemoryOnAPhoneWithNoOtherKeyLeavesTheBookAsItWas(): Unit = runBlocking {
+        val cases = listOf<Pair<String, (ShelfPhone, OpenWallet) -> Unit>>(
+            "an import waiting for its fingerprint check" to { _, w ->
+                w.session.restoreFromWords(words(1), "secret", accepted = false)
+                assertEquals(SaveState.Staged, w.session.saved)
+            },
+            "a new key the phone could not save" to { phone, w ->
+                phone.place(w.place).write = WriteResult.Unavailable(Why.Other)
+                w.session.generateThisDevice()
+                assertEquals(SaveState.NotSaved, w.session.saved)
+            },
+        )
+        for ((case, hold) in cases) {
+            val storage = FakeVaultsStorage()
+            SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
+                .apply { sync(); edit { it.copy(vaults = listOf(vaultUsing(check(words(9)))), appLockEnabled = true) } }
+            val phone = ShelfPhone()
+            phone.probeBook = storage::probe
+            val wallets = phone.unlocked()
+            val book = book(storage, wallets).apply { sync() }
+            storage.failWrite = true
+            book.edit { it.copy(keys = listOf(HARDWARE)) } // not saved yet, so only this run knows it
+            storage.failWrite = false
+            val shown = book.current
+
+            hold(phone, assertNotNull(wallets.beginAdd(appLockEnabled = true)))
+            book.sync()
+            assertEquals(shown, book.current, "$case: the wallets, the unsaved key and App Lock stay")
+            assertEquals(0, storage.deletes, case)
+
+            val later = phone.unlocked()
+            assertEquals(shown, book(storage, later).apply { sync() }.current, "$case: after a restart")
+        }
+    }
+
+    @Test
+    fun aBookTheStoreGivesOutOncePerOwnerCheckOutlivesAStagedImport(): Unit = runBlocking {
+        val storage = OneReadStorage()
+        val phone = ShelfPhone()
+        phone.probeBook = storage::probe
+        phone.bookOwnerCheck = {
+            storage.passed = true
+            null
+        }
+        val owners = VaultOwners(emptyList(), everyPlaceOpened = true)
+        storage.passed = true
+        SavedVaults(storage, KeyNetwork.TEST, owners = { owners }).apply { sync(); edit { it.copy(keys = listOf(HARDWARE), appLockEnabled = true) } }
+        val stored = storage.text
+
+        val wallets = phone.unlocked()
+        val book = SavedVaults(storage, KeyNetwork.TEST, owners = { wallets.vaultOwners() }).apply { sync() }
+        val shown = book.current
+        assertEquals(listOf(HARDWARE), shown.keys)
+        val staged = assertNotNull(wallets.beginAdd(appLockEnabled = true))
+        staged.session.restoreFromWords(words(1), "secret", accepted = false)
+        book.sync()
+        staged.session.clear() // the fingerprint did not match, so the user went back
+        book.sync()
+        assertEquals(shown, book.current, "the wallets after the import was given up")
+        assertEquals(BookSaving.Ready, book.saving, "and the book can still be changed and saved")
+        assertEquals(stored, storage.text)
+    }
+
+    @Test
+    fun deletingTheOnlyOpenedKeyBesideAPlaceThatMayOpenLaterKeepsTheBook(): Unit = runBlocking {
+        val storage = FakeVaultsStorage()
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
+        phone.probeBook = storage::probe
+        phone.place(P1).read = ReadResult.Unavailable(Why.TryLater)
+        val wallets = phone.unlocked()
+        val book = book(storage, wallets).apply { sync(); edit { it.copy(keys = listOf(HARDWARE), appLockEnabled = true) } }
+        val shown = book.current
+
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }, appLockEnabled = true))
+        book.sync()
+        assertEquals(shown, book.current, "in the run that deleted the key")
+
+        phone.place(P1).read = null
+        val later = phone.unlocked()
+        assertEquals(listOf(P1), later.listed.map { it.place })
+        assertEquals(shown, book(storage, later).apply { sync() }.current, "once the other place opened")
+        assertEquals(0, storage.deletes)
+    }
+
+    @Test
+    fun deletingTheOnlyOpenedKeyLeavesTheUnreadPlaceToItsOwnKey(): Unit = runBlocking {
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
+        phone.place(P1).read = ReadResult.Cancelled
+        val wallets = phone.unlocked()
+        val book = book(FakeVaultsStorage(), wallets).apply { sync() }
+        assertEquals(setOf(P1), wallets.unopened.keys)
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }))
+        assertFalse(wallets.all.any { it.place in wallets.unopened }, "the next key would be sent to a place that holds one: ${wallets.all.map { it.place }}")
+
+        phone.place(P1).read = null
+        val later = phone.unlocked()
+        val added = assertNotNull(later.beginAdd())
+        added.session.generateThisDevice()
+        assertEquals(SaveState.Saved, added.session.saved, "${added.session.lastError}")
+        assertEquals(listOf(check(words(1)), check(words(50))), phone.unlocked().listed.map { it.session.fingerprint })
+    }
+
+    @Test
+    fun theWalletsStayInReachWhenEveryOtherPlaceIsBroken(): Unit = runBlocking {
+        val storage = FakeVaultsStorage()
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2).saved(P3, 3)
+        phone.probeBook = storage::probe
+        phone.place(P1).read = ReadResult.Unreadable
+        val wallets = phone.unlocked()
+        val book = book(storage, wallets).apply { sync(); edit { it.copy(keys = listOf(HARDWARE), vaults = listOf(vaultUsing("aaaa0000"))) } }
+        val shown = book.current
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }), "another key still opens the app")
+
+        var asked = 0
+        val last = wallets.removeKey(wallets.at(P3), book, ownerCheck = { asked++; true })
+        assertEquals(KeyRemoval.OnlyOneThatOpens, last, "the only key that opens, beside a place that never will")
+        assertEquals(0, asked, "a delete that cannot go ahead asks for no face or passcode")
+        assertEquals(listOf(P3), wallets.listed.map { it.place }, "the key stays in this run")
+        assertEquals(shown, book.current, "the book stays in this run")
+
+        val gate = WalletGateState(phone.launch())
+        gate.unlock("test")
+        assertIs<Boot.Open>(gate.boot, "after a restart the only way on is not to erase the wallets: ${gate.boot}")
+        val later = phone.unlocked()
+        assertEquals(shown, book(storage, later).apply { sync() }.current)
+        assertEquals(listOf(P3), later.listed.map { it.place }, "nothing was deleted")
+        assertEquals(0, storage.deletes)
+    }
+
+    @Test
+    fun theLastKeyThatOpensGoesWhenAPlaceBesideItMayOpenAtALaterLaunch(): Unit = runBlocking {
+        val broken = listOf<Pair<String, ReadResult>>("cancelled" to ReadResult.Cancelled, "unavailable for now" to ReadResult.Unavailable(Why.TryLater))
+        for ((case, read) in broken) {
+            val storage = FakeVaultsStorage()
+            val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
+            phone.probeBook = storage::probe
+            phone.place(P1).read = read
+            val wallets = phone.unlocked()
+            val book = book(storage, wallets).apply { sync(); edit { it.copy(keys = listOf(HARDWARE)) } }
+            var asked = 0
+            assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { asked++; true }), case)
+            assertEquals(1, asked, case)
+        }
+    }
+
+    @Test
+    fun theLastKeyOfAPhoneWithNoUnopenedPlaceGoes(): Unit = runBlocking {
+        val storage = FakeVaultsStorage()
+        val phone = ShelfPhone().saved(P1, 1)
+        phone.probeBook = storage::probe
+        val wallets = phone.unlocked()
+        val book = book(storage, wallets).apply { sync(); edit { it.copy(keys = listOf(HARDWARE)) } }
+        val shown = book.current
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P1), book, ownerCheck = { true }))
+        book.sync()
+        assertEquals(shown, book.current, "the book outlives its last key")
+        assertEquals(emptyList(), phone.unlocked().listed)
+    }
+
+    @Test
+    fun aKeyHeldOnlyInMemoryIsNoKeyThatOpensSoTheLastSavedOneStays(): Unit = runBlocking {
+        val storage = FakeVaultsStorage()
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
+        phone.probeBook = storage::probe
+        phone.place(P1).read = ReadResult.Unreadable
+        val wallets = phone.unlocked()
+        val book = book(storage, wallets).apply { sync(); edit { it.copy(keys = listOf(HARDWARE)) } }
+        val shown = book.current
+        val added = assertNotNull(wallets.beginAdd())
+        phone.place(added.place).write = WriteResult.Unavailable(Why.Other)
+        added.session.generateThisDevice()
+        assertEquals(SaveState.NotSaved, added.session.saved)
+
+        var asked = 0
+        assertEquals(KeyRemoval.OnlyOneThatOpens, wallets.removeKey(wallets.at(P2), book, ownerCheck = { asked++; true }))
+        assertEquals(0, asked)
+        assertEquals(listOf(P2), wallets.listed.filter { it.session.saved == SaveState.Saved }.map { it.place }, "the saved key stays")
+        assertEquals(shown, book.current)
+        assertEquals(0, storage.deletes)
+        assertEquals(listOf(P2), phone.unlocked().listed.map { it.place }, "after a restart")
+    }
+
     private fun book(storage: FakeVaultsStorage, wallets: Wallets) =
         SavedVaults(storage, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = { _, _ -> "addr" })
 
@@ -1769,3 +1990,33 @@ private fun oldRecordBytesFor(record: WalletRecord, pending: UnconfirmedSend): B
         sendSection(pending.txid.encodeToByteArray(), pending.sinceSeconds)
 
 private val HARDWARE = SavedKey("key_1_aaaa0000", "Jade", "aaaa0000", "tpub-a", "m/48'/1'/0'/2'", KeySourceLabel.Jade, verified = true)
+
+/**
+ * A store that answers a read only once per owner check, as the iPhone's Keychain does, and null otherwise, which says nothing about what it
+ * holds. [passed] is the owner check it was handed.
+ */
+private class OneReadStorage : VaultsStorage {
+    var text = ""
+        private set
+    var passed = false
+
+    override fun probe(): VaultsProbe = if (text.isEmpty()) VaultsProbe.Empty else VaultsProbe.Present
+
+    override fun ownerReady(): Boolean = passed
+
+    override fun read(): String? {
+        if (!passed) return null
+        passed = false
+        return text
+    }
+
+    override fun write(text: String): Boolean {
+        this.text = text
+        return true
+    }
+
+    override fun delete(): Boolean {
+        text = ""
+        return true
+    }
+}

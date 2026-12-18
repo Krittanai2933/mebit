@@ -114,6 +114,7 @@ import com.mebit.app.feature.onboarding.KeySourceScreen
 import com.mebit.app.feature.onboarding.LockMode
 import com.mebit.app.feature.onboarding.VerifyWordsScreen
 import com.mebit.app.feature.onboarding.WelcomeScreen
+import com.mebit.app.feature.onboarding.notSavedText
 import com.mebit.app.feature.vault.CREATE_FAILED_LINE
 import com.mebit.app.feature.vault.ChooseKeyScreen
 import com.mebit.app.feature.vault.ChooseKeysScreen
@@ -158,6 +159,7 @@ import com.mebit.app.feature.send.hardwareDeleteItem
 import com.mebit.app.feature.send.DEMO_TX
 import com.mebit.app.feature.send.VaultReceiveScreen
 import com.mebit.app.feature.send.DELETE_KEY_FAILED_LINE
+import com.mebit.app.feature.send.DELETE_KEY_ONLY_ONE_THAT_OPENS_LINE
 import com.mebit.app.feature.send.REMOVE_FAILED_LINE
 import com.mebit.app.feature.send.WalletChoice
 import com.mebit.app.feature.send.singleSigDeleteItem
@@ -224,10 +226,7 @@ internal fun MebitNavHost(
     val backStack = remember { mutableStateListOf(start) }
     val current = backStack.last()
     // The wallet in use is the wallet of the top Stop. No other state says which one it is, so nothing can disagree with the screen.
-    val open = wallets.at(current.place)
-    val session = open.session
-    val singleSig = open.chain
-    val sendDraft = open.sendDraft
+    val session = wallets.at(current.place).session
     var catalogOpen by remember { mutableStateOf(false) }
     // A simulator has no Bluetooth: a debug build launched with the switch reaches a fake Jade and Safe 7 in its place.
     val fakeSwitch = rememberFakeDeviceSwitch()
@@ -309,7 +308,7 @@ internal fun MebitNavHost(
     // Confirm Key's tap in a one-key wallet's setup: the wallet of the key the device read, saved under the type picked, then 3.5.2 alone.
     suspend fun saveHardwareWallet(label: String): String? {
         val read = keyring.pending ?: return CREATE_FAILED_LINE
-        val device = createDraft.device(keyring.keys) ?: return CREATE_FAILED_LINE
+        val device = createDraft.hardwareDevice(keyring.keys) ?: return CREATE_FAILED_LINE
         val key = HwAccountKey(read.xpub, read.fingerprint, read.derivationPath)
         return when (val added = hardware.add(hardwareKind(device.source), createDraft.addressType, key)) {
             is HardwareAdd.Added -> {
@@ -427,6 +426,7 @@ internal fun MebitNavHost(
                 null
             }
             is SingleSigAdd.Duplicate -> duplicateLine(added.name)
+            SingleSigAdd.KeyNotSaved -> notSavedText(phone.session.notSavedBecause)
             is SingleSigAdd.Unreadable, SingleSigAdd.NotSaved -> CREATE_FAILED_LINE
         }
     }
@@ -520,11 +520,12 @@ internal fun MebitNavHost(
             when (result) {
                 KeyRemoval.Removed, KeyRemoval.Refused -> Unit
                 KeyRemoval.NotErased -> keyDeleteError = DELETE_KEY_FAILED_LINE
+                KeyRemoval.OnlyOneThatOpens -> keyDeleteError = DELETE_KEY_ONLY_ONE_THAT_OPENS_LINE
             }
         }
     }
 
-    fun openWords(place: Place = backStack.last().place) {
+    fun openWords(place: Place) {
         if (appLock.canShowWords(biometrics)) navigate(MovieRoute.BackupWords, place)
     }
 
@@ -654,7 +655,6 @@ internal fun MebitNavHost(
                         biometrics = biometrics,
                         mode = LockMode.Enable,
                         onDone = { finishAdd(endSetup(session)) },
-                        onBack = onBack,
                         onOpenCatalog = openCatalog,
                         onEnableLock = { vaults.edit { it.copy(appLockEnabled = true) } },
                     )
@@ -771,16 +771,18 @@ internal fun MebitNavHost(
                         onOpenWallets = { navigate(MovieRoute.VaultList) },
                         onOpenCatalog = openCatalog,
                     )
-                    MovieRoute.HardwareAddressType -> HardwareAddressTypeScreen(
-                        draft = createDraft,
-                        device = createDraft.device(keyring.keys),
-                        onContinue = { navigate(MovieRoute.HardwareReadKey) },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
+                    // No device key only from the debug catalog, which opens this step and the next with none picked.
+                    MovieRoute.HardwareAddressType -> createDraft.hardwareDevice(keyring.keys)?.let { device ->
+                        HardwareAddressTypeScreen(
+                            draft = createDraft,
+                            device = device,
+                            onContinue = { navigate(MovieRoute.HardwareReadKey) },
+                            onBack = onBack,
+                            onOpenCatalog = openCatalog,
+                        )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.HardwareReadKey -> {
-                        // Null only from the debug catalog, which opens this step with no key picked: there is nothing to read.
-                        val device = createDraft.device(keyring.keys)
+                        val device = createDraft.hardwareDevice(keyring.keys)
                         if (device == null) {
                             NoWallet(current.route, onBack, openCatalog)
                         } else {
@@ -954,7 +956,7 @@ internal fun MebitNavHost(
                     MovieRoute.VaultTxDetail -> vaultDraft.selectedVault()?.let { vault ->
                         S8TxDetailScreen(
                             tx = openedTx,
-                            // IO, as the one-key detail's: a back cannot stop this blocking call.
+                            // IO, not Default, because a back cannot stop this blocking call and a few of them on a dead network would hold Default's one thread per core.
                             detail = { txid -> withContext(Dispatchers.IO) { wallets.vaultTxDetail(vault, txid) } },
                             walletName = vault.name,
                             network = vaults.network,
@@ -1043,26 +1045,15 @@ internal fun MebitNavHost(
                             onOpenCatalog = openCatalog,
                             onClose = { navigate(MovieRoute.VaultList) },
                         )
-                    } ?: S1HomeSingleSigScreen(
-                        wallet = singleSig,
-                        session = session,
-                        quotes = quotes,
-                        onReceive = { navigate(if (session.backupConfirmed) MovieRoute.S3Receive else MovieRoute.S2ReceiveBackupGate) },
-                        onSend = {
-                            sendDraft.reset()
-                            navigate(MovieRoute.S4Send)
-                        },
-                        onHistory = { navigate(MovieRoute.S7History) },
-                        onOpenTx = openTx,
-                        onOpenCatalog = openCatalog,
-                        onClose = { navigate(MovieRoute.VaultList) },
-                    )
-                    MovieRoute.S7History -> S7HistoryScreen(
-                        history = shownSingleSig?.let { singleSigs.chain(it).shownHistory() } ?: singleSig.shownHistory(),
-                        onOpenTx = openTx,
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
+                    MovieRoute.S7History -> shownSingleSig?.let { w ->
+                        S7HistoryScreen(
+                            history = singleSigs.chain(w).shownHistory(),
+                            onOpenTx = openTx,
+                            onBack = onBack,
+                            onOpenCatalog = openCatalog,
+                        )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S8TxDetail -> shownSingleSig?.let { w ->
                         S8TxDetailScreen(
                             tx = openedTx,
@@ -1073,22 +1064,14 @@ internal fun MebitNavHost(
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
                         )
-                    } ?: S8TxDetailScreen(
-                        tx = openedTx,
-                        // IO, not Default, because a back cannot stop this blocking call and a few of them on a dead network would hold Default's one thread per core.
-                        detail = { txid -> withContext(Dispatchers.IO) { singleSig.detail(session, txid) } },
-                        walletName = session.walletName,
-                        network = session.network,
-                        quotes = quotes,
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S2ReceiveBackupGate -> shownSingleSig?.let { w ->
                         when (val link = singleSigs.keyLink(w)) {
                             is PhoneKeyLink.Present -> S2ReceiveBackupGateScreen(
                                 wallet = singleSigs.chain(w),
                                 keySession = link.key.session,
                                 quotes = quotes,
+                                // Backed up, the gate gives its place to Receive, so Back from Receive never lands on a gate that forwards again.
                                 onBackedUp = { backStack[backStack.lastIndex] = backStack.last().copy(route = MovieRoute.S3Receive) },
                                 onGoBackup = { openWords(link.key.place) },
                                 onBack = onBack,
@@ -1102,16 +1085,7 @@ internal fun MebitNavHost(
                                 onOpenCatalog = openCatalog,
                             )
                         }
-                    } ?: S2ReceiveBackupGateScreen(
-                        wallet = singleSig,
-                        session = session,
-                        quotes = quotes,
-                        // Backed up, the gate gives its place to Receive, so Back from Receive never lands on a gate that forwards again.
-                        onBackedUp = { backStack[backStack.lastIndex] = backStack.last().copy(route = MovieRoute.S3Receive) },
-                        onGoBackup = { openWords() },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S3Receive -> shownSingleSig?.let { w ->
                         S3ReceiveScreen(
                             wallet = singleSigs.chain(w),
@@ -1120,16 +1094,7 @@ internal fun MebitNavHost(
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
                         )
-                    } ?: S3ReceiveScreen(
-                        wallet = singleSig,
-                        walletName = session.walletName,
-                        onSend = {
-                            sendDraft.reset()
-                            navigate(MovieRoute.S4Send)
-                        },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S4Send -> shownSingleSig?.let { w ->
                         S4SendScreen(
                             wallet = singleSigs.chain(w),
@@ -1142,18 +1107,7 @@ internal fun MebitNavHost(
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
                         )
-                    } ?: S4SendScreen(
-                        wallet = singleSig,
-                        session = session,
-                        draft = sendDraft,
-                        quotes = quotes,
-                        confirmRepost = confirmRepost,
-                        confirmReplacement = confirmReplacement,
-                        onContinue = { navigate(MovieRoute.S5ReviewSign) },
-                        onReceive = { navigate(if (session.backupConfirmed) MovieRoute.S3Receive else MovieRoute.S2ReceiveBackupGate) },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S5ReviewSign -> shownSingleSig?.let { w ->
                         S5ReviewSignScreen(
                             wallet = singleSigs.chain(w),
@@ -1167,66 +1121,63 @@ internal fun MebitNavHost(
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
                         )
-                    } ?: S5ReviewSignScreen(
-                        wallet = singleSig,
-                        session = session,
-                        draft = sendDraft,
-                        quotes = quotes,
-                        confirm = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการเซ็นส่งเงิน") },
-                        confirmRepost = confirmRepost,
-                        confirmReplacement = confirmReplacement,
-                        onSigned = { land(stackAfterSent(backStack, MovieRoute.S6SentSlip)) },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
-                    MovieRoute.S6Sent -> S6SentScreen(
-                        wallet = shownSingleSig?.let { singleSigs.chain(it) } ?: singleSig,
-                        draft = shownSingleSig?.let { singleSigs.sendDraft(it) } ?: sendDraft,
-                        quotes = quotes,
-                        walletName = shownSingleSig?.name ?: session.walletName,
-                        variant = "default",
-                        node = nodeSettings.current,
-                        network = shownSingleSig?.network ?: session.network,
-                        onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
-                    MovieRoute.S6SentSlip -> S6SentScreen(
-                        wallet = shownSingleSig?.let { singleSigs.chain(it) } ?: singleSig,
-                        draft = shownSingleSig?.let { singleSigs.sendDraft(it) } ?: sendDraft,
-                        quotes = quotes,
-                        walletName = shownSingleSig?.name ?: session.walletName,
-                        variant = "slip",
-                        node = nodeSettings.current,
-                        network = shownSingleSig?.network ?: session.network,
-                        onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
-                    MovieRoute.S6SentBlock -> S6SentScreen(
-                        wallet = shownSingleSig?.let { singleSigs.chain(it) } ?: singleSig,
-                        draft = shownSingleSig?.let { singleSigs.sendDraft(it) } ?: sendDraft,
-                        quotes = quotes,
-                        walletName = shownSingleSig?.name ?: session.walletName,
-                        variant = "block",
-                        node = nodeSettings.current,
-                        network = shownSingleSig?.network ?: session.network,
-                        onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
-                    MovieRoute.S6SentPoster -> S6SentScreen(
-                        wallet = shownSingleSig?.let { singleSigs.chain(it) } ?: singleSig,
-                        draft = shownSingleSig?.let { singleSigs.sendDraft(it) } ?: sendDraft,
-                        quotes = quotes,
-                        walletName = shownSingleSig?.name ?: session.walletName,
-                        variant = "poster",
-                        node = nodeSettings.current,
-                        network = shownSingleSig?.network ?: session.network,
-                        onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
-                        onBack = onBack,
-                        onOpenCatalog = openCatalog,
-                    )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
+                    MovieRoute.S6Sent -> shownSingleSig?.let { w ->
+                        S6SentScreen(
+                            wallet = singleSigs.chain(w),
+                            draft = singleSigs.sendDraft(w),
+                            quotes = quotes,
+                            walletName = w.name,
+                            variant = "default",
+                            node = nodeSettings.current,
+                            network = w.network,
+                            onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
+                            onBack = onBack,
+                            onOpenCatalog = openCatalog,
+                        )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
+                    MovieRoute.S6SentSlip -> shownSingleSig?.let { w ->
+                        S6SentScreen(
+                            wallet = singleSigs.chain(w),
+                            draft = singleSigs.sendDraft(w),
+                            quotes = quotes,
+                            walletName = w.name,
+                            variant = "slip",
+                            node = nodeSettings.current,
+                            network = w.network,
+                            onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
+                            onBack = onBack,
+                            onOpenCatalog = openCatalog,
+                        )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
+                    MovieRoute.S6SentBlock -> shownSingleSig?.let { w ->
+                        S6SentScreen(
+                            wallet = singleSigs.chain(w),
+                            draft = singleSigs.sendDraft(w),
+                            quotes = quotes,
+                            walletName = w.name,
+                            variant = "block",
+                            node = nodeSettings.current,
+                            network = w.network,
+                            onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
+                            onBack = onBack,
+                            onOpenCatalog = openCatalog,
+                        )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
+                    MovieRoute.S6SentPoster -> shownSingleSig?.let { w ->
+                        S6SentScreen(
+                            wallet = singleSigs.chain(w),
+                            draft = singleSigs.sendDraft(w),
+                            quotes = quotes,
+                            walletName = w.name,
+                            variant = "poster",
+                            node = nodeSettings.current,
+                            network = w.network,
+                            onHome = { land(stackAfterSlipHome(backStack, MovieRoute.S1HomeSingleSig)) },
+                            onBack = onBack,
+                            onOpenCatalog = openCatalog,
+                        )
+                    } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.M1SendVault -> VaultSendScreen(
                         send = vaultSend,
                         quotes = quotes,
@@ -1549,14 +1500,13 @@ internal fun MebitNavHost(
                 biometrics = biometrics,
                 mode = LockMode.Unlock,
                 onDone = { appLock.unlock() },
-                onBack = null,
                 onOpenCatalog = {},
             )
         }
     }
 }
 
-/** A hardware wallet's screen with no wallet to show: only the debug catalog opens one so, before any is saved or once it is removed. */
+/** A screen with nothing to show, for want of its wallet or of the device key its step reads: only the debug catalog opens one so. */
 @Composable
 private fun NoWallet(route: MovieRoute, onBack: (() -> Unit)?, onOpenCatalog: () -> Unit) =
     MebitScreen(eyebrow = route.eyebrow, title = route.titleTh, onBack = onBack, onOpenCatalog = onOpenCatalog, tag = "screen_" + route.path) {}
