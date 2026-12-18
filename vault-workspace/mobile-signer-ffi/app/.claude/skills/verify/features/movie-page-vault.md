@@ -15,15 +15,15 @@ A user starts a wallet from the Wallet list's +, picks single-sig or a 2-of-3 or
 
 ## How to get to it (user POV)
 
-- Wallet list + → Policy → Choose keys → Script type → Review → Create → Wallet Created → Wallet list. Back from Policy returns to the list, and a second + starts with nothing picked.
-- "เพิ่มกุญแจอีก" on Choose keys opens Add Key. Confirm Key, or the end of a new phone wallet's setup, comes back to Choose keys with the earlier picks kept and the new key not picked. Add Key shows the bottom bar, so a tap on a tab there leaves the wizard and drops the picks.
+- Wallet list + → สร้าง Wallet ใหม่ → Policy → Choose keys → Script type → Review → Create → Wallet Created → Wallet list. Back from Policy returns to the list, and a second + starts with nothing picked. The + opens the sheet `id:dialog_add_wallet` first, whose rows have no resource ids on Android, so tap สร้าง Wallet ใหม่ by its text.
+- "เพิ่มกุญแจอีก" on Choose keys opens Add Key. Confirm Key, or the end of a new phone key's setup, comes back to Choose keys with the earlier picks kept and the new key not picked. Add Key shows the bottom bar, so a tap on a tab there leaves the wizard and drops the picks.
 - Catalog jumps to POLICY / SCRIPT TYPE / WALLET CREATED / VAULTS / T20 when state is seeded.
 
 ## Driving it with verify.sh
 
 Preconditions:
 
-- Three confirmed keys in the keyring for 2-of-3 (run onboarding + Add Key match, or seed via prior steps). For a thin smoke with empty keys, catalog → POLICY still shows the board.
+- Three confirmed keys in the keyring for 2-of-3 (run onboarding + Add Key match, or seed via prior steps). Keys alone are enough: no one-key wallet is needed. For a thin smoke with empty keys, catalog → POLICY still shows the board.
 
 - **Policy.** Catalog → `id:catalog_vault/policy`, `see id:screen_vault/policy`, `see id:policy_multi`, `see id:preset_2_3`. `tap id:preset_3_5` and Choose Keys then counts to 5. `id:preset_collaborative` (the disabled เร็วๆนี้ chip) is not clickable. `tap id:policy_single` hides the chips, and `tap id:policy_multi` brings them back. The old `policy_personal` and `cta_policy_decaying` are gone. Shot `mp-policy`.
 - **Choose keys.** `tap id:cta_policy_next`, `see id:screen_vault/choose-keys`, `see id:choose_count` (reads "เลือกแล้ว 0 / 3 ใบ"). `tap id:pick_<key id>` three times: the count reads 3 / 3 and `id:cta_choose_next` turns on. A fourth tap picks nothing. `tap id:cta_choose_add_key` opens Add Key. Shot `mp-choose-keys`.
