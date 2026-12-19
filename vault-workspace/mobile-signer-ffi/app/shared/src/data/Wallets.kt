@@ -651,8 +651,7 @@ class Wallets internal constructor(
     /**
      * [vault]'s balance in sats once a read reached the end of both its chains. Null before its first read this run, after a failed read, and
      * while its scan stopped short or a host lied. Null is a dash on every screen and makes any total a dash, so part of a vault never reads as
-     * all of it. The one rule for a vault's figure, as [figuresKnown] is for a one-key wallet's. A vault has no demo, because stand-in keys still
-     * make a real address.
+     * all of it. The one rule for a vault's figure, as [figuresKnown] is for a one-key wallet's.
      */
     fun vaultSats(vault: CreatedVault): Long? =
         vaultReads[vault.address]?.snapshot?.takeIf { it.scan == HotScan.COMPLETE }?.balanceSats?.toLong()

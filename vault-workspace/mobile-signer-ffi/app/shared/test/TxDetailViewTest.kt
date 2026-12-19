@@ -67,7 +67,7 @@ private val RECEIVED = HotTxDetail(
 )
 
 private val SENT_ROW = row(-1_801_240L, 3u)
-private val NOT_LOADED = listOf(TxDetailLoad.Loading, TxDetailLoad.Failed("esplora get: x"), TxDetailLoad.NotFound, TxDetailLoad.RowOnly)
+private val NOT_LOADED = listOf(TxDetailLoad.Loading, TxDetailLoad.Failed("esplora get: x"), TxDetailLoad.NotFound)
 
 private fun view(row: HotTx, load: TxDetailLoad, quote: FiatQuote? = QUOTE, network: KeyNetwork = KeyNetwork.TEST) =
     txDetailView(row, load, quote, network, BANGKOK)
@@ -215,7 +215,7 @@ class TxDetailViewTest {
 
     @Test
     fun theStatusCountsBlocksUpToSixAndThenStopsCounting() {
-        fun status(confirmations: UInt, netSats: Long = -1_801_240L) = view(row(netSats, confirmations), TxDetailLoad.RowOnly).status
+        fun status(confirmations: UInt, netSats: Long = -1_801_240L) = view(row(netSats, confirmations), TxDetailLoad.Loading).status
         val usual = "ปกติถือว่าแน่นอนเมื่อครบ 6 บล็อก"
         assertEquals(TxStatusView(false, "ยังไม่ยืนยัน", "รอยืนยันในบล็อก", null, "ไม่ต้องทำอะไร และอย่าส่งซ้ำ"), status(0u))
         assertEquals(TxStatusView(false, "ยังไม่ยืนยัน", "รอยืนยันในบล็อก", null, null), status(0u, netSats = 2_000_000L), "nothing to resend on a receive")
@@ -237,9 +237,9 @@ class TxDetailViewTest {
 
     @Test
     fun theDateIsTheBlockTimeAndNoneWhileUnconfirmed() {
-        assertEquals("18 ส.ค. 2569 · 14:02 น.", view(SENT_ROW, TxDetailLoad.RowOnly).date)
-        assertNull(view(row(-1_801_240L, 0u), TxDetailLoad.RowOnly).date)
-        assertEquals("—", view(row(-1_801_240L, 3u, blockTime = null), TxDetailLoad.RowOnly).date, "confirmed with no time the app can print")
+        assertEquals("18 ส.ค. 2569 · 14:02 น.", view(SENT_ROW, TxDetailLoad.Loading).date)
+        assertNull(view(row(-1_801_240L, 0u), TxDetailLoad.Loading).date)
+        assertEquals("—", view(row(-1_801_240L, 3u, blockTime = null), TxDetailLoad.Loading).date, "confirmed with no time the app can print")
     }
 
     @Test
@@ -284,8 +284,8 @@ class TxDetailViewTest {
 
     @Test
     fun theTestnetPillFollowsTheNetworkAsked() {
-        assertTrue(view(SENT_ROW, TxDetailLoad.RowOnly, network = KeyNetwork.TEST).testnet)
-        assertFalse(view(SENT_ROW, TxDetailLoad.RowOnly, network = KeyNetwork.MAIN).testnet)
+        assertTrue(view(SENT_ROW, TxDetailLoad.Loading, network = KeyNetwork.TEST).testnet)
+        assertFalse(view(SENT_ROW, TxDetailLoad.Loading, network = KeyNetwork.MAIN).testnet)
     }
 
     @Test
@@ -296,14 +296,13 @@ class TxDetailViewTest {
         val failed = view(SENT_ROW, TxDetailLoad.Failed(rust))
         assertEquals(TxNote("explorer จำกัดจำนวนการเรียกชั่วคราว รอสักครู่แล้วลองใหม่", "tx_failed", retry = true), failed.note)
         assertEquals(rust, failed.debugText)
-        for (quiet in listOf(view(SENT_ROW, TxDetailLoad.RowOnly), loadedSend())) {
-            assertNull(quiet.note)
-            assertNull(quiet.debugText)
-        }
+        val loaded = loadedSend()
+        assertNull(loaded.note)
+        assertNull(loaded.debugText)
     }
 
     @Test
     fun noPriceHidesTheValueLine() {
-        assertNull(view(SENT_ROW, TxDetailLoad.RowOnly, quote = null).fiat)
+        assertNull(view(SENT_ROW, TxDetailLoad.Loading, quote = null).fiat)
     }
 }

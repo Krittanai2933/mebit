@@ -49,11 +49,11 @@ internal inline fun detailLoad(read: () -> HotTxDetail?): TxDetailLoad.Done = tr
 }
 
 /**
- * What Home 4.1, Receive, Send and the slip 4.6 read of a one-key wallet, whichever signs its payments: [SingleSigWallet] for the
+ * What Home 4.1, Receive, Send and the slip 4.6 read of a one-key wallet, whichever signs its payments: [PhoneSingleSigChain] for the
  * phone's own key, [DescribedWallet] for a Jade or a Safe 7. Read state only; each says how to refresh it and how to pay.
  */
 interface HomeSource {
-    /** [WalletMode.Demo] until the first refresh ends (and for the phone's offline fixture), then Live or Unavailable. */
+    /** [WalletMode.Demo] until the first refresh ends, then Live or Unavailable. */
     val mode: WalletMode
     val scan: HotScan
     val balanceSats: Long

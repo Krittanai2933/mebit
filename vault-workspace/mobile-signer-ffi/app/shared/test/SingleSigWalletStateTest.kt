@@ -15,7 +15,6 @@ private val KEY_WORDS = List(11) { "abandon" } + "about"
 private const val KEY_PASSPHRASE = "mebit-test"
 private const val CHAIN_ADDRESS = "tb1qaddressthesnapshotreported"
 private const val OFFLINE_ADDRESS = "tb1qaddressderivedfromthekeyalone"
-private const val DEMO_ADDRESS = "tb1qmebitdemosinglesig0000000000000000recv"
 private val HISTORY = listOf(HotTx("txid-0", 1_000_000L, 3u, 1_760_000_000uL))
 
 // What Home would print raw for a snapshot that failed, so it is the Thai line for the Rust "esplora get" prefix, never the English text.
@@ -62,19 +61,6 @@ private class FakeChain {
 }
 
 class SingleSigWalletStateTest {
-    @Test
-    fun aSessionWithoutTwelveWordsIsTheDemoFixture() {
-        val chain = FakeChain()
-        chain.snapshotResult = { fail("snapshot ran") }
-        chain.historyResult = { fail("history ran") }
-        chain.offlineResult = { fail("offline derivation ran") }
-        chain.wallet.bindSession(OnboardingSession())
-        assertEquals(
-            Shown(WalletMode.Demo, 1_250_000L, DEMO_ADDRESS, emptyList(), null, live = false, balanceKnown = true, addressIsReal = false),
-            chain.wallet.shown(),
-        )
-    }
-
     @Test
     fun aLoadedSnapshotIsLiveWithItsBalanceAddressAndHistory() {
         val chain = FakeChain()

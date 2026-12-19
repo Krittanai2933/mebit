@@ -27,17 +27,12 @@ import com.mebit.app.data.HomeSource
 import com.mebit.app.feature.onboarding.LockWords
 import com.mebit.app.getPlatform
 import com.mebit.app.data.NodeSetting
-import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.QuoteLoad
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.SendDraft
-import com.mebit.app.data.SendQuote
-import com.mebit.app.data.SingleSigWallet
-import com.mebit.app.data.SingleSigWallet.WalletMode
 import com.mebit.app.data.FeeQuestion
-import com.mebit.app.data.feeQuestion
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.ui.theme.amountFontFamily
 import com.mebit.ffi.signer.KeyNetwork
@@ -78,8 +73,8 @@ import com.mebit.app.ui.theme.MbWhite
 
 @Composable
 fun S5ReviewSignScreen(
-    wallet: SingleSigWallet,
-    session: OnboardingSession,
+    wallet: PhoneSingleSigChain,
+    appLockEnabled: Boolean,
     draft: SendDraft,
     quotes: QuoteCache,
     confirm: suspend () -> Boolean,
@@ -92,9 +87,7 @@ fun S5ReviewSignScreen(
     val scope = rememberCoroutineScope()
     val quote = rememberFiatQuote(quotes)
     var refused by remember { mutableStateOf(false) }
-    // Kept local because Home sets wallet.lastError when its balance fetch fails, so it is stale when this screen opens.
     var failed by remember { mutableStateOf(false) }
-    // The core refused to sign, so nothing was signed or posted, and wallet.lastError says why.
     var notSigned by remember { mutableStateOf(false) }
     val attempt = remember { SignAttempt() }
     val repost = remember { RepostAttempt() }
@@ -116,148 +109,9 @@ fun S5ReviewSignScreen(
     var load by remember(request) { mutableStateOf<QuoteLoad>(QuoteLoad.Loading) }
     LaunchedEffect(request, retries) {
         load = QuoteLoad.Loading
-        // IO, as the detail screen does: a back cannot stop this blocking call.
-        load = withContext(Dispatchers.IO) { wallet.quote(session, request) }
-    }
-    // Review signs only what it quoted, so no quote, no Sign.
-    val shown = (load as? QuoteLoad.Quoted)?.quote
-    val question = shown?.let { wallet.heldQuestion(it) }
-
-    /** One attempt: [step] signs or posts and answers whether the payment is out. A payment held for the fee question is neither out nor failed. */
-    fun attemptTo(step: suspend () -> Boolean) {
-        if (!attempt.begin()) return
-        scope.launch {
-            failed = false
-            notSigned = false
-            val out = step()
-            if (out) onSigned()
-            attempt.end(paid = out)
-        }
-    }
-    ReviewPage(
-        tag = "screen_send/s5",
-        onBack = leave,
-        onOpenCatalog = onOpenCatalog,
-        amountSats = shown?.amountSats ?: draft.amountSats,
-        sendAll = draft.isSendAll,
-        // Send all before its quote: the Send screen's one-coin estimate, which the quote replaces with what leaves. Open item 76.
-        estimate = draft.isSendAll && shown == null,
-        destination = draft.destination,
-        from = session.walletName,
-        fee = when (val state = load) {
-            QuoteLoad.Loading -> "กำลังคำนวณ…"
-            is QuoteLoad.Failed -> "—"
-            is QuoteLoad.Quoted -> realFeeText(state.quote.feeSats, quote)
-        },
-        totalSats = shown?.totalSats,
-        // A scan that has not found the whole wallet leaves no balance to take the payment from.
-        balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown },
-        quote = quote,
-        bottom = {
-            BottomActions(
-                primaryLabel = when {
-                    attempt.running -> "กำลังส่ง…"
-                    session.appLockEnabled -> LockWords(getPlatform().biometricName).signCta
-                    wallet.mode == WalletMode.Demo -> "เซ็นบนเครื่องนี้ (demo)"
-                    else -> "เซ็นและส่ง"
-                },
-                primaryTag = "cta_s5_sign",
-                onPrimary = {
-                    shown?.let { quoted ->
-                        attemptTo {
-                            // Face ID first when the app lock is on; nothing is signed on a refusal.
-                            refused = !confirm()
-                            if (refused) return@attemptTo false
-                            val r = quoted.request
-                            notSigned = !withContext(Dispatchers.Default) { wallet.prepare(session, r.amountSats, r.rateSatVb, r.destination, sendAll = r.sendAll) }
-                            if (notSigned) return@attemptTo false
-                            // A payment Review asks about waits for the card below, which posts or lets the payment go. The demo mock held nothing and is out.
-                            if (wallet.heldQuestion(quoted) != null) return@attemptTo false
-                            if (wallet.heldSend == null) return@attemptTo true
-                            failed = !withContext(Dispatchers.Default) { wallet.post(session) }
-                            !failed
-                        }
-                    }
-                },
-                linkLabel = "ยกเลิก",
-                linkTag = "cta_s5_cancel",
-                onLink = leave,
-                enabled = shown != null && !attempt.running && wallet.balanceKnown && wallet.unconfirmedSend == null && wallet.heldSend == null && !reposted,
-                linkColor = MbBody,
-            )
-        },
-    ) {
-        question?.let { (held, why) ->
-            HighFeeConfirm(
-                held,
-                why,
-                quote = quote,
-                onConfirm = {
-                    attemptTo {
-                        failed = !withContext(Dispatchers.Default) { wallet.post(session) }
-                        !failed
-                    }
-                },
-                onCancel = {
-                    wallet.dropHeldSend()
-                    // The coins can have changed, so Review quotes again before the next sign.
-                    retries++
-                },
-            )
-        }
-        reviewIssue(refused, failed && !reposted, wallet.unconfirmedSend != null, wallet.lastError, notSigned && !reposted, (load as? QuoteLoad.Failed)?.line)?.let {
-            Spacer(modifier = Modifier.height(20.dp))
-            IssueBanner(it.title, it.message, it.tag)
-            if (it.retry) {
-                Spacer(modifier = Modifier.height(6.dp))
-                LinkRow("ลองอีกครั้ง", "cta_s5_requote") { retries++ }
-            }
-        }
-        // The guard of this screen's own post has no answer yet, and only a guard of unknown outcome takes a retry, a replacement or a clear.
-        if (!attempt.running) UnconfirmedClearControl(wallet, session, draft, quote, repost, scope, confirmRepost, confirmReplacement)
-        RepostedNote(repost, wallet)
-        if (shown != null && shown.totalSats > wallet.spendableSats) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text("ยอดไม่พอ", color = MaterialTheme.colorScheme.error)
-        }
-    }
-}
-
-@Composable
-fun S5ReviewSignScreen(
-    wallet: PhoneSingleSigChain,
-    appLockEnabled: Boolean,
-    draft: SendDraft,
-    quotes: QuoteCache,
-    confirm: suspend () -> Boolean,
-    confirmRepost: suspend () -> Boolean,
-    confirmReplacement: suspend (Replacement) -> Boolean,
-    onSigned: () -> Unit,
-    onBack: (() -> Unit)?,
-    onOpenCatalog: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val quote = rememberFiatQuote(quotes)
-    var refused by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var notSigned by remember { mutableStateOf(false) }
-    val attempt = remember { SignAttempt() }
-    val repost = remember { RepostAttempt() }
-    val reposted = repost.running || repost.wentOut
-    val leave = onBack?.let { back -> { if (!attempt.running && !repost.running) back() } }
-    DisposableEffect(wallet) {
-        onDispose {
-            wallet.dropHeldSend()
-            wallet.dropHeldReplacement()
-        }
-    }
-    var retries by remember { mutableIntStateOf(0) }
-    val request = draft.request
-    var load by remember(request) { mutableStateOf<QuoteLoad>(QuoteLoad.Loading) }
-    LaunchedEffect(request, retries) {
-        load = QuoteLoad.Loading
         load = withContext(Dispatchers.IO) { wallet.quote(request) }
     }
+    // Review signs only what it quoted, so no quote, no Sign.
     val shown = (load as? QuoteLoad.Quoted)?.quote
     val question = shown?.let { wallet.heldQuestion(it) }
 
@@ -344,6 +198,7 @@ fun S5ReviewSignScreen(
                 LinkRow("ลองอีกครั้ง", "cta_s5_requote") { retries++ }
             }
         }
+        // The guard of this screen's own post has no answer yet, and only a guard of unknown outcome takes a retry, a replacement or a clear.
         if (!attempt.running) UnconfirmedClearControl(wallet, draft, quote, repost, scope, confirmRepost, confirmReplacement)
         RepostedNote(repost, wallet)
         if (shown != null && shown.totalSats > wallet.spendableSats) {
@@ -441,10 +296,6 @@ internal class SignAttempt {
         running = paid
     }
 }
-
-/** The held payment and why Review asks before posting it ([feeQuestion] against the quote it showed), or null when it posts at once. */
-private fun SingleSigWallet.heldQuestion(shown: SendQuote): Pair<PreparedSend, FeeQuestion>? =
-    heldSend?.prepared?.let { held -> feeQuestion(held, shown)?.let { held to it } }
 
 /**
  * The question the Review screen asks about the signed payment, worded by [question]: the real fee, what leaves and the total, a

@@ -57,7 +57,6 @@ import com.mebit.app.data.AmountUnit
 import com.mebit.app.data.BtcUnit
 import com.mebit.app.data.FeeTile
 import com.mebit.app.data.LiveFeeTiers
-import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.DescribedWallet
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.HomeSource
@@ -66,7 +65,6 @@ import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.SendDraft
 import com.mebit.app.data.SendIssue
-import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.acceptsScan
 import com.mebit.app.data.bahtText
 import com.mebit.app.data.enterDestination
@@ -91,9 +89,7 @@ import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbSlate
 import com.mebit.app.ui.theme.MbWhite
 import com.mebit.app.ui.theme.amountFontFamily
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.isValidAddress
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -112,43 +108,6 @@ private val SelectedFee = Color(0xFFFFF8EF)
  */
 @Composable
 fun S4SendScreen(
-    wallet: SingleSigWallet,
-    session: OnboardingSession,
-    draft: SendDraft,
-    quotes: QuoteCache,
-    confirmRepost: suspend () -> Boolean,
-    confirmReplacement: suspend (Replacement) -> Boolean,
-    onContinue: () -> Unit,
-    onReceive: () -> Unit,
-    onBack: (() -> Unit)?,
-    onOpenCatalog: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val repost = remember { RepostAttempt() }
-    // A replacement held for its card is signed and nothing more, so leaving the screen lets it go.
-    DisposableEffect(wallet) {
-        onDispose { wallet.dropHeldReplacement() }
-    }
-    SendForm(
-        wallet = wallet,
-        network = session.network,
-        walletName = session.walletName,
-        draft = draft,
-        quotes = quotes,
-        tiers = { withContext(Dispatchers.Default) { wallet.feeTiers(session.network) } },
-        repost = repost,
-        onContinue = onContinue,
-        onReceive = onReceive,
-        onBack = onBack,
-        onOpenCatalog = onOpenCatalog,
-        tag = "screen_send/s4",
-        unconfirmed = { quote -> UnconfirmedClearControl(wallet, session, draft, quote, repost, scope, confirmRepost, confirmReplacement) },
-        reposted = { RepostedNote(repost, wallet) },
-    )
-}
-
-@Composable
-fun S4SendScreen(
     wallet: PhoneSingleSigChain,
     draft: SendDraft,
     quotes: QuoteCache,
@@ -161,6 +120,7 @@ fun S4SendScreen(
 ) {
     val scope = rememberCoroutineScope()
     val repost = remember { RepostAttempt() }
+    // A replacement held for its card is signed and nothing more, so leaving the screen lets it go.
     DisposableEffect(wallet) {
         onDispose { wallet.dropHeldReplacement() }
     }

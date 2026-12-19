@@ -47,13 +47,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.DescribedWallet
 import com.mebit.app.data.HomeSource
-import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PhoneKeyLink
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
-import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.SingleSigWallet.WalletMode
-import com.mebit.app.data.THIS_PHONE_KEY_NAME
 import com.mebit.app.data.fingerprintGroups
 import com.mebit.app.data.hardwareSource
 import com.mebit.app.data.keySourceName
@@ -72,65 +69,8 @@ import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbSuccess
 import com.mebit.app.ui.theme.MbWhite
 import com.mebit.ffi.signer.HotTx
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
-
-@Composable
-fun S1HomeSingleSigScreen(
-    wallet: SingleSigWallet,
-    session: OnboardingSession,
-    quotes: QuoteCache,
-    onReceive: () -> Unit,
-    onSend: () -> Unit,
-    onHistory: () -> Unit,
-    onOpenTx: (HotTx) -> Unit,
-    onOpenCatalog: () -> Unit,
-    onClose: () -> Unit,
-) = SingleSigHome(wallet, session, quotes, onReceive, onSend, onHistory, onOpenTx, onOpenCatalog, onClose, tag = "screen_send/s1")
-
-/** The phone wallet's home, so the backup gate can show it dimmed behind its sheet under a tag of its own. */
-@Composable
-internal fun SingleSigHome(
-    wallet: SingleSigWallet,
-    session: OnboardingSession,
-    quotes: QuoteCache,
-    onReceive: () -> Unit,
-    onSend: () -> Unit,
-    onHistory: () -> Unit,
-    onOpenTx: (HotTx) -> Unit,
-    onOpenCatalog: () -> Unit,
-    onClose: () -> Unit,
-    tag: String,
-) = OneKeyHome(
-    wallet = wallet,
-    walletName = session.walletName,
-    // A key of 12 or more words is a real one, yet the wallet says Demo until its first bind ends. Read from the session, this holds on the first frame, before any bind has started.
-    loading = session.words.size >= 12 && wallet.mode == WalletMode.Demo,
-    bindKey = listOf(session.words, session.fingerprint, session.passphrase),
-    // The snapshot is a blocking network call: keep it off the main thread.
-    bind = { withContext(Dispatchers.Default) { wallet.bindSession(session) } },
-    quotes = quotes,
-    onReceive = onReceive,
-    onSend = onSend,
-    onHistory = onHistory,
-    onOpenTx = onOpenTx,
-    onOpenCatalog = onOpenCatalog,
-    onClose = onClose,
-    tag = tag,
-) {
-    var keyDetails by remember { mutableStateOf(false) }
-    PolicyCard(
-        board = WalletBoard.Home,
-        dot = if (session.backupConfirmed) MbSuccess else MbBtcOrange,
-        summary = "กุญแจ: $THIS_PHONE_KEY_NAME · " + if (session.backupConfirmed) "สำรองแล้ว" else "ยังไม่สำรอง",
-        keys = listOf(KeyRowText(THIS_PHONE_KEY_NAME, "mebit บนเครื่องนี้ · " + session.fingerprint.chunked(4).joinToString(" ").ifBlank { "—" }, "key_fingerprint")),
-        expanded = keyDetails,
-        onToggle = { keyDetails = !keyDetails },
-    )
-    NotSavedNotice(session, Modifier.padding(top = 12.dp))
-}
 
 @Composable
 fun S1HomeSingleSigScreen(
@@ -144,6 +84,7 @@ fun S1HomeSingleSigScreen(
     onClose: () -> Unit,
 ) = PhoneSingleSigHome(wallet, quotes, onReceive, onSend, onHistory, onOpenTx, onOpenCatalog, onClose, tag = "screen_send/s1")
 
+/** The phone wallet's home, so the backup gate can show it dimmed behind its sheet under a tag of its own. */
 @Composable
 internal fun PhoneSingleSigHome(
     wallet: PhoneSingleSigChain,
@@ -333,7 +274,6 @@ private fun OneKeyHome(
             onReceive = onReceive,
             sendTag = "cta_s1_send",
             onSend = onSend,
-            demo = wallet.mode == WalletMode.Demo && !loading,
             onClose = onClose,
         ) {
             // The board's baht line sits here, and so do the fetch note, the scan's calm line and the retry.

@@ -25,7 +25,9 @@ class ScanStatusTest {
         for (scan in HotScan.entries) {
             assertEquals("—", homeBalanceText(40_000, figuresKnown(WalletMode.Unavailable, scan), loading = false), "a failed snapshot, $scan")
         }
-        assertTrue(figuresKnown(WalletMode.Demo, HotScan.COMPLETE), "the demo fixture's own figures")
+        for (scan in HotScan.entries) {
+            assertEquals("—", homeBalanceText(40_000, figuresKnown(WalletMode.Demo, scan), loading = false), "before the first read, $scan")
+        }
     }
 
     @Test

@@ -32,7 +32,7 @@ import kotlin.time.Clock
 
 /**
  * Single-sig hot wallet surface for Movie Page S*.
- * Live path uses the session's address type + Esplora (hot_* UniFFI). Demo path keeps offline fixtures.
+ * Uses the session's address type + Esplora (hot_* UniFFI).
  *
  * [prepareAtRate], [prepareAll], [quoteSend], [postHex], [snapshot], [fetchHistory], [lastReceiveAddressOf], [fetchFeeTiers], [fetchDetail], [bumpAtRate] and [cancelAtRate] are the hot_* calls. Tests pass fakes, so they need no native library or network.
  * [nowSeconds] is the phone clock in Unix seconds, which [lastSentAtSeconds] reads when a payment goes out.
@@ -51,9 +51,9 @@ class SingleSigWallet(
     private val cancelAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareCancel,
     private val quoteSend: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong?, feeRateSatVb: ULong) -> QuotedSend = ::hotQuoteSend,
 ) : HomeSource {
-    /** What the wallet is. A real key is only ever [Live] or [Unavailable], so a real wallet never looks like the demo. */
+    /** What the wallet is. A real key is only ever [Live] or [Unavailable] once its first read ends. */
     enum class WalletMode {
-        /** No real key, fewer than 12 words. The offline fixture, whose payments are mocked. */
+        /** Nothing read yet. Screens show it as loading. */
         Demo,
 
         /** A real key whose snapshot loaded. The balance and the address came from the chain. */
@@ -126,7 +126,7 @@ class SingleSigWallet(
     override var lastAmountSats: Long by mutableStateOf(0L)
         private set
 
-    /** When the last payment went out, in Unix seconds on the phone clock. 0 until a payment goes out, and again after [useDemoFixture]. */
+    /** When the last payment went out, in Unix seconds on the phone clock. 0 until a payment goes out. */
     override var lastSentAtSeconds: Long by mutableStateOf(0L)
         private set
     override var lastError: String? by mutableStateOf(null)
@@ -140,15 +140,15 @@ class SingleSigWallet(
     /** False when the snapshot failed or its scan has not reached the end of the wallet. Screens then show a dash, not [balanceSats], and no payment can start. */
     override val balanceKnown: Boolean get() = figuresKnown(mode, scan)
 
-    /** True when [receiveAddress] belongs to the key, so money sent to it arrives. The demo's address is made up. */
-    override val addressIsReal: Boolean get() = mode != WalletMode.Demo && receiveAddress.isNotEmpty()
+    /** True when [receiveAddress] belongs to the key, so money sent to it arrives. */
+    override val addressIsReal: Boolean get() = receiveAddress.isNotEmpty()
 
-    /** Recent transactions of the wallet address in Esplora's order: mempool first, then confirmed newest first. First page only. Empty for the demo fixture and after a failed history call. */
+    /** Recent transactions of the wallet address in Esplora's order: mempool first, then confirmed newest first. First page only. Empty after a failed history call. */
     override var history: List<HotTx> by mutableStateOf(emptyList())
         private set
 
     /**
-     * The payment that may be out, or null. [post] sets it and saves it before the post, and while it is set [prepare] refuses, because the same payment could go out twice. It clears when the post returns or the node refuses, when a [repost] of its bytes or a fee bump ([postReplacement]) is out, when a [bindSession] loads a [history] that holds its txid or one it replaced, when the user clears it through [clearUnconfirmedSend] after checking the explorer, and in [useDemoFixture]. Never by the clock. A chain that holds a cancel clears only by the user or by a history that lists one of its txids with a block. Every clear names the guard it settles, so a replacement's guard that took that one's place meanwhile stays. [lastTxid] and [lastSentAtSeconds] stay for payments that went out.
+     * The payment that may be out, or null. [post] sets it and saves it before the post, and while it is set [prepare] refuses, because the same payment could go out twice. It clears when the post returns or the node refuses, when a [repost] of its bytes or a fee bump ([postReplacement]) is out, when a [bindSession] loads a [history] that holds its txid or one it replaced, and when the user clears it through [clearUnconfirmedSend] after checking the explorer. Never by the clock. A chain that holds a cancel clears only by the user or by a history that lists one of its txids with a block. Every clear names the guard it settles, so a replacement's guard that took that one's place meanwhile stays. [lastTxid] and [lastSentAtSeconds] stay for payments that went out.
      * The session keeps it in the guard file ([OnboardingSession.unconfirmedSend]), so a wallet built after a restart, or another live instance of the wallet, takes it at its next bind, and clearing it here clears the file too.
      * A damaged guard file is [DamagedGuard] here: no history can settle it, so only the user's clear does.
      */
@@ -185,10 +185,6 @@ class SingleSigWallet(
         val network = session.network
         lastError = null
         lastFailure = null
-        if (session.words.size < 12) {
-            useDemoFixture()
-            return@synchronized
-        }
         // A wallet with no guard of its own takes the one the phone keeps for this key, which a run before a restart or another instance wrote.
         if (unconfirmedSend == null) unconfirmedSend = session.unconfirmedSend()
         try {
@@ -217,7 +213,7 @@ class SingleSigWallet(
             balanceSats = 0L
             spendableSats = 0L
             history = emptyList()
-            // The key and the scan this phone keeps give the address, so while the chain is out of reach the wallet shows its own, never the demo's, and not one it already used.
+            // The key and the scan this phone keeps give the address, so while the chain is out of reach the wallet shows its own, and not one it already used.
             receiveAddress = try {
                 lastReceiveAddressOf(session.words, session.passphrase, network, session.addressType)
             } catch (_: Exception) {
@@ -248,12 +244,11 @@ class SingleSigWallet(
         }
 
     /**
-     * What the detail screen knows of [txid] beyond its row. Fewer than 12 words is the demo, as in [bindSession] and [prepare], and asks nothing.
+     * What the detail screen knows of [txid] beyond its row.
      * Writes no wallet state, because the screen owns the answer, so a screen left mid-call leaves nothing behind. Blocks, so call it off the main thread.
      */
     fun detail(session: OnboardingSession, txid: String): TxDetailLoad.Done {
         val network = session.network
-        if (session.words.size < 12) return TxDetailLoad.RowOnly
         return try {
             fetchDetail(session.words, session.passphrase, network, session.addressType, txid)?.let { TxDetailLoad.Loaded(it) } ?: TxDetailLoad.NotFound
         } catch (e: Exception) {
@@ -264,18 +259,13 @@ class SingleSigWallet(
     /**
      * What [prepare] would sign for [request] now, read without signing ([hotQuoteSend]), so Review shows the payment's own fee, amount
      * and total before the owner check. [prepare]'s preconditions answer [QuoteLoad.Failed] with [prepare]'s line, and so does a refusal
-     * of the core, never an estimate. The demo's quote is the demo mock's payment. Writes no wallet state, because Review owns the
+     * of the core, never an estimate. Writes no wallet state, because Review owns the
      * answer, so a Review left mid-call leaves nothing behind. Blocks on the network, so call it off the main thread.
      */
     fun quote(session: OnboardingSession, request: SendRequest): QuoteLoad.Done {
         val network = session.network
         if (unconfirmedSend != null) return QuoteLoad.Failed(EARLIER_UNSETTLED)
-        if (session.words.size >= 12 && !(live && balanceKnown)) return QuoteLoad.Failed(BALANCE_UNKNOWN)
-        if (session.words.size < 12) {
-            val vsize = hotTypicalVsize(session.addressType)
-            val demo = QuotedSend((request.rateSatVb * vsize.toLong()).toULong(), request.amountSats.toULong(), 0uL, vsize)
-            return QuoteLoad.Quoted(SendQuote(request, demo))
-        }
+        if (session.words.size < 12 || !(live && balanceKnown)) return QuoteLoad.Failed(BALANCE_UNKNOWN)
         return try {
             val amountSats = request.amountSats.toULong().takeUnless { request.sendAll }
             val quoted = quoteSend(session.words, session.passphrase, network, session.addressType, request.destination, amountSats, request.rateSatVb.toULong())
@@ -291,7 +281,7 @@ class SingleSigWallet(
      * so [PreparedSend.feeSats] is what the payment pays.
      * With [sendAll] the core spends every coin and pays the destination the balance less the real fee, so [amountSats] is only the
      * estimate the Send screen showed and [PreparedSend.amountSats] is what leaves.
-     * A payment already held is replaced, because nothing of it was posted or guarded. The demo mock pays at once and holds nothing.
+     * A payment already held is replaced, because nothing of it was posted or guarded.
      * False, with no error, when [dropHeldSend] ran while the core was signing: the user left, so the payment is let go, not held.
      */
     fun prepare(
@@ -309,24 +299,10 @@ class SingleSigWallet(
             lastError = EARLIER_UNSETTLED
             return false
         }
-        // A real key never takes the mock below, which would show a made-up payment as sent, and never pays from a scan that has not found the whole wallet.
-        if (session.words.size >= 12 && !(live && balanceKnown)) {
+        // Never pays from a scan that has not found the whole wallet.
+        if (session.words.size < 12 || !(live && balanceKnown)) {
             lastError = BALANCE_UNKNOWN
             return false
-        }
-        if (session.words.size < 12 || !live) {
-            val feeSats = feeRateSatVb * hotTypicalVsize(session.addressType).toLong()
-            if (amountSats + feeSats > balanceSats) {
-                lastError = "ยอดไม่พอ"
-                return false
-            }
-            balanceSats -= amountSats + feeSats
-            spendableSats -= amountSats + feeSats
-            lastTxid = "mocktxid_" + balanceSats.toString(16) + "_" + amountSats.toString(16)
-            lastFeeSats = feeSats
-            lastAmountSats = amountSats
-            lastSentAtSeconds = nowSeconds()
-            return true
         }
         val prepared = try {
             if (sendAll) {
@@ -509,24 +485,6 @@ class SingleSigWallet(
 
     /** Whether the screen may offer the clear control now: by [offersUnconfirmedClear] for a payment the guard names, and at once for a damaged guard, which has no post time to wait on. False without a guard. */
     override fun unconfirmedClearOffered(): Boolean = clearOffered(unconfirmedSend, nowSeconds())
-
-    /** Offline fixture for catalog / no-seed CI. */
-    fun useDemoFixture() {
-        mode = WalletMode.Demo
-        scan = HotScan.COMPLETE
-        balanceSats = 1_250_000L
-        spendableSats = 1_250_000L
-        receiveAddress = "tb1qmebitdemosinglesig0000000000000000recv"
-        lastTxid = ""
-        lastFeeSats = 0L
-        lastAmountSats = 0L
-        lastSentAtSeconds = 0L
-        history = emptyList()
-        unconfirmedSend = null
-        heldEpoch++
-        heldSend = null
-        dropHeldReplacement()
-    }
 }
 
 /** What replaces a payment of unknown outcome. Each spends every coin of the payment it replaces, so at most one of them can confirm. */
@@ -616,11 +574,8 @@ private const val ABNORMAL_HISTORY = "ประวัติของกระเ
  * Whether screens may show and spend the wallet's figures. Never a live wallet's until its scan reached the end of the wallet,
  * so a sum of part of the wallet never reads as its balance and makes the user think money is missing.
  */
-fun figuresKnown(mode: SingleSigWallet.WalletMode, scan: HotScan): Boolean = when (mode) {
-    SingleSigWallet.WalletMode.Demo -> true
-    SingleSigWallet.WalletMode.Unavailable -> false
-    SingleSigWallet.WalletMode.Live -> scan == HotScan.COMPLETE
-}
+fun figuresKnown(mode: SingleSigWallet.WalletMode, scan: HotScan): Boolean =
+    mode == SingleSigWallet.WalletMode.Live && scan == HotScan.COMPLETE
 
 /** Home's red line for a snapshot whose scan a host lied in, or null. */
 fun scanErrorThai(scan: HotScan): String? = ABNORMAL_HISTORY.takeIf { scan == HotScan.UNVERIFIED }
@@ -792,9 +747,6 @@ sealed interface TxDetailLoad {
 
     /** [rustText] is the core's message. The screen words it with [readErrorThai], and a debug build shows it raw. */
     data class Failed(val rustText: String) : Done
-
-    /** No key, so the demo asks nothing and the row is all there is. */
-    data object RowOnly : Done
 }
 
 /** "0.0050" to 500_000 sats. Null for anything that is not a positive amount of at most 21 million BTC with at most 8 decimals. */

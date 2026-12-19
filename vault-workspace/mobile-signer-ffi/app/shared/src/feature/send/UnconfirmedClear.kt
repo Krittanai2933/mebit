@@ -31,7 +31,6 @@ import com.mebit.app.data.EARLIER_UNSETTLED
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GuardExits
 import com.mebit.app.data.HomeSource
-import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.Repost
@@ -54,23 +53,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The ways out of a payment guard that nothing settles, for a phone wallet: those of [exits], with the phone key's [ReplacementControls]
+ * The ways out of a payment guard that nothing settles, for a phone wallet: those of [GuardExits], with the phone key's [PhoneReplacementControls]
  * after the retry.
  */
-@Composable
-internal fun UnconfirmedClearControl(
-    wallet: SingleSigWallet,
-    session: OnboardingSession,
-    draft: SendDraft,
-    quote: FiatQuote?,
-    repost: RepostAttempt,
-    scope: CoroutineScope,
-    confirmRepost: suspend () -> Boolean,
-    confirmReplacement: suspend (Replacement) -> Boolean,
-) = UnconfirmedClearControl(wallet.exits(session), draft, repost, scope, confirmRepost) { pending ->
-    ReplacementControls(wallet, session, draft, quote, repost, scope, confirmReplacement, pending)
-}
-
 @Composable
 internal fun UnconfirmedClearControl(
     wallet: PhoneSingleSigChain,
@@ -91,17 +76,6 @@ internal fun UnconfirmedClearControl(
             PhoneReplacementControls(wallet, draft, quote, repost, scope, confirmReplacement, pending)
         }
     }
-}
-
-/** The phone wallet's [GuardExits], which reach the guard file through its [session]. */
-private fun SingleSigWallet.exits(session: OnboardingSession): GuardExits = object : GuardExits {
-    override val unconfirmedSend: SingleSigWallet.Unsettled? get() = this@exits.unconfirmedSend
-
-    override fun unconfirmedClearOffered(): Boolean = this@exits.unconfirmedClearOffered()
-
-    override suspend fun repost(): Repost = this@exits.repost(session)
-
-    override fun clearUnconfirmedSend(guard: SingleSigWallet.Unsettled): Boolean = this@exits.clearUnconfirmedSend(session, guard)
 }
 
 /**
@@ -222,49 +196,6 @@ private const val CHAIN_WARNING = "กดต่อเมื่อตรวจใ
  * that follows shows what it pays, and its confirm posts it with no second owner check, as the high-fee card does. Each step shows a
  * running line, and the last post here a line of how it ended, under the guard it started from or the one it left.
  */
-@Composable
-private fun ReplacementControls(
-    wallet: SingleSigWallet,
-    session: OnboardingSession,
-    draft: SendDraft,
-    quote: FiatQuote?,
-    repost: RepostAttempt,
-    scope: CoroutineScope,
-    confirmReplacement: suspend (Replacement) -> Boolean,
-    pending: SingleSigWallet.UnconfirmedSend,
-) {
-    repost.replaced?.takeIf { pending.txid == it.from || pending.txid == it.txid }?.let { last ->
-        val copy = last.kind.copy
-        when (last.outcome) {
-            Repost.Unknown -> Note(copy.unknown, "replacement_unknown")
-            Repost.Refused -> Note(copy.refused, "replacement_refused")
-            Repost.Failed -> Note(copy.failed, "replacement_failed")
-            Repost.Out -> Unit
-        }
-    }
-    repost.signFailure?.takeIf { it.from == pending.txid }?.let { Note(it.line, "replacement_not_signed") }
-    when (val step = repost.step) {
-        is Step.Sign -> Note(step.kind.copy.signing, "replacement_signing")
-        is Step.Post -> Note(step.kind.copy.posting, "replacement_posting")
-        Step.Retry, null -> Unit
-    }
-    if (repost.running) return
-    val held = wallet.heldReplacement?.takeIf { it.replaces.txid == pending.txid }
-    if (held != null) {
-        ReplacementCard(held, quote, onConfirm = { repost.postReplacement(scope, held, draft) { wallet.postReplacement(session) } }, onDrop = wallet::dropHeldReplacement)
-        return
-    }
-    for (kind in repost.offers(pending)) {
-        val label = if (kind == Replacement.Cancel && pending.holdsCancel) "ยกเลิกอีกครั้งด้วยค่าธรรมเนียมที่สูงขึ้น" else kind.copy.link
-        Spacer(modifier = Modifier.height(12.dp))
-        LinkRow(label, kind.copy.tag) {
-            repost.startReplacement(scope, kind, pending.txid, { confirmReplacement(kind) }) {
-                if (wallet.prepareReplacement(session, kind, wallet.feeTiers(session.network).fast)) null else wallet.lastError ?: "เตรียมรายการใหม่ไม่สำเร็จ ลองใหม่ภายหลัง"
-            }
-        }
-    }
-}
-
 @Composable
 private fun PhoneReplacementControls(
     wallet: PhoneSingleSigChain,

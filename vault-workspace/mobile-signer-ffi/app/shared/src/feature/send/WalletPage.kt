@@ -132,7 +132,6 @@ internal fun WalletHero(
     onReceive: () -> Unit,
     sendTag: String,
     onSend: () -> Unit,
-    demo: Boolean = false,
     onClose: (() -> Unit)? = null,
     goldLine: @Composable BoxScope.() -> Unit,
 ) {
@@ -160,9 +159,6 @@ internal fun WalletHero(
             lineHeight = 50.sp,
             modifier = Modifier.weight(1f, fill = false).testTag(balanceTag),
         )
-        if (demo) {
-            Text(" demo", color = MbWhite.copy(alpha = 0.6f), fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(bottom = 10.dp))
-        }
     }
     Spacer(modifier = Modifier.height(2.dp))
     Box(modifier = Modifier.height(17.dp), content = goldLine)
