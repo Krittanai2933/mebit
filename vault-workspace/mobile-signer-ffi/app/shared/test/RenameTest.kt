@@ -215,6 +215,9 @@ class RenameTest {
             "a zero-width space" to "\u200B",
             "a joiner, a byte order mark and spaces" to " \u200D \uFEFF ",
             "a right-to-left override" to "\u202E",
+            "a variation selector" to "\uFE0F",
+            "a Hangul filler" to "\u3164",
+            "fillers, selectors and spaces" to " \u3164 \uFE0F\u200B\u2060 ",
         )
         for (target in f.targets) {
             val shown = f.app.names.of(target)
@@ -242,6 +245,16 @@ class RenameTest {
                 assertEquals(name, f.app.names.of(target), "$target")
             }
             f.app.names.rename(target, "ชื่อของ ${f.targets.indexOf(target)}") // so the next target can take the same names
+        }
+    }
+
+    @Test
+    fun aNameThatCanBeSeenKeepsItsInvisibleParts(): Unit = runBlocking {
+        val f = family()
+        for (name in listOf("\u2764\uFE0F", "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67", "\u2764", "1\uFE0F\u20E3")) for (target in f.targets.take(1) + f.targets.last()) {
+            assertEquals(NameSave.Saved, f.app.names.rename(target, name))
+            assertEquals(name, f.app.names.of(target))
+            assertEquals(name, f.phone.open().names.of(target))
         }
     }
 
@@ -399,6 +412,42 @@ class RenameTest {
         f.app.book.edit { it.copy(keys = it.keys + mock) }
         assertEquals(NameSave.Saved, f.app.names.rename(NameTarget.SavedKey(mock.id), "a".repeat(31) + " บนโต๊ะ"))
         assertEquals("a".repeat(31) + " · จำลอง", f.app.names.of(NameTarget.SavedKey(mock.id)), "a name is trimmed where it is cut")
+    }
+
+    @Test
+    fun aDeviceKeyConfirmedUnderANameNobodyCanSeeGetsItsAutomaticName(): Unit = runBlocking {
+        for (label in listOf("\u200B", "\u200B\u2060  ", " \u2060\u200B", "\uFEFF", "\uFE0F", "\u3164", "\n\t", "")) {
+            val phone = NamedPhone()
+            val app = phone.open()
+            assertTrue(app.confirmDeviceKey(WalletKind.JADE, "cccc0003", label))
+            assertEquals(listOf("Jade ของฉัน"), phone.open().keyNames(), label.map { it.code.toString(16) }.toString())
+        }
+    }
+
+    @Test
+    fun invisibleCharactersAroundADeviceKeysNameNeitherStayNorHideThatItIsTaken(): Unit = runBlocking {
+        val phone = NamedPhone()
+        val app = phone.open()
+        assertTrue(app.confirmDeviceKey(WalletKind.JADE, "cccc0003", "\u200Bกุญแจพ่อ\u200B"))
+        assertEquals(listOf("กุญแจพ่อ"), app.keyNames())
+        assertFalse(app.confirmDeviceKey(WalletKind.JADE, "dddd0004", "\u200Bกุญแจพ่อ\u200B"))
+        assertEquals("มีกุญแจอื่นใช้ชื่อนี้แล้ว", app.keyring.lastError)
+        assertEquals("dddd0004", app.keyring.pending?.fingerprint, "the key waits for another name")
+        assertEquals(listOf("กุญแจพ่อ"), phone.open().keyNames())
+    }
+
+    @Test
+    fun aMockKeyIsConfirmedWithOneEnding(): Unit = runBlocking {
+        val cases = listOf(
+            "\u200B" to "Jade · จำลอง", "\u3164" to "Jade · จำลอง", " · จำลอง" to "Jade · จำลอง",
+            "\u200Bกุญแจพ่อ\u200B" to "กุญแจพ่อ · จำลอง", "กุญแจพ่อ · จำลอง\u200B" to "กุญแจพ่อ · จำลอง", "กุญแจพ่อ \u200B · จำลอง" to "กุญแจพ่อ · จำลอง",
+        )
+        for ((typed, shown) in cases) {
+            val keyring = NamedPhone().open().keyring
+            keyring.startHardwareMock(KeySourceLabel.Jade)
+            assertTrue(keyring.confirmFingerprint(keyring.pending!!.fingerprint, typed))
+            assertEquals(shown, keyring.keys.single().label, typed)
+        }
     }
 
     @Test

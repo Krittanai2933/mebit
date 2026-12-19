@@ -37,6 +37,16 @@ class WalletExportTextTest {
     }
 
     @Test
+    fun aFileNameWithNothingVisibleInItNamesNoWallet() {
+        for (file in listOf("_\uFE0F.bsms", "\uFE0F.bsms", "\u200B.bsms", "_\u2060_.bsms", "\u3164.bsms", "___.bsms", ".bsms")) {
+            assertEquals("", walletNameFromFile(file), file)
+            assertEquals("Wallet 1", CreateWalletDraft().importName(file), file)
+        }
+        assertEquals("ออม ทรัพย์", walletNameFromFile("\u200Bออม_ทรัพย์\uFEFF.bsms"))
+        assertEquals("\u2764\uFE0F", walletNameFromFile("\u2764\uFE0F.bsms"), "a name that can be seen stays as it is")
+    }
+
+    @Test
     fun aWalletNamedOnlyWithAnEmojiIsImportedUnderAnAutomaticName() {
         // The heart is two characters, U+2764 and the invisible U+FE0F that colours it.
         for (name in listOf("\uD83C\uDFE0", "\u2764", "\u2764\uFE0F")) {

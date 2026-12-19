@@ -128,6 +128,7 @@ internal class NamedApp(private val phone: NamedPhone) {
     private fun settled(w: OpenWallet): NameTarget.PhoneKey {
         book.sync()
         names.settlePhoneKey(w.place)
+        names.settlePhoneKey(w.place, isNew = false)
         w.session.endFirstSetup()
         return NameTarget.PhoneKey(w.place)
     }

@@ -5,6 +5,7 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.Why
 import com.mebit.app.WriteResult
+import com.mebit.ffi.signer.WalletKind
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -46,6 +47,53 @@ class PhoneKeyNameTest {
         app.book.sync()
         assertEquals("กุญแจแม่", app.names.of(first))
         assertEquals("กุญแจแม่", phone.open().names.of(first))
+    }
+
+    @Test
+    fun theNameGivenInSetupStaysAtItsEnd(): Unit = runBlocking {
+        for (passphrase in listOf("", "one")) for (nameFirst in listOf(true, false)) {
+            val phone = NamedPhone()
+            val app = phone.open()
+            val session = app.createKey(wordsOfKey(1)).session
+            if (nameFirst) assertEquals(NameSave.Saved, app.names.rename(first, "กุญแจแม่"))
+            session.changeNewKeyPassphrase(passphrase)
+            app.book.sync()
+            if (!nameFirst) assertEquals(NameSave.Saved, app.names.rename(first, "กุญแจแม่"))
+            app.names.settlePhoneKey(first.place, isNew = false)
+            assertEquals("กุญแจแม่", app.names.of(first), "\"$passphrase\", named first: $nameFirst")
+            assertEquals("กุญแจแม่", phone.open().names.of(first), "\"$passphrase\", named first: $nameFirst, the next launch")
+        }
+    }
+
+    @Test
+    fun theEndOfSetupGivesAFreeNameWhenItCouldNotBeSavedAtTheStart(): Unit = runBlocking {
+        val phone = NamedPhone()
+        val app = phone.open()
+        app.addDeviceKey(WalletKind.JADE, "aaaa0001", "มือถือของฉัน")
+        phone.book.failWrite = true
+        app.createKey(wordsOfKey(1))
+        phone.book.failWrite = false
+        app.names.settlePhoneKey(first.place, isNew = false)
+        assertEquals(listOf("มือถือ 11", "มือถือของฉัน"), phone.open().keyNames())
+    }
+
+    @Test
+    fun aNewKeyOfTheSameWordsNeverTakesTheOldNameUnderAnyPassphrase(): Unit = runBlocking {
+        for (passphrase in listOf("", "one")) {
+            val phone = NamedPhone()
+            val app = phone.open()
+            app.importKey(1)
+            val session = app.createKey(wordsOfKey(2)).session
+            session.changeNewKeyPassphrase("one")
+            app.book.sync()
+            app.names.rename(second, "กุญแจพ่อ")
+            phone.book.failWrite = true
+            assertEquals(KeyRemoval.Removed, app.wallets.removeKey(app.wallets.at(second.place), app.book, ownerCheck = { true }))
+            phone.book.failWrite = false
+            assertEquals(second, app.importKey(2, passphrase))
+            assertEquals(listOf("มือถือของฉัน", "มือถือ 2"), app.keyNames(), "\"$passphrase\"")
+            assertFalse("กุญแจพ่อ" in phone.book.text)
+        }
     }
 
     @Test

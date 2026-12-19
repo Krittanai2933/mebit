@@ -25,6 +25,21 @@ class ShareNameTest {
     }
 
     @Test
+    fun aMarkStaysOrGoesWithTheCharacterItSitsOn() {
+        val cases = listOf(
+            "a heart and the selector that colours it" to ("\u2764\uFE0F" to "_"),
+            "a heart inside a name" to ("ออม\u2764\uFE0Fทรัพย์" to "ออม_ทรัพย์"),
+            "an emoji of two units with a mark" to ("\uD83C\uDFE0\u0301x" to "_x"),
+            "two marks on a symbol" to ("+\u0301\u0302a" to "_a"),
+            "a mark after the letter that follows a symbol" to ("+e\u0301" to "_e\u0301"),
+            "a Thai letter after an emoji keeps its marks" to ("\uD83C\uDFE0ที่" to "_ที่"),
+            "a Bengali virama after a joiner" to ("র\u200D\u09CDযা" to "র_\u09CDযা"),
+            "a selector after a joiner on an emoji" to ("\u2764\u200D\uFE0Fa" to "__a"),
+        )
+        for ((case, names) in cases) assertEquals(names.second, safeShareName(names.first), case)
+    }
+
+    @Test
     fun emojiAndInvisibleCharactersBecomeUnderscores() {
         val cases = listOf(
             "an emoji is one character" to ("บ้าน\uD83C\uDFE0" to "บ้าน_"),
