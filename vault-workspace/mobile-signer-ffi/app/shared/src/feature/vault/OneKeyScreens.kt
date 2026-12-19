@@ -28,7 +28,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.CreateWalletDraft
@@ -263,16 +262,7 @@ fun SingleSigCreatedScreen(
             Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
                 Tick(Modifier.offset(x = 16.dp, y = 17.dp).size(13.8.dp, 10.4.dp))
             }
-            Text(
-                "${wallet?.name ?: ""} ${MovieRoute.SingleSigCreated.titleTh}".trim(),
-                color = MbWhite,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 38.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 140.dp).testTag("title"),
-            )
+            CreatedTitle(wallet?.name.orEmpty(), MovieRoute.SingleSigCreated.titleTh)
             wallet?.let {
                 Column(Modifier.padding(start = 20.dp, end = 42.dp, top = 190.dp)) {
                     Text(
@@ -363,16 +353,7 @@ fun HardwareCreatedScreen(
             Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
                 Tick(Modifier.offset(x = 16.dp, y = 17.dp).size(13.8.dp, 10.4.dp))
             }
-            Text(
-                "${wallet?.name ?: ""} ${MovieRoute.HardwareCreated.titleTh}".trim(),
-                color = MbWhite,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 38.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 140.dp).testTag("title"),
-            )
+            CreatedTitle(wallet?.name.orEmpty(), MovieRoute.HardwareCreated.titleTh)
             wallet?.let {
                 Column(Modifier.padding(start = 20.dp, end = 42.dp, top = 190.dp)) {
                     Text(

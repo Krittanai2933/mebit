@@ -27,6 +27,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,6 +47,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -598,16 +602,7 @@ fun VaultCreatedScreen(
             Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
                 Tick(Modifier.offset(x = 16.dp, y = 17.dp).size(13.8.dp, 10.4.dp))
             }
-            Text(
-                vault?.let { "${it.name} พร้อมใช้งาน" } ?: MovieRoute.VaultCreated.titleTh,
-                color = MbWhite,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 38.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 140.dp).testTag("title"),
-            )
+            CreatedTitle(vault?.name ?: "Wallet", "พร้อมใช้งาน")
             Column(Modifier.padding(start = 20.dp, top = 190.dp)) {
                 Text(
                     vault?.let { createdSubtitle(it.address) } ?: MultisigScript.NativeSegwit.label,
@@ -639,6 +634,24 @@ fun VaultCreatedScreen(
             Spacer(modifier = Modifier.height(BelowPrimary))
         }
         DebugLink(onClick = onOpenCatalog)
+    }
+}
+
+/** The title on a created wallet's hero. Only [name] is cut when the line is too long, so [done] always shows. It reads as one text. */
+@Composable
+internal fun CreatedTitle(name: String, done: String) {
+    val ending = if (name.isEmpty()) done else " $done"
+    val style = LocalTextStyle.current.copy(color = MbWhite, fontSize = 28.sp, fontWeight = FontWeight.Medium, lineHeight = 38.sp)
+    Row(
+        Modifier
+            .padding(start = 20.dp, end = 20.dp, top = 140.dp)
+            .testTag("title")
+            .clearAndSetSemantics { text = AnnotatedString(name + ending) },
+    ) {
+        if (name.isNotEmpty()) {
+            Text(name, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).alignByBaseline())
+        }
+        Text(ending, style = style, maxLines = 1, softWrap = false, modifier = Modifier.alignByBaseline())
     }
 }
 
