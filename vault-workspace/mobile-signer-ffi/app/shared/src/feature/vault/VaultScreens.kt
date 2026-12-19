@@ -54,10 +54,12 @@ import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.WalletImport
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.HardwareWallet
+import com.mebit.app.data.NameTarget
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultsNotice
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.feature.keys.renameAction
 import com.mebit.app.feature.onboarding.NotSavedNotice
 import com.mebit.app.feature.send.ConfirmSheet
 import com.mebit.app.feature.send.RemoveHardwareSheet
@@ -145,8 +147,8 @@ internal fun walletsTotal(cards: List<SpendingCard>, vaults: List<Long?>, wallet
  * Penpot 1.8 Wallet list: the title, the + that opens Policy, the total, one card per one-key wallet with its unbacked-up or missing-key
  * [SpendingCard.badge], then each Jade or Safe 7 one-key wallet (1.8.1), then one card per vault. No back chip, no Keyring link, no buttons under the list. Kept though no board
  * draws them: the vaults notice, the line for places that did not open, and [inUse]'s not-saved line, which tells the user straight after
- * setup that this phone does not hold the key. Each card's ⋯ removes it after a confirm (1.8.8 and 1.8.9), and [removeLine] says a
- * removal failed. [vaultSats] is a vault's balance, null while unknown, and [vaultBadge] its card's [vaultKeyBadge].
+ * setup that this phone does not hold the key. Each card's ⋯ renames it ([onRename]) or removes it after a confirm (1.8.8 and 1.8.9),
+ * and [removeLine] says a removal failed. [vaultSats] is a vault's balance, null while unknown, and [vaultBadge] its card's [vaultKeyBadge].
  */
 @Composable
 fun VaultListScreen(
@@ -175,6 +177,7 @@ fun VaultListScreen(
     onProblemClear: () -> Unit = {},
     onOpenHardware: (HardwareWallet) -> Unit = {},
     onRemoveHardware: (HardwareWallet) -> Unit = {},
+    onRename: (NameTarget) -> Unit = {},
 ) {
     var removing by remember { mutableStateOf<SpendingCard?>(null) }
     var removingVault by remember { mutableStateOf<CreatedVault?>(null) }
@@ -243,6 +246,7 @@ fun VaultListScreen(
                 item = card.delete,
                 onDelete = { removing = card },
                 onClick = { onOpenSpending(card.id) },
+                actions = listOf(renameAction(card.id) { onRename(NameTarget.SingleSig(card.id)) }),
             )
             Spacer(modifier = Modifier.height(11.dp))
         }
@@ -259,6 +263,7 @@ fun VaultListScreen(
                 item = card.delete,
                 onDelete = { removingHardware = card.wallet },
                 onClick = { onOpenHardware(card.wallet) },
+                actions = listOf(renameAction(card.wallet.id) { onRename(NameTarget.Hardware(card.wallet.id)) }),
             )
             Spacer(modifier = Modifier.height(11.dp))
         }
@@ -279,14 +284,17 @@ fun VaultListScreen(
                     draft.selectVault(vault.id)
                     onOpenDetail()
                 },
-                extra = MenuAction(
-                    "ส่งออก Wallet",
-                    "menu_export_${vault.id}",
-                    onClick = {
-                        draft.selectVault(vault.id)
-                        onExport()
-                    },
-                    icon = Res.drawable.ic_export,
+                actions = listOf(
+                    renameAction(vault.id) { onRename(NameTarget.Vault(vault.id)) },
+                    MenuAction(
+                        "ส่งออก Wallet",
+                        "menu_export_${vault.id}",
+                        onClick = {
+                            draft.selectVault(vault.id)
+                            onExport()
+                        },
+                        icon = Res.drawable.ic_export,
+                    ),
                 ),
             )
             Spacer(modifier = Modifier.height(11.dp))
@@ -434,7 +442,7 @@ internal fun WalletListCard(
     menuTag: String = "",
     item: DeleteItem? = null,
     onDelete: () -> Unit = {},
-    extra: MenuAction? = null,
+    actions: List<MenuAction> = emptyList(),
     balanceTag: String? = null,
 ) {
     val shape = RoundedCornerShape(20.dp)
@@ -482,7 +490,7 @@ internal fun WalletListCard(
         }
         // The dots end 18 dp inside the card's right edge with their centre 22 dp from its top, level with the kind line.
         if (item != null) {
-            CardDeleteMenu(menuTag, "ลบ Wallet", item, onDark = dark, onDelete = onDelete, modifier = Modifier.align(Alignment.TopEnd).padding(end = 5.dp), extra = extra)
+            CardDeleteMenu(menuTag, "ลบ Wallet", item, onDark = dark, onDelete = onDelete, modifier = Modifier.align(Alignment.TopEnd).padding(end = 5.dp), actions = actions)
         }
     }
 }

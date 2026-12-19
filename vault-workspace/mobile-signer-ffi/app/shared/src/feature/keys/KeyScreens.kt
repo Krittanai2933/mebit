@@ -350,7 +350,7 @@ internal fun keyArrival(source: KeySourceLabel, isMock: Boolean): Pair<String, S
 
 /**
  * Penpot 2.1, in 6.2's order and subtitle while a key is unconfirmed. 6.2's two buttons and its "ไปที่ Wallet" text are not built.
- * Each key's ⋯ holds [deleteItem]'s item, and an offered delete asks first (2.1.9). A key whose 24 words are on this phone and whose
+ * Each key's ⋯ holds rename and [deleteItem]'s item, and an offered delete asks first (2.1.9). A key whose 24 words are on this phone and whose
  * backup is unconfirmed also gets [backup]'s "สำรองกุญแจ 24 คำ" above it, an item no board draws yet. Each [broken] record, which can never
  * open, gets a card of its own after the keys, whose ⋯ removes it after a confirm, under one line that says to import its 24 words again.
  * [notSaved]'s sessions each draw the not-saved line the Wallet list draws, so first setup, which ends here, says it too. No board draws
@@ -363,6 +363,7 @@ fun KeyringScreen(
     usingWallets: (SavedKey) -> List<String> = { emptyList() },
     backup: (SavedKey) -> (() -> Unit)? = { null },
     onDeleteKey: (SavedKey) -> Unit,
+    onRenameKey: (SavedKey) -> Unit = {},
     broken: List<BrokenKey> = emptyList(),
     onRemoveBroken: (BrokenKey) -> Unit = {},
     notSaved: List<OnboardingSession> = emptyList(),
@@ -414,6 +415,7 @@ fun KeyringScreen(
                 key,
                 deleteItem(key),
                 backup(key),
+                onRename = { onRenameKey(key) },
                 onOpen = onClearDeleteError,
             ) { deleting = key }
             Spacer(modifier = Modifier.height(10.dp))
@@ -466,7 +468,7 @@ internal fun KeyLogo(source: KeySourceLabel, height: Dp) {
  * sibling, not its child, so it stays an element of its own on both platforms.
  */
 @Composable
-private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, onRename: () -> Unit, onOpen: () -> Unit, onDelete: () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     Box(
         modifier = Modifier
@@ -501,7 +503,10 @@ private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, on
             onDelete = onDelete,
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 5.dp),
             onOpen = onOpen,
-            extra = onBackup?.let { MenuAction("สำรองกุญแจ 24 คำ", "menu_backup_${key.id}", it) },
+            actions = listOfNotNull(
+                renameAction(key.id, onRename),
+                onBackup?.let { MenuAction("สำรองกุญแจ 24 คำ", "menu_backup_${key.id}", it) },
+            ),
         )
     }
 }

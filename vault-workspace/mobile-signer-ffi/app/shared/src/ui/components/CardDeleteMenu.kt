@@ -62,7 +62,7 @@ sealed interface DeleteItem {
 }
 
 /**
- * An optional item above delete in a card's ⋯ menu, such as a several-key wallet's export (Penpot 1.8.A3). [tag] is its whole test tag.
+ * An item above delete in a card's ⋯ menu, such as rename or a several-key wallet's export (Penpot 1.8.A3). [tag] is its whole test tag.
  * [icon] sits where delete's trash does; without one the label still lines up with delete's. It comes last, so a call that names only
  * the first three stays valid.
  */
@@ -73,12 +73,12 @@ private val BlockedInk = Color(0xFFB4BCC8)
 
 /**
  * Penpot 2.1.A1 to A3 and 1.8.A1 to A3: the ⋯, a 44 dp target tagged `cta_more_<tagSuffix>` that is its own accessibility element,
- * and the menu that floats under it with the right edges aligned. The menu's one row is [label]: a button that closes the menu and runs
- * [onDelete] while [item] is offered, else greyed with the reason under it and nothing to tap. [onDark] draws the ⋯ for the navy card.
- * [onOpen] runs as the menu opens.
+ * and the menu that floats under it with the right edges aligned. The menu's rows are [actions], in order, then [label]: a button that
+ * closes the menu and runs [onDelete] while [item] is offered, else greyed with the reason under it and nothing to tap. [onDark] draws the
+ * ⋯ for the navy card. [onOpen] runs as the menu opens.
  */
 @Composable
-fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: Boolean, onDelete: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit = {}, extra: MenuAction? = null) {
+fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: Boolean, onDelete: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit = {}, actions: List<MenuAction> = emptyList()) {
     var open by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
@@ -99,7 +99,7 @@ fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: B
             // Penpot starts the menu 4 dp under the 32 dp circle, which is 2 dp above the bottom of this target.
             val overlap = with(LocalDensity.current) { 2.dp.roundToPx() }
             CoverablePopup(popupPositionProvider = remember(overlap) { UnderMore(overlap) }, onDismissRequest = { open = false }, properties = PopupProperties(focusable = true)) {
-                DeleteMenu(tagSuffix, label, item, extra?.let { MenuAction(it.label, it.tag, onClick = { open = false; it.onClick() }, icon = it.icon) }) {
+                DeleteMenu(tagSuffix, label, item, actions.map { MenuAction(it.label, it.tag, onClick = { open = false; it.onClick() }, icon = it.icon) }) {
                     open = false
                     onDelete()
                 }
@@ -118,23 +118,23 @@ private class UnderMore(private val overlap: Int) : PopupPositionProvider {
 }
 
 @Composable
-private fun DeleteMenu(tagSuffix: String, label: String, item: DeleteItem, extra: MenuAction?, onDelete: () -> Unit) {
+private fun DeleteMenu(tagSuffix: String, label: String, item: DeleteItem, actions: List<MenuAction>, onDelete: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     val surface = Modifier.shadow(8.dp, shape).clip(shape).background(MbWhite).border(1.dp, MbBorder, shape)
     Column(modifier = surface.width(if (item is DeleteItem.Blocked) 250.dp else 196.dp)) {
-        if (extra != null) {
+        actions.forEach { action ->
             Row(
-                modifier = Modifier.fillMaxWidth().height(52.dp).clickable(role = Role.Button, onClick = extra.onClick).testTag(extra.tag).padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp).clickable(role = Role.Button, onClick = action.onClick).testTag(action.tag).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Aligned with the delete label, which follows an 18 dp icon and a 10 dp gap. Navy, as Penpot 1.8.A3 draws ส่งออก Wallet: only delete is orange.
-                if (extra.icon != null) {
-                    Image(painterResource(extra.icon), contentDescription = null, modifier = Modifier.size(18.dp))
+                if (action.icon != null) {
+                    Image(painterResource(action.icon), contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
                 } else {
                     Spacer(Modifier.width(28.dp))
                 }
-                Text(extra.label, color = MbNavy, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(action.label, color = MbNavy, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
         }

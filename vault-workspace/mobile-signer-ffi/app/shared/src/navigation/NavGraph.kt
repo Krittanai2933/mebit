@@ -104,6 +104,7 @@ import com.mebit.app.data.LocalBtcUnit
 import com.mebit.app.data.NodeSettings
 import com.mebit.app.data.UnitSettings
 import com.mebit.app.feature.keys.PairMebitOtherScreen
+import com.mebit.app.feature.keys.RenameSheet
 import com.mebit.app.feature.keys.T13UnsupportedModelScreen
 import com.mebit.app.feature.keys.T14VerifyMismatchScreen
 import com.mebit.app.feature.keys.T15KeyringEmptyScreen
@@ -250,6 +251,8 @@ internal fun MebitNavHost(
     // One draft per wizard run: it lives while Policy is on the Back stack.
     val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults) }
     val names = remember(vaults, wallets) { Names(vaults, wallets) }
+    // The key or wallet the rename sheet is open for.
+    var naming by remember { mutableStateOf<NameTarget?>(null) }
     val quotes = remember { liveQuoteCache() }
     // One send from one several-key wallet, made new by every way into 5.1, so a payment and its signatures never outlive the visit.
     var vaultSend by remember { mutableStateOf<VaultSend?>(null) }
@@ -733,6 +736,10 @@ internal fun MebitNavHost(
                         // Only while the backup is unconfirmed: once it is, no screen shows the words again.
                         backup = { key -> if (key.verified) null else wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }?.let { w -> { openWords(w.place) } } },
                         onDeleteKey = { deleteKey(it) },
+                        onRenameKey = { key ->
+                            val phone = wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }
+                            naming = if (phone != null) NameTarget.PhoneKey(phone.place) else NameTarget.SavedKey(key.id)
+                        },
                         broken = wallets.brokenKeys,
                         onRemoveBroken = { removeBrokenKey(it) },
                         // One line per distinct notice, so two keys whose last write failed do not say it twice.
@@ -959,6 +966,7 @@ internal fun MebitNavHost(
                             },
                             onOpenHardware = { w -> openHardware(w.id, MovieRoute.HardwareHome) },
                             onRemoveHardware = { removeHardware(it) },
+                            onRename = { naming = it },
                         )
                     }
                     MovieRoute.VaultDetail -> VaultDetailScreen(
@@ -1447,6 +1455,12 @@ internal fun MebitNavHost(
                     onReceiveSend = { navigate(MovieRoute.ChooseWalletReceive) },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
+            }
+        }
+
+        naming?.let { target ->
+            names.of(target)?.let { name ->
+                RenameSheet(target, name, onSave = { nameSaveLine(target, names.rename(target, it), vaults.health) }, onDismiss = { naming = null })
             }
         }
 
