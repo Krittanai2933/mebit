@@ -15,6 +15,8 @@ import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.feature.onboarding.readBackScan
 import com.mebit.app.feature.onboarding.scanOpens
 import com.mebit.app.feature.vault.duplicateLine
+import com.mebit.app.feature.vault.vaultKeyBadge
+import com.mebit.app.feature.vault.vaultKeyRows
 import com.mebit.app.navigation.Boot
 import com.mebit.app.navigation.MovieRoute
 import com.mebit.app.navigation.Stop
@@ -2160,6 +2162,113 @@ class WalletsTest {
         }
         assertEquals(check(words(1)), storedOwner(storage), "the book is owned by the first key")
         return book.current
+    }
+
+    /** A 2-of-3 over [keys] as Create saves it, each key's id kept at its place. */
+    private fun multisigOver(keys: List<SavedKey>) = CreatedVault(
+        "vault_m", "Wallet คู่", 2, keys.size, CustodyPolicy.PersonalCustody, "tb1qm",
+        walletBsms(walletDescriptor(2, keys), keys, "tb1qm"), keys.map { it.fingerprint }, keyIds = keys.map { it.id },
+    )
+
+    @Test
+    fun deletingKeysByTheRealPathsMovesTheCardFromNothingToSomeToNoKey(): Unit = runBlocking {
+        val storage = FakeVaultsStorage()
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
+        phone.probeBook = storage::probe
+        val wallets = phone.unlocked()
+        val book = book(storage, wallets).apply { sync() }
+        val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() })
+        book.edit { it.copy(keys = listOf(HARDWARE)) }
+        val vault = multisigOver(keyring.keys)
+        book.edit { it.copy(vaults = listOf(vault)) }
+        fun badge() = vaultKeyBadge(vault, wallets.wholeKeyring(book))
+        fun lines() = vaultKeyRows(vault, keyring.keys, wallets.wholeKeyring(book)).map { it.line.substringBefore(" · ") }
+
+        assertNull(badge(), "every key is here")
+        assertEquals(emptySet(), deletedKeys(vault, wallets.wholeKeyring(book)))
+
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P1), book, ownerCheck = { true }))
+        assertEquals("ไม่มีบางกุญแจ", badge(), "a phone key went, the other and the Jade are here")
+        assertEquals(setOf(0), deletedKeys(vault, wallets.wholeKeyring(book)))
+        assertEquals("ไม่มีกุญแจในเครื่อง", lines()[0])
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }))
+        assertEquals("ไม่มีบางกุญแจ", badge(), "the Jade is still in the keyring")
+
+        assertEquals(KeyRemoval.Removed, keyring.tryDelete(HARDWARE.id) { true })
+        assertEquals("ไม่มีกุญแจ", badge(), "no key of the wallet is left")
+        assertEquals(List(3) { "ไม่มีกุญแจในเครื่อง" }, lines())
+        assertEquals(listOf(vault), book.current.vaults, "the wallet itself stays")
+    }
+
+    @Test
+    fun aDeletedDeviceKeyComesBackWhenItIsImportedAgainUnderTheSameOrANewId(): Unit = runBlocking {
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
+        val wallets = phone.unlocked()
+        val book = book(FakeVaultsStorage(), wallets).apply { sync() }
+        val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() })
+        book.edit { it.copy(keys = listOf(HARDWARE)) }
+        val vault = multisigOver(keyring.keys)
+        fun badge() = vaultKeyBadge(vault, wallets.wholeKeyring(book))
+
+        assertEquals(KeyRemoval.Removed, keyring.tryDelete(HARDWARE.id) { true })
+        assertEquals("ไม่มีบางกุญแจ", badge())
+        assertEquals("ไม่มีกุญแจในเครื่อง · aaaa 0000", vaultKeyRows(vault, keyring.keys, wallets.wholeKeyring(book))[2].line)
+
+        book.edit { it.copy(keys = it.keys + HARDWARE) }
+        assertNull(badge(), "the same key back")
+        assertEquals("Jade · aaaa 0000", vaultKeyRows(vault, keyring.keys, wallets.wholeKeyring(book))[2].line)
+
+        assertEquals(KeyRemoval.Removed, keyring.tryDelete(HARDWARE.id) { true })
+        assertEquals("ไม่มีบางกุญแจ", badge())
+        book.edit { it.copy(keys = it.keys + HARDWARE.copy(id = "key_9_aaaa0000")) }
+        assertNull(badge(), "the same device key under a new id")
+    }
+
+    @Test
+    fun aPhoneKeyHiddenFromTheKeyringBySavedKeyWithItsFingerprintIsNotCalledDeleted(): Unit = runBlocking {
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
+        val wallets = phone.unlocked()
+        val book = book(FakeVaultsStorage(), wallets).apply { sync() }
+        val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() })
+        book.edit { it.copy(keys = listOf(HARDWARE)) }
+        val vault = multisigOver(keyring.keys)
+        val own1 = wallets.ownKeys().first()
+        val otherAccount = HARDWARE.copy(id = "key_8", fingerprint = own1.fingerprint, xpub = "tpub-other-account")
+        book.edit { it.copy(keys = it.keys + otherAccount) }
+        assertFalse(keyring.keys.any { it.id == own1.id }, "the Keyring list hides the phone key behind the saved key")
+
+        assertNull(vaultKeyBadge(vault, wallets.wholeKeyring(book)), "it is still on this phone, at the account the wallet uses")
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P1), book, ownerCheck = { true }))
+        assertEquals("ไม่มีบางกุญแจ", vaultKeyBadge(vault, wallets.wholeKeyring(book)), "gone now, though a saved key shares its fingerprint at another xpub")
+    }
+
+    @Test
+    fun aPlaceThatDidNotOpenAndABookNotJudgedClaimNoDeletion(): Unit = runBlocking {
+        val storage = FakeVaultsStorage()
+        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2).saved(P3, 3)
+        val keysHere = phone.unlocked().ownKeys()
+        val vault = multisigOver(listOf(keysHere[0], keysHere[1], HARDWARE))
+
+        // The book is not judged before its first read, and HARDWARE is in no keyring, so a deletion would be claimed once it is.
+        val early = phone.unlocked()
+        val unread = book(storage, early)
+        assertFalse(unread.judged)
+        assertNull(early.wholeKeyring(unread))
+        assertNull(vaultKeyBadge(vault, early.wholeKeyring(unread)))
+        assertTrue(vaultKeyRows(vault, early.ownKeys(), early.wholeKeyring(unread)).none { "ไม่มีกุญแจในเครื่อง" in it.line })
+        unread.sync()
+        assertTrue(unread.judged)
+        assertEquals("ไม่มีบางกุญแจ", vaultKeyBadge(vault, early.wholeKeyring(unread)), "the same wallet once the book is read, the Jade being in no keyring")
+
+        // A place that did not open may hold the key.
+        phone.place(P3).read = ReadResult.Cancelled
+        val later = phone.unlocked()
+        val book = book(storage, later).apply { sync() }
+        assertEquals(setOf(P3), later.unopened.keys)
+        assertTrue(book.judged)
+        assertNull(later.wholeKeyring(book))
+        assertNull(vaultKeyBadge(vault, later.wholeKeyring(book)))
+        assertTrue(vaultKeyRows(vault, KeyringStore(book = book, ownKeys = { later.ownKeys() }).keys, later.wholeKeyring(book)).none { "ไม่มีกุญแจในเครื่อง" in it.line })
     }
 
     private fun book(storage: FakeVaultsStorage, wallets: Wallets) =

@@ -591,6 +591,13 @@ class Wallets internal constructor(
     fun ownKeys(): List<SavedKey> = listed.mapNotNull { it.session.ownKey() }
 
     /**
+     * Every phone key and every key [book] saves, or null while one could be missing: [book] cannot be judged, or a place did not open.
+     * Unlike [KeyringStore.keys] it keeps a phone key whose fingerprint a saved key shares, because that one may be at another account.
+     */
+    fun wholeKeyring(book: SavedVaults): List<SavedKey>? =
+        if (book.judged && unopened.isEmpty()) ownKeys() + book.current.keys else null
+
+    /**
      * Called when the app returns and whenever the gate reads the phone's lock again ([lockPresent]). While the lock is gone, every wallet
      * with a saved copy owes a save, because removing the lock deletes or invalidates the key that copy is sealed to, and nothing is
      * written: no key can be made without the lock. With the lock, each session repeats its own failed save, after a probe that finds a

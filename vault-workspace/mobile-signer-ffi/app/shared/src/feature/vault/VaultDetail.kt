@@ -35,6 +35,7 @@ import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.Wallets
+import com.mebit.app.data.deletedKeys
 import com.mebit.app.data.fingerprintGroups
 import com.mebit.app.data.keyLine
 import com.mebit.app.data.rememberFiatQuote
@@ -71,7 +72,8 @@ import com.mebit.app.feature.send.txStatus
 /**
  * Penpot 3.7 Wallet detail, and 3.7.1 with the policy card open: [vault]'s name, balance and baht on the navy block with รับ, ส่ง and a
  * close X, the m-of-n card that opens into the wallet's numbered keys, and its transactions. The balance is [Wallets.vaultSats] and the
- * rows [Wallets.vaultTxs], both from one read this screen asks for by [Wallets.readVaultDetail]'s rules, and the keys come from [keyring].
+ * rows [Wallets.vaultTxs], both from one read this screen asks for by [Wallets.readVaultDetail]'s rules, and the keys come from [keyring],
+ * with [wholeKeyring] ([Wallets.wholeKeyring]) telling which were deleted.
  * A row has no tap yet, so it never opens the one-key S8. No board draws a null [vault], which the catalog can open with an empty book.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,6 +82,7 @@ fun VaultDetailScreen(
     vault: CreatedVault?,
     wallets: Wallets,
     keyring: KeyringStore,
+    wholeKeyring: List<SavedKey>?,
     quotes: QuoteCache,
     onReceive: () -> Unit,
     onSend: () -> Unit,
@@ -141,7 +144,7 @@ fun VaultDetailScreen(
             board = WalletBoard.Detail,
             dot = MbSuccess,
             summary = "ต้องเซ็น ${vault.m} จาก ${vault.n} กุญแจ",
-            keys = vaultKeyRows(vault, keyring.keys),
+            keys = vaultKeyRows(vault, keyring.keys, wholeKeyring),
             expanded = keysOpen,
             onToggle = { keysOpen = !keysOpen },
             footer = { ExportRow(onExport) },
@@ -205,25 +208,42 @@ private fun Modifier.txDivider(): Modifier = drawBehind {
 internal fun vaultEyebrow(vault: CreatedVault): String = "MULTISIG ${vault.m}-OF-${vault.n}"
 
 /**
- * Where a key the keyring cannot name came from. A draft: no board draws it. It never says the key is not on this phone, because the
- * keyring can leave out a key the phone holds.
+ * Where a key the keyring cannot name, and that is not known to be deleted ([deletedKeys]), came from. A draft: no board draws it. It never
+ * says the key is not on this phone, because the keyring can leave out a key the phone holds.
  */
 internal const val UNKNOWN_KEY_SOURCE = "ไม่ทราบที่มา"
+
+/** A deleted key's line, in the words of a one-key wallet's card. */
+private const val DELETED_KEY = "ไม่มีกุญแจในเครื่อง"
+
+/**
+ * The Wallet list badge of [vault]: "ไม่มีบางกุญแจ" when some of its keys were deleted ([deletedKeys]) and another is still in
+ * [wholeKeyring], "ไม่มีกุญแจ" when none is, and null when none was deleted.
+ */
+internal fun vaultKeyBadge(vault: CreatedVault, wholeKeyring: List<SavedKey>?): String? {
+    if (wholeKeyring == null || deletedKeys(vault, wholeKeyring).isEmpty()) return null
+    val xpubs = xpubsIn(vault.bsms)
+    val someLeft = vault.keyFingerprints.indices.any { vaultKey(vault, it, xpubs.getOrNull(it), wholeKeyring) != null }
+    return if (someLeft) "ไม่มีบางกุญแจ" else "ไม่มีกุญแจ"
+}
 
 /**
  * One row per key of [vault], in its BSMS order, which is the order the keys were picked in and the order [CreatedVault.keyFingerprints]
  * keeps, so a key's number never moves. A key takes a keyring key's name and line ("Jade · 7f2c a91b") only when both the fingerprint and
  * the xpub at its place in the BSMS match that key, because one seed at another account path shares the master fingerprint. A BSMS whose
- * keys cannot be read therefore names no key, never a wrong one. A key the keyring does not name (an unlisted wallet's own key, a book
- * that could not be read, an older book) keeps its row as "กุญแจ N" over [UNKNOWN_KEY_SOURCE] and its fingerprint. Always n rows.
+ * keys cannot be read therefore names no key, never a wrong one. A key the keyring does not name keeps its row as "กุญแจ N" over its
+ * fingerprint, after [DELETED_KEY] when [wholeKeyring] shows it was deleted ([deletedKeys]) and [UNKNOWN_KEY_SOURCE] otherwise (a key that
+ * was never here, an unlisted wallet's own key, a book that could not be read, an older book). The send's screens pass no [wholeKeyring],
+ * so they never call a key deleted. Always n rows.
  */
-internal fun vaultKeyRows(vault: CreatedVault, keyring: List<SavedKey>): List<KeyRowText> {
+internal fun vaultKeyRows(vault: CreatedVault, keyring: List<SavedKey>, wholeKeyring: List<SavedKey>? = null): List<KeyRowText> {
     val xpubs = xpubsIn(vault.bsms)
+    val deleted = deletedKeys(vault, wholeKeyring)
     return vault.keyFingerprints.mapIndexed { i, fingerprint ->
         val key = vaultKey(vault, i, xpubs.getOrNull(i), keyring)
         KeyRowText(
             name = key?.label ?: "กุญแจ ${i + 1}",
-            line = key?.let(::keyLine) ?: "$UNKNOWN_KEY_SOURCE · ${fingerprintGroups(fingerprint)}",
+            line = key?.let(::keyLine) ?: "${if (i in deleted) DELETED_KEY else UNKNOWN_KEY_SOURCE} · ${fingerprintGroups(fingerprint)}",
             lineTag = "vault_key_line_$i",
         )
     }

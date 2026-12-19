@@ -130,6 +130,7 @@ import com.mebit.app.feature.vault.SingleSigCreatedScreen
 import com.mebit.app.feature.vault.duplicateLine
 import com.mebit.app.feature.vault.SpendingCard
 import com.mebit.app.feature.vault.cardBalanceText
+import com.mebit.app.feature.vault.vaultKeyBadge
 import com.mebit.app.feature.vault.ReviewScreen
 import com.mebit.app.feature.vault.ScriptTypeScreen
 import com.mebit.app.feature.vault.T16InvalidMnScreen
@@ -877,6 +878,7 @@ internal fun MebitNavHost(
                             hardware.refreshBalances()
                             wallets.refreshVaultBalances(vaultDraft.created)
                         }
+                        val wholeKeyring = wallets.wholeKeyring(vaults)
                         VaultListScreen(
                             draft = vaultDraft,
                             vaults = vaults,
@@ -903,6 +905,7 @@ internal fun MebitNavHost(
                                 )
                             },
                             vaultSats = wallets::vaultSats,
+                            vaultBadge = { vaultKeyBadge(it, wholeKeyring) },
                             inUse = session,
                             unopenedNotice = unopenedNotice(wallets.unopened),
                             removeLine = removeLine,
@@ -950,6 +953,7 @@ internal fun MebitNavHost(
                         vault = vaultDraft.selectedVault(),
                         wallets = wallets,
                         keyring = keyring,
+                        wholeKeyring = wallets.wholeKeyring(vaults),
                         quotes = quotes,
                         onReceive = { navigate(MovieRoute.VaultReceive) },
                         onSend = { startVaultSend(vaultDraft.selectedVault()) },

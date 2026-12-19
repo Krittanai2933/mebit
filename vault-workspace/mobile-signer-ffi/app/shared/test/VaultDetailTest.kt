@@ -5,6 +5,7 @@ import com.mebit.app.data.CustodyPolicy
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.KeySourceLabel
 import com.mebit.app.data.SavedKey
+import com.mebit.app.data.deletedKeys
 import com.mebit.app.data.walletBsms
 import com.mebit.app.data.walletDescriptor
 import com.mebit.app.feature.send.HISTORY_EMPTY_TEXT
@@ -102,5 +103,135 @@ class VaultDetailTest {
     @Test
     fun theEyebrowNamesThePolicyAs37Does() {
         assertEquals("MULTISIG 2-OF-3", vaultEyebrow(family))
+    }
+}
+
+/** [vaultOf] as the Create flow saves it: each key's id at its place. */
+private fun picked(keys: List<SavedKey>) = vaultOf(keys).copy(keyIds = keys.map { it.id })
+
+private const val SOME_GONE = "ไม่มีบางกุญแจ"
+private const val ALL_GONE = "ไม่มีกุญแจ"
+
+class DeletedKeyTest {
+    private val vault = picked(listOf(phone, jade, trezor))
+
+    @Test
+    fun aDeletedKeyReadsNotInTheDeviceWithItsFingerprintAndTheCardSaysSomeAreMissing() {
+        val whole = listOf(phone, jade)
+        assertEquals(setOf(2), deletedKeys(vault, whole))
+        val rows = vaultKeyRows(vault, keyring = whole, wholeKeyring = whole)
+        assertEquals("กุญแจ 3", rows[2].name)
+        assertEquals("ไม่มีกุญแจในเครื่อง · c04d 88e1", rows[2].line)
+        assertEquals("Jade · 7f2c a91b", rows[1].line, "a key still held keeps its keyring line")
+        assertEquals(SOME_GONE, vaultKeyBadge(vault, whole))
+    }
+
+    @Test
+    fun withNoKeyLeftTheCardSaysNoKeyAndEveryRowSaysDeleted() {
+        assertEquals(setOf(0, 1, 2), deletedKeys(vault, emptyList()))
+        assertEquals(ALL_GONE, vaultKeyBadge(vault, emptyList()))
+        assertEquals(
+            listOf("ไม่มีกุญแจในเครื่อง · 3a9f 21c4", "ไม่มีกุญแจในเครื่อง · 7f2c a91b", "ไม่มีกุญแจในเครื่อง · c04d 88e1"),
+            vaultKeyRows(vault, keyring = emptyList(), wholeKeyring = emptyList()).map { it.line },
+        )
+    }
+
+    @Test
+    fun nothingDeletedMeansNoBadgeAndNoDeletedRow() {
+        val whole = listOf(phone, jade, trezor)
+        assertNull(vaultKeyBadge(vault, whole))
+        assertEquals(emptySet(), deletedKeys(vault, whole))
+        assertEquals(listOf("mebit บนเครื่องนี้ · 3a9f 21c4", "Jade · 7f2c a91b", "Trezor Safe 7 · c04d 88e1"), vaultKeyRows(vault, whole, whole).map { it.line })
+    }
+
+    @Test
+    fun aBookThatCannotBeJudgedClaimsNothing() {
+        assertEquals(emptySet(), deletedKeys(vault, null))
+        assertNull(vaultKeyBadge(vault, null))
+        val rows = vaultKeyRows(vault, keyring = emptyList(), wholeKeyring = null)
+        assertEquals(List(3) { UNKNOWN_KEY_SOURCE }, rows.map { it.line.substringBefore(" · ") })
+    }
+
+    @Test
+    fun aCosignerKeyThatWasNeverInThisKeyringIsNeverCalledDeleted() {
+        val withCosigner = vault.copy(keyIds = listOf(phone.id, "", trezor.id))
+        val whole = listOf(phone, trezor)
+        assertEquals(emptySet(), deletedKeys(withCosigner, whole))
+        assertNull(vaultKeyBadge(withCosigner, whole))
+        assertEquals("ไม่ทราบที่มา · 7f2c a91b", vaultKeyRows(withCosigner, whole, whole)[1].line)
+    }
+
+    @Test
+    fun aDeletedKeyBesideNeverHereCosignersIsStillSaidAndTheOthersAreNot() {
+        val mixed = vault.copy(keyIds = listOf(phone.id, "", trezor.id))
+        val whole = listOf(phone)
+        assertEquals(setOf(2), deletedKeys(mixed, whole))
+        val rows = vaultKeyRows(mixed, whole, whole)
+        assertEquals("ไม่ทราบที่มา · 7f2c a91b", rows[1].line)
+        assertEquals("ไม่มีกุญแจในเครื่อง · c04d 88e1", rows[2].line)
+        assertEquals(SOME_GONE, vaultKeyBadge(mixed, whole))
+    }
+
+    @Test
+    fun onlyNeverHereCosignersAndNoKeyLeftClaimsNoDeletion() {
+        val allForeign = vault.copy(keyIds = listOf("", "", ""))
+        assertEquals(emptySet(), deletedKeys(allForeign, emptyList()))
+        assertNull(vaultKeyBadge(allForeign, emptyList()))
+    }
+
+    @Test
+    fun aWalletSavedBeforeKeyIdsWereKeptNeverClaimsADeletion() {
+        val old = vault.copy(keyIds = emptyList())
+        assertEquals(emptySet(), deletedKeys(old, emptyList()))
+        assertNull(vaultKeyBadge(old, emptyList()))
+        assertEquals(List(3) { UNKNOWN_KEY_SOURCE }, vaultKeyRows(old, emptyList(), emptyList()).map { it.line.substringBefore(" · ") })
+    }
+
+    @Test
+    fun aBsmsThatCannotBeReadClaimsNothing() {
+        val broken = vault.copy(bsms = "BSMS 1.0\nnot a descriptor")
+        assertEquals(emptySet(), deletedKeys(broken, emptyList()))
+        assertNull(vaultKeyBadge(broken, emptyList()))
+        assertEquals(List(3) { UNKNOWN_KEY_SOURCE }, vaultKeyRows(broken, emptyList(), emptyList()).map { it.line.substringBefore(" · ") })
+    }
+
+    @Test
+    fun aKeyImportedAgainUnderANewIdClearsTheDeletedState() {
+        val before = listOf(phone, jade)
+        assertEquals(SOME_GONE, vaultKeyBadge(vault, before))
+        val after = before + trezor.copy(id = "key_77")
+        assertEquals(emptySet(), deletedKeys(vault, after))
+        assertNull(vaultKeyBadge(vault, after))
+        assertEquals("Trezor Safe 7 · c04d 88e1", vaultKeyRows(vault, after, after)[2].line)
+    }
+
+    @Test
+    fun aDeviceKeyAddedAgainUnderANewIdClearsItToo() {
+        val gone = listOf(phone, trezor)
+        assertEquals(setOf(1), deletedKeys(vault, gone))
+        val back = gone + jade.copy(id = "key_5_7f2ca91b")
+        assertEquals(emptySet(), deletedKeys(vault, back))
+        assertNull(vaultKeyBadge(vault, back))
+    }
+
+    @Test
+    fun aSavedKeyAtAnotherAccountDoesNotMakeAPhoneKeyDeletedWhileTheKeyIsStillThere() {
+        val sameSeedOtherAccount = jade.copy(id = "key_9", fingerprint = phone.fingerprint, xpub = "tpub-other", label = "Jade บัญชีอื่น")
+        val whole = listOf(phone, sameSeedOtherAccount, jade, trezor)
+        assertEquals(emptySet(), deletedKeys(vault, whole), "the phone key is hidden from the Keyring list by the shared fingerprint, but it is here")
+        assertNull(vaultKeyBadge(vault, whole))
+    }
+
+    @Test
+    fun aSavedKeyAtAnotherAccountDoesNotKeepADeletedPhoneKeyAlive() {
+        val sameSeedOtherAccount = jade.copy(id = "key_9", fingerprint = phone.fingerprint, xpub = "tpub-other", label = "Jade บัญชีอื่น")
+        val whole = listOf(sameSeedOtherAccount, jade, trezor)
+        assertEquals(setOf(0), deletedKeys(vault, whole), "the fingerprint matches, the xpub does not")
+        assertEquals(SOME_GONE, vaultKeyBadge(vault, whole))
+    }
+
+    @Test
+    fun theSendsScreensPassNoWholeKeyringAndSoNeverSayDeleted() {
+        assertEquals(List(3) { UNKNOWN_KEY_SOURCE }, vaultKeyRows(vault, emptyList()).map { it.line.substringBefore(" · ") })
     }
 }

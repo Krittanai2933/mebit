@@ -145,7 +145,7 @@ internal fun walletsTotal(cards: List<SpendingCard>, vaults: List<Long?>, wallet
  * [SpendingCard.badge], then each Jade or Safe 7 one-key wallet (1.8.1), then one card per vault. No back chip, no Keyring link, no buttons under the list. Kept though no board
  * draws them: the vaults notice, the line for places that did not open, and [inUse]'s not-saved line, which tells the user straight after
  * setup that this phone does not hold the key. Each card's ⋯ removes it after a confirm (1.8.8 and 1.8.9), and [removeLine] says a
- * removal failed. [vaultSats] is a vault's balance, null while unknown.
+ * removal failed. [vaultSats] is a vault's balance, null while unknown, and [vaultBadge] its card's [vaultKeyBadge].
  */
 @Composable
 fun VaultListScreen(
@@ -153,6 +153,7 @@ fun VaultListScreen(
     vaults: SavedVaults,
     spending: List<SpendingCard>,
     vaultSats: (CreatedVault) -> Long?,
+    vaultBadge: (CreatedVault) -> String?,
     inUse: OnboardingSession,
     unopenedNotice: String?,
     removeLine: String?,
@@ -268,7 +269,7 @@ fun VaultListScreen(
                 detail = "ต้องเซ็น ${vault.m} จาก ${vault.n} กุญแจ",
                 balance = vaultSats(vault).let { cardBalanceText(it ?: 0L, known = it != null, unit = LocalBtcUnit.current) },
                 dark = true,
-                badge = null,
+                badge = vaultBadge(vault),
                 tag = "cta_open_${vault.id}",
                 menuTag = vault.id,
                 item = vaultItem,
