@@ -202,17 +202,28 @@ class Wallets internal constructor(
     private var oldGuards = emptyMap<Place, Pair<String, SingleSigWallet.UnconfirmedSend>>()
 
     /**
+     * Every read and write of [oldGuards] holds it, a move into the guard file included, so a guard one thread moved and dropped never
+     * comes back from another thread's older copy of the map, to be moved again after its payment settled. Taken before [PendingPayments]'
+     * own lock and never inside it, and never held across a suspension.
+     */
+    private val oldGuardsLock = SynchronizedObject()
+
+    /** Moves the held guards [which] picks into the guard file, drops each that moved, and gives those still held back. */
+    private fun moveOldGuards(which: (Place, String) -> Boolean) = synchronized(oldGuardsLock) {
+        val held = oldGuards.filter { (place, g) -> which(place, g.first) }
+        val moved = held.filter { (_, g) -> payments.moved(g.first, g.second) }.keys
+        oldGuards = oldGuards - moved
+        held - moved
+    }
+
+    /**
      * An older guard of the key [fingerprint], read from a record that did not install, that is still not in the guard file, or null.
      * Tries the move again first. While one is held back, that key cannot come in by an import or a passphrase ([OnboardingSession]'s
      * onPhone), and a key of it that is already in stops every payment on it ([OnboardingSession.unconfirmedSend]), so no wallet of it
      * can pay while the guard is only in its record and in memory.
      */
-    private fun heldBackGuard(fingerprint: String): SingleSigWallet.UnconfirmedSend? {
-        val held = oldGuards.filterValues { (f, _) -> f.equals(fingerprint, ignoreCase = true) }
-        val moved = held.filterValues { (f, guard) -> payments.moved(f, guard) }.keys
-        oldGuards = oldGuards - moved
-        return (held - moved).values.firstOrNull()?.second
-    }
+    private fun heldBackGuard(fingerprint: String): SingleSigWallet.UnconfirmedSend? =
+        moveOldGuards { _, f -> f.equals(fingerprint, ignoreCase = true) }.values.firstOrNull()?.second
 
     /** The wallets a list may show: a real key that is not a staged import. The one rule behind 3.5, 4.3.0, 4.4.0 and the keyring. */
     val listed: List<OpenWallet>
@@ -314,7 +325,7 @@ class Wallets internal constructor(
                 r.oldGuard?.let { if (!payments.moved(r.record.fingerprint, it)) guards[place] = r.record.fingerprint to it }
             }
         }
-        oldGuards = guards
+        synchronized(oldGuardsLock) { oldGuards = guards }
         val sorted = installed.sortedBy { it.place.number }
         val outcome = afterEveryRead(sorted, left, book)
         if (outcome is Every.Open) {
@@ -363,7 +374,8 @@ class Wallets internal constructor(
         is EveryRead.Refused -> Every.Refused(savedAt(Place.FIRST).decoded(read.result))
         is EveryRead.Found -> {
             val found = decodedEvery(read)
-            oldGuards = found.mapNotNull { (place, r) -> (r as? UnlockResult.Opened)?.let { o -> o.oldGuard?.let { place to (o.record.fingerprint to it) } } }.toMap()
+            val guards = found.mapNotNull { (place, r) -> (r as? UnlockResult.Opened)?.let { o -> o.oldGuard?.let { place to (o.record.fingerprint to it) } } }.toMap()
+            synchronized(oldGuardsLock) { oldGuards = guards }
             when {
                 found.values.any { it is UnlockResult.Opened } -> null
                 noneOpens(found) -> when (val book = probeBook()) {
@@ -380,7 +392,7 @@ class Wallets internal constructor(
      * The guards themselves stay, so the same words imported again still refuse until that payment settles.
      */
     fun forgetEvery(): Boolean {
-        if (oldGuards.values.any { (fingerprint, guard) -> !payments.moved(fingerprint, guard) }) return false
+        if (moveOldGuards { _, _ -> true }.isNotEmpty()) return false
         if (!shelf.eraseEvery()) return false
         shelf.store(Place.FIRST).writeMarker(Marker.Empty)
         forgetScans()
@@ -397,7 +409,6 @@ class Wallets internal constructor(
             unopened = emptyMap()
             shelfState = ShelfState.Ready
         }
-        oldGuards = emptyMap()
         return true
     }
 
@@ -501,10 +512,10 @@ class Wallets internal constructor(
         withContext(Dispatchers.Default) { book.sync() }
         if (!book.ownedByKnown()) return KeyRemoval.NotErased
         if (!ownerCheck()) return KeyRemoval.Refused
-        oldGuards[place]?.let { (fingerprint, guard) -> if (!payments.moved(fingerprint, guard)) return KeyRemoval.NotErased }
+        if (moveOldGuards { p, _ -> p == place }.isNotEmpty()) return KeyRemoval.NotErased
         if (savedAt(place).forget() !is EraseResult.Erased) return KeyRemoval.NotErased
         if (probeBook() != VaultsProbe.Empty) shelf.store(Place.FIRST).writeMarker(Marker.Kept)
-        oldGuards = oldGuards - place
+        synchronized(oldGuardsLock) { oldGuards = oldGuards - place }
         unopened = unopened - place
         return KeyRemoval.Removed
     }
