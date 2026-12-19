@@ -13,7 +13,35 @@ class WalletExportTextTest {
     fun filesAreNamedFromTheWalletsName() {
         assertEquals("Wallet_2.bsms", bsmsFileName(vault.name))
         assertEquals("Wallet_2-descriptor.txt", descriptorFileName(vault.name))
-        assertEquals("_-descriptor.txt", descriptorFileName("ก"))
+        assertEquals("ก-descriptor.txt", descriptorFileName("ก"))
+    }
+
+    @Test
+    fun aWalletsNameComesBackFromItsFile() {
+        val names = listOf(
+            "ออมทรัพย์", "กระเป๋าใช้จ่าย", "กระเป๋า Jade 2", "เงินเก็บ ๒๕๗๐", "น้ำตกที่บ้านแม่", "Wallet 2", "a.b", "貯金 2570",
+            "กี่".repeat(13), // 39 units, as long as a typed name gets
+        )
+        for (name in names) assertEquals(name, walletNameFromFile(bsmsFileName(name)))
+    }
+
+    @Test
+    fun aNameThatIsNoFileNameStaysInsideItsFolderAndGivesAnOrdinaryNameBack() {
+        val files = listOf(
+            "../ออม" to "_._ออม.bsms",
+            ".." to "_..bsms",
+            ".ออม" to "_ออม.bsms",
+            "ออม/บ้าน\\C:*?" to "ออม_บ้าน_C___.bsms",
+        )
+        for ((name, file) in files) assertEquals(file, bsmsFileName(name))
+    }
+
+    @Test
+    fun aWalletNamedOnlyWithAnEmojiIsImportedUnderAnAutomaticName() {
+        // The heart is two characters, U+2764 and the invisible U+FE0F that colours it.
+        for (name in listOf("\uD83C\uDFE0", "\u2764", "\u2764\uFE0F")) {
+            assertEquals("Wallet 1", CreateWalletDraft().importName(bsmsFileName(name)), "a file that keeps no letter of $name names no wallet")
+        }
     }
 
     @Test
