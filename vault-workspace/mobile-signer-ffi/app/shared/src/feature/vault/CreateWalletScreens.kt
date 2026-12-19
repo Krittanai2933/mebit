@@ -64,6 +64,7 @@ import com.mebit.app.data.Signing
 import com.mebit.app.data.bsmsRecordOf
 import com.mebit.app.data.keyLine
 import com.mebit.app.data.networkWord
+import com.mebit.app.feature.keys.NamePill
 import com.mebit.app.feature.onboarding.AddressTypeRows
 import com.mebit.app.feature.onboarding.DEFAULT_BADGE
 import com.mebit.app.feature.onboarding.RadioRow
@@ -576,12 +577,14 @@ private fun DescriptorBox(descriptor: String?) {
 
 /**
  * Penpot 3.5: no back chip, no eyebrow and no bar, a navy hero over the top of the screen and the card that exports the BSMS file. The 90-day
- * health check Penpot draws between them is not built, so the backup card moves up into its place. [vault] is null only in the debug catalog.
+ * health check Penpot draws between them is not built, so the backup card moves up into its place. [onName] opens the
+ * sheet that names the wallet. [vault] is null only in the debug catalog.
  */
 @Composable
 fun VaultCreatedScreen(
     vault: CreatedVault?,
     network: KeyNetwork,
+    onName: () -> Unit,
     onOpenWallets: () -> Unit,
     onOpenCatalog: () -> Unit,
 ) {
@@ -589,23 +592,38 @@ fun VaultCreatedScreen(
     // Cancelled and Done say nothing, because the system sheet already showed what happened.
     val export = rememberTextFileExport { outcome -> line = if (outcome is ExportOutcome.Failed) BSMS_EXPORT_FAILED else null }
     Box(Modifier.fillMaxSize().background(MbPage).testTag("screen_vault/created")) {
-        Box(Modifier.fillMaxWidth().height(276.dp).clipToBounds().background(MbNavy)) {
+        Box(Modifier.fillMaxWidth().height(316.dp).clipToBounds().background(MbNavy)) {
             Ring(size = 220, offsetX = 104, offsetY = -66, alpha = 0.16f)
             Ring(size = 150, offsetX = 74, offsetY = -24, alpha = 0.12f)
             Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
                 Tick(Modifier.offset(x = 16.dp, y = 17.dp).size(13.8.dp, 10.4.dp))
             }
-            Text(MovieRoute.VaultCreated.titleTh, color = MbWhite, fontSize = 28.sp, fontWeight = FontWeight.Medium, lineHeight = 38.sp, modifier = Modifier.offset(x = 20.dp, y = 140.dp).testTag("title"))
             Text(
-                vault?.let { createdSubtitle(it.address) } ?: MultisigScript.NativeSegwit.label,
-                color = MbWhite.copy(alpha = 0.7f),
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Light,
-                lineHeight = 24.sp,
-                modifier = Modifier.offset(x = 20.dp, y = 190.dp).testTag("created_subtitle"),
+                vault?.let { "${it.name} พร้อมใช้งาน" } ?: MovieRoute.VaultCreated.titleTh,
+                color = MbWhite,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 38.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 140.dp).testTag("title"),
             )
+            Column(Modifier.padding(start = 20.dp, top = 190.dp)) {
+                Text(
+                    vault?.let { createdSubtitle(it.address) } ?: MultisigScript.NativeSegwit.label,
+                    color = MbWhite.copy(alpha = 0.7f),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Light,
+                    lineHeight = 24.sp,
+                    modifier = Modifier.testTag("created_subtitle"),
+                )
+                if (vault != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    NamePill(onName)
+                }
+            }
         }
-        Column(Modifier.offset(y = 258.dp).padding(horizontal = 20.dp)) {
+        Column(Modifier.offset(y = 298.dp).padding(horizontal = 20.dp)) {
             BackupCard(
                 enabled = vault != null,
                 onSave = { vault?.let { v -> bsmsRecordOf(v, network)?.let { export.save(bsmsFileName(v.name), it) } ?: run { line = BSMS_EXPORT_FAILED } } },

@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.CreateWalletDraft
@@ -37,6 +38,7 @@ import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.hardwareKind
 import com.mebit.app.data.keyLine
+import com.mebit.app.feature.keys.NamePill
 import com.mebit.app.feature.onboarding.AddressTypeRows
 import com.mebit.app.feature.onboarding.DEFAULT_BADGE
 import com.mebit.app.feature.onboarding.NOT_ON_MAINNET
@@ -250,11 +252,12 @@ fun SingleSigAddressTypeScreen(
 @Composable
 fun SingleSigCreatedScreen(
     wallet: SingleSigRecord?,
+    onName: () -> Unit,
     onOpenWallets: () -> Unit,
     onOpenCatalog: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(MbPage).testTag("screen_vault/single-sig-created")) {
-        Box(Modifier.fillMaxWidth().height(276.dp).clipToBounds().background(MbNavy)) {
+        Box(Modifier.fillMaxWidth().height(316.dp).clipToBounds().background(MbNavy)) {
             Ring(size = 220, offsetX = 104, offsetY = -66, alpha = 0.16f)
             Ring(size = 150, offsetX = 74, offsetY = -24, alpha = 0.12f)
             Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
@@ -266,17 +269,23 @@ fun SingleSigCreatedScreen(
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 38.sp,
-                modifier = Modifier.offset(x = 20.dp, y = 140.dp).testTag("title"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 140.dp).testTag("title"),
             )
             wallet?.let {
-                Text(
-                    singleSigCreatedSubtitle(it),
-                    color = MbWhite.copy(alpha = 0.7f),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Light,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 42.dp, top = 190.dp).testTag("created_subtitle"),
-                )
+                Column(Modifier.padding(start = 20.dp, end = 42.dp, top = 190.dp)) {
+                    Text(
+                        singleSigCreatedSubtitle(it),
+                        color = MbWhite.copy(alpha = 0.7f),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Light,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.testTag("created_subtitle"),
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    NamePill(onName)
+                }
             }
         }
         Column(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
@@ -338,16 +347,17 @@ fun HardwareAddressTypeScreen(
 /**
  * Penpot 3.5.2: the navy hero of 3.5 with the wallet's name, its type, its first address shortened and where its key lives. No back
  * chip, as on 3.5. The 90-day health check the board draws under the hero is not built, as on 3.5, and a one-key wallet has no BSMS file
- * to save, so the hero is all. [wallet] is null only in the debug catalog.
+ * to save, so the hero is all. [onName] opens the sheet that names the wallet. [wallet] is null only in the debug catalog.
  */
 @Composable
 fun HardwareCreatedScreen(
     wallet: HardwareWallet?,
+    onName: () -> Unit,
     onOpenWallets: () -> Unit,
     onOpenCatalog: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(MbPage).testTag("screen_vault/hw-created")) {
-        Box(Modifier.fillMaxWidth().height(276.dp).clipToBounds().background(MbNavy)) {
+        Box(Modifier.fillMaxWidth().height(316.dp).clipToBounds().background(MbNavy)) {
             Ring(size = 220, offsetX = 104, offsetY = -66, alpha = 0.16f)
             Ring(size = 150, offsetX = 74, offsetY = -24, alpha = 0.12f)
             Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
@@ -359,17 +369,23 @@ fun HardwareCreatedScreen(
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 38.sp,
-                modifier = Modifier.offset(x = 20.dp, y = 140.dp).testTag("title"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 140.dp).testTag("title"),
             )
             wallet?.let {
-                Text(
-                    hardwareCreatedSubtitle(it),
-                    color = MbWhite.copy(alpha = 0.7f),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Light,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 42.dp, top = 190.dp).testTag("created_subtitle"),
-                )
+                Column(Modifier.padding(start = 20.dp, end = 42.dp, top = 190.dp)) {
+                    Text(
+                        hardwareCreatedSubtitle(it),
+                        color = MbWhite.copy(alpha = 0.7f),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Light,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.testTag("created_subtitle"),
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    NamePill(onName)
+                }
             }
         }
         Column(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {

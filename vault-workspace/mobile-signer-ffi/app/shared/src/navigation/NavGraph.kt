@@ -648,6 +648,7 @@ internal fun MebitNavHost(
                     )
                     MovieRoute.KeyCreated -> KeyCreatedScreen(
                         session = session,
+                        onName = { naming = NameTarget.PhoneKey(current.place) },
                         onBackup = { navigate(MovieRoute.BackupWords) },
                         onSkip = { afterKeySetup() },
                         onOpenCatalog = openCatalog,
@@ -804,6 +805,7 @@ internal fun MebitNavHost(
                     }
                     MovieRoute.SingleSigCreated -> SingleSigCreatedScreen(
                         wallet = singleSigs.find(current.singleSig),
+                        onName = { naming = current.singleSig?.let(NameTarget::SingleSig) },
                         onOpenWallets = { navigate(MovieRoute.VaultList) },
                         onOpenCatalog = openCatalog,
                     )
@@ -852,6 +854,7 @@ internal fun MebitNavHost(
                     )
                     MovieRoute.HardwareCreated -> HardwareCreatedScreen(
                         wallet = hardware.find(current.hardware),
+                        onName = { naming = current.hardware?.let(NameTarget::Hardware) },
                         onOpenWallets = { navigate(MovieRoute.VaultList) },
                         onOpenCatalog = openCatalog,
                     )
@@ -888,6 +891,7 @@ internal fun MebitNavHost(
                     MovieRoute.VaultCreated -> VaultCreatedScreen(
                         vault = vaultDraft.selectedVault(),
                         network = vaults.network,
+                        onName = { naming = vaultDraft.selectedVault()?.let { NameTarget.Vault(it.id) } },
                         onOpenWallets = { navigate(MovieRoute.VaultList) },
                         onOpenCatalog = openCatalog,
                     )

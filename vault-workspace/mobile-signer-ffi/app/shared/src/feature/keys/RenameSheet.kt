@@ -1,7 +1,9 @@
 package com.mebit.app.feature.keys
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,8 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -54,9 +61,35 @@ import com.mebit.app.ui.theme.MbNavy
 import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbPage
 import com.mebit.app.ui.theme.MbWhite
+import org.jetbrains.compose.resources.painterResource
 
 /** The first item of a key's or a wallet's ⋯ menu, which opens [RenameSheet]. */
 internal fun renameAction(id: String, onRename: () -> Unit) = MenuAction("เปลี่ยนชื่อ", "menu_rename_$id", onRename, Res.drawable.ic_pencil)
+
+/** The outlined pill on a created wallet's navy hero that opens [RenameSheet]. */
+@Composable
+internal fun NamePill(onName: () -> Unit) {
+    val pill = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(pill)
+            .background(MbWhite.copy(alpha = 0.12f))
+            .border(1.dp, MbWhite.copy(alpha = 0.28f), pill)
+            .clickable(role = Role.Button, onClick = onName)
+            .testTag("cta_name_created")
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) { NameLabel(MbWhite) }
+}
+
+/** The pencil and "ตั้งชื่อ" in [ink], for a page that says a key or a wallet was created. */
+@Composable
+internal fun NameLabel(ink: Color) {
+    Image(painterResource(Res.drawable.ic_pencil), contentDescription = null, colorFilter = ColorFilter.tint(ink), modifier = Modifier.size(16.dp))
+    Spacer(modifier = Modifier.width(8.dp))
+    Text("ตั้งชื่อ", color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+}
 
 /**
  * The one place a key or a wallet is named, opened from its ⋯ menu and from the page that says it was created. The field starts with
