@@ -1,6 +1,7 @@
 package com.mebit.app.feature.send
 
 import com.mebit.app.Place
+import com.mebit.app.Why
 import com.mebit.app.data.AddRefusal
 import com.mebit.app.data.Cause
 import com.mebit.app.data.UnlockResult
@@ -23,9 +24,21 @@ class SeveralWalletsLinesTest {
     fun theUnopenedNoticeNamesEachPlaceOrIsAbsent() {
         assertNull(unopenedNotice(emptyMap()))
         val broken = UnlockResult.Broken(Cause.Corrupt)
+        val later = UnlockResult.Unavailable(Why.TryLater)
+        assertEquals(
+            "เปิด มือถือ 2, มือถือ 4 ไม่ได้แล้ว · ดูที่คลังกุญแจ",
+            unopenedNotice(linkedMapOf(Place.parse(2)!! to broken, Place.parse(4)!! to broken)),
+            "places that never open point to the Keyring",
+        )
         assertEquals(
             "เปิด มือถือ 2, มือถือ 4 ไม่ได้ในตอนนี้ กุญแจอื่นใช้ได้ตามปกติ",
-            unopenedNotice(linkedMapOf(Place.parse(2)!! to broken, Place.parse(4)!! to broken)),
+            unopenedNotice(linkedMapOf(Place.parse(2)!! to later, Place.parse(4)!! to later)),
+            "places that may open later keep the old line",
+        )
+        assertEquals(
+            "เปิด มือถือ 2 ไม่ได้ในตอนนี้ กุญแจอื่นใช้ได้ตามปกติ\nเปิด มือถือ 3 ไม่ได้แล้ว · ดูที่คลังกุญแจ",
+            unopenedNotice(linkedMapOf(Place.parse(2)!! to later, Place.parse(3)!! to broken)),
+            "both, each on its own line",
         )
     }
 }

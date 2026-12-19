@@ -20,7 +20,6 @@ import com.mebit.app.Marker
 import com.mebit.app.Place
 import com.mebit.app.SystemBack
 import com.mebit.app.Why
-import com.mebit.app.data.KeyWalletUpgrade
 import com.mebit.app.data.NetworkSettings
 import com.mebit.app.data.networkRefusal
 import com.mebit.app.data.openableNetwork
@@ -128,7 +127,6 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
     // each asks the other: the book is saved for the wallets' keys, and a wallet's clear of a damaged guard file names the book's wallets.
     val (wallets, vaults) = remember(shelf, scanDir, storage, pairings, biometrics) {
         lateinit var book: SavedVaults
-        lateinit var upgrade: KeyWalletUpgrade
         val wallets = Wallets(
             shelf,
             payments = PendingPayments(scanDir?.let { plainFile("$it/pending-payment") }),
@@ -161,9 +159,8 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
             network,
             owners = { wallets.vaultOwners() },
             onSaved = { shelf.store(Place.FIRST).writeMarker(Marker.Kept) },
-            afterSync = { upgrade.run() },
+            afterSync = { wallets.moveAppLockInto(book) },
         )
-        upgrade = KeyWalletUpgrade(wallets, book, scanDir?.let { plainFile("$it/key-wallets") })
         wallets to book
     }
     val gate = remember(wallets) { WalletGateState(wallets) }

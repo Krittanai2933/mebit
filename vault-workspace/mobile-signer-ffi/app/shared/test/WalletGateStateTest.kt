@@ -410,7 +410,7 @@ class WalletGateStateTest {
             lastVaultNumber = 1,
             lastHardwareNumber = 1,
             lastSingleSigNumber = 1,
-            appLockEnabled = true,
+            appLock = true,
         )
         SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) }, deriveAddress = { _, _ -> "addr-1" })
             .apply { sync(); edit { expectedBook } }
@@ -456,7 +456,7 @@ class WalletGateStateTest {
     fun forgetFromLockedWithZeroPhoneKeysAndSurvivingBookRequiresOwnerCheck(): Unit = runBlocking {
         val bookStorage = FakeVaultsStorage()
         SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
-            .apply { sync(); edit { it.copy(appLockEnabled = true) } }
+            .apply { sync(); edit { it.copy(appLock = true) } }
         val store = FakeSecureStore(probe = StoreProbe.Empty, marker = Marker.Kept)
         var ownerResult: UnlockResult? = UnlockResult.Denied
         val wallets = Wallets(
@@ -486,7 +486,7 @@ class WalletGateStateTest {
     fun freshInstallWithOrphanBookAndZeroPhoneKeysWipesBothShelfAndBook() {
         val bookStorage = FakeVaultsStorage()
         SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
-            .apply { sync(); edit { it.copy(appLockEnabled = true) } }
+            .apply { sync(); edit { it.copy(appLock = true) } }
         val pairings = FakePairings().apply { write(PUBLIC_FINGERPRINT, byteArrayOf(1, 2)) }
         val store = FakeSecureStore(probe = StoreProbe.Empty, marker = Marker.Absent)
         val wallets = Wallets(
@@ -513,7 +513,7 @@ class WalletGateStateTest {
         for (marker in listOf(Marker.Absent, Marker.Kept)) {
             val bookStorage = FakeVaultsStorage()
             SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
-                .apply { sync(); edit { it.copy(appLockEnabled = true) } }
+                .apply { sync(); edit { it.copy(appLock = true) } }
             val savedBookText = bookStorage.text
             assertTrue(savedBookText.isNotEmpty())
 

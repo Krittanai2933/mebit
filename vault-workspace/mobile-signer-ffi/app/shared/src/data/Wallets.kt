@@ -5,11 +5,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import com.mebit.app.EraseResult
 import com.mebit.app.EveryRead
 import com.mebit.app.Marker
 import com.mebit.app.Place
 import com.mebit.app.Why
 import com.mebit.app.PlainFile
+import com.mebit.app.ReadResult
 import com.mebit.app.SecureShelf
 import com.mebit.app.StoreProbe
 import com.mebit.app.VaultsProbe
@@ -79,7 +81,7 @@ sealed interface WalletRemoval {
     data object NotErased : WalletRemoval
 }
 
-/** How [Wallets.removeKey] or [KeyringStore.tryDelete] ended. Only [Removed] erased the key. */
+/** How [Wallets.removeKey], [Wallets.removeBrokenKey] or [KeyringStore.tryDelete] ended. Only [Removed] erased the key. */
 sealed interface KeyRemoval {
     data object Removed : KeyRemoval
 
@@ -88,10 +90,10 @@ sealed interface KeyRemoval {
 
     /** The key is only in memory, the book could not be judged or handed over, or the erase failed. */
     data object NotErased : KeyRemoval
-
-    /** No other saved phone key would remain, and the places that did not open never will. Nothing changed. */
-    data object OnlyOneThatOpens : KeyRemoval
 }
+
+/** A phone key's place whose record can never open in this build. The Keyring lists it, so the user can remove it and import its 24 words again. */
+class BrokenKey(val place: Place, val cause: Cause)
 
 /** What an unlock did. */
 internal sealed interface Every {
@@ -101,7 +103,7 @@ internal sealed interface Every {
     /** At least one wallet is in memory. [resume] is the one to open. */
     class Open(val resume: OpenWallet) : Every
 
-    /** No wallet opened and none ever will. Only Forget helps. */
+    /** No wallet opened, none ever will, and no saved book is left to open. Only Forget helps. */
     class Broken(val cause: Cause) : Every
 }
 
@@ -111,7 +113,8 @@ internal sealed interface Every {
  * the read-only `onPhone` and `others` checks, so two wallets never coordinate a write.
  *
  * Holds at least one entry at all times: an empty wallet at place 1 until the unlock or the first create, because the nav host needs a session for Welcome.
- * At most one entry has no key, because [beginAdd] reuses it.
+ * At most one entry with no key can take one, because [beginAdd] reuses it. An empty entry at a place a record that never opens holds
+ * (the one a book with no phone key opens on, [emptyEntry]) cannot, and stays beside it, because the start Stop may name it.
  */
 class Wallets internal constructor(
     private val shelf: SecureShelf,
@@ -146,7 +149,7 @@ class Wallets internal constructor(
 
     private fun savedAt(place: Place) = saved.getOrPut(place) { SavedWallet(shelf.store(place)) }
 
-    private fun empty(place: Place, locked: Boolean) = OpenWallet(
+    private fun empty(place: Place) = OpenWallet(
         place,
         OnboardingSession(
             savedAt(place), newKey, restoreKey,
@@ -155,8 +158,8 @@ class Wallets internal constructor(
             forgetVaults = {}, // the book is the phone's, and only forgetEvery erases it
             place = place,
             onTestnet = { fingerprint -> onTestnet(fingerprint) },
-            onPhone = { fingerprint -> all.any { it.place != place && it.session.fingerprint.equals(fingerprint, ignoreCase = true) } },
-            startsLocked = locked,
+            onPhone = { fingerprint -> all.any { it.place != place && it.session.fingerprint.equals(fingerprint, ignoreCase = true) } || heldBackGuard(fingerprint) != null },
+            heldBack = ::heldBackGuard,
             others = { guardKeysBut(place) },
             hardwareWith = { fingerprint, type -> bookHardware().firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name },
         ),
@@ -176,7 +179,7 @@ class Wallets internal constructor(
         return (listed.filter { it.place != place }.map { it.session.fingerprint } + book).distinct()
     }
 
-    var all: List<OpenWallet> by mutableStateOf(listOf(empty(Place.FIRST, locked = false)))
+    var all: List<OpenWallet> by mutableStateOf(listOf(empty(Place.FIRST)))
         private set
 
     /** Places that hold something this run could not open. Occupied, so never reused and never written. */
@@ -191,12 +194,25 @@ class Wallets internal constructor(
     internal val unreadMayOpen: Boolean
         get() = unopened.values.any { it !is UnlockResult.Broken }
 
-    /** The wallets the last unlock read from the phone with their setup finished, for [KeyWalletUpgrade]. Never one this run added. */
-    internal var readFinished: List<OpenWallet> = emptyList()
-        private set
+    /**
+     * The older guards (flag 8) not in the guard file yet, each with its record's fingerprint, by place: those of records read during an
+     * owner check, and those of records whose install failed and whose move the file refused. A Forget moves them all to the guard file
+     * first, [removeBrokenKey] the one of its place, and [heldBackGuard] those of a key that is coming in or paying.
+     */
+    private var oldGuards = emptyMap<Place, Pair<String, SingleSigWallet.UnconfirmedSend>>()
 
-    /** The older guards (flag 8) of records read during an owner check or a failed install, which a Forget moves to the guard file first. */
-    private var oldGuards = emptyList<Pair<String, SingleSigWallet.UnconfirmedSend>>()
+    /**
+     * An older guard of the key [fingerprint], read from a record that did not install, that is still not in the guard file, or null.
+     * Tries the move again first. While one is held back, that key cannot come in by an import or a passphrase ([OnboardingSession]'s
+     * onPhone), and a key of it that is already in stops every payment on it ([OnboardingSession.unconfirmedSend]), so no wallet of it
+     * can pay while the guard is only in its record and in memory.
+     */
+    private fun heldBackGuard(fingerprint: String): SingleSigWallet.UnconfirmedSend? {
+        val held = oldGuards.filterValues { (f, _) -> f.equals(fingerprint, ignoreCase = true) }
+        val moved = held.filterValues { (f, guard) -> payments.moved(f, guard) }.keys
+        oldGuards = oldGuards - moved
+        return (held - moved).values.firstOrNull()?.second
+    }
 
     /** The wallets a list may show: a real key that is not a staged import. The one rule behind 3.5, 4.3.0, 4.4.0 and the keyring. */
     val listed: List<OpenWallet>
@@ -205,9 +221,10 @@ class Wallets internal constructor(
     /** The wallet at [place]. Every Stop names a place in this list, because only [remove] drops one and it rewrites the Back stack in the same snapshot. */
     fun at(place: Place): OpenWallet = all.first { it.place == place }
 
+    /** A shelf with no record, or none any key opens (KeyGone), is still a phone in use while a book is saved, so its unlock opens the book. */
     private fun combineProbe(shelfProbe: StoreProbe): StoreProbe = when (shelfProbe) {
-        StoreProbe.Empty -> when (val bp = probeBook()) {
-            VaultsProbe.Empty -> StoreProbe.Empty
+        StoreProbe.Empty, StoreProbe.KeyGone -> when (val bp = probeBook()) {
+            VaultsProbe.Empty -> shelfProbe
             VaultsProbe.Present -> StoreProbe.Present
             is VaultsProbe.Unavailable -> StoreProbe.Unavailable(bp.why)
         }
@@ -245,61 +262,67 @@ class Wallets internal constructor(
         return WalletStart(probe, notice)
     }
 
-    /** One owner check, every record read, every record installed. */
+    /** One owner check, every record read, every record installed. With no record that opens, the saved book opens the app on its own owner check. */
     internal suspend fun unlockEvery(reason: String): Every {
-        var bookPresent = false
-        val found = when (val read = shelf.readEvery(reason)) {
-            is EveryRead.Refused -> return Every.Refused(savedAt(Place.FIRST).decoded(read.result))
-            is EveryRead.Found -> {
-                if (read.places.isEmpty()) {
-                    when (val bp = probeBook()) {
-                        VaultsProbe.Present -> {
-                            bookOwnerCheck(reason)?.let { return Every.Refused(it) }
-                            bookPresent = true
-                        }
-                        is VaultsProbe.Unavailable -> return Every.Refused(UnlockResult.Unavailable(bp.why))
-                        VaultsProbe.Empty -> Unit
-                    }
-                }
-                decodedEvery(read)
-            }
+        val read = when (val r = shelf.readEvery(reason)) {
+            is EveryRead.Refused -> return Every.Refused(savedAt(Place.FIRST).decoded(r.result))
+            is EveryRead.Found -> r
         }
-        if (found.values.any { it is UnlockResult.Opened } || (found.isEmpty() && bookPresent)) {
+        val found = decodedEvery(read)
+        val book = probeBook()
+        if (noneOpens(found)) bookOnly(book, reason, ownerShown = read.ownerShown())?.let { return it }
+        if (found.values.any { it is UnlockResult.Opened } || (noneOpens(found) && book == VaultsProbe.Present)) {
             shelf.store(Place.FIRST).writeMarker(Marker.Kept)
         }
-        return withContext(Dispatchers.Default) { installEvery(found) } // derives once per wallet
+        return withContext(Dispatchers.Default) { installEvery(found, book) } // derives once per wallet
     }
 
     private fun decodedEvery(read: EveryRead.Found) = read.places.mapValues { (place, r) -> savedAt(place).decoded(r) }
 
+    /** No place opened and none may open later: every place holds a record that can never open, or there is none. */
+    private fun noneOpens(found: Map<Place, UnlockResult>) = found.values.all { it is UnlockResult.Broken }
+
+    /** A place gave bytes, so the OS owner check passed during this read, and the book's own check would ask a second time for nothing. */
+    private fun EveryRead.Found.ownerShown() = places.values.any { it is ReadResult.Bytes }
+
+    /**
+     * When no record opens, the saved book alone makes this the owner's phone, so its owner check decides: null when it passed, else the
+     * refusal. A book that cannot be read this moment stays locked, never a recovery screen. Null with no book, where [afterEveryRead] decides.
+     */
+    private suspend fun bookOnly(book: VaultsProbe, reason: String, ownerShown: Boolean): Every.Refused? = when (book) {
+        VaultsProbe.Present -> if (ownerShown) null else bookOwnerCheck(reason)?.let { Every.Refused(it) }
+        is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(book.why))
+        VaultsProbe.Empty -> null
+    }
+
     /** Builds the new list and swaps it in one write, so an unlock that opens nothing leaves everything as it was. */
-    private fun installEvery(found: Map<Place, UnlockResult>): Every {
+    private fun installEvery(found: Map<Place, UnlockResult>, book: VaultsProbe): Every {
         val installed = mutableListOf<OpenWallet>()
         val left = LinkedHashMap<Place, UnlockResult>()
-        val guards = mutableListOf<Pair<String, SingleSigWallet.UnconfirmedSend>>()
+        val guards = mutableMapOf<Place, Pair<String, SingleSigWallet.UnconfirmedSend>>()
         for ((place, r) in found) {
             if (r !is UnlockResult.Opened) {
                 left[place] = r
                 continue
             }
-            val w = all.firstOrNull { it.place == place } ?: empty(place, locked = false) // the empty first wallet is reused, so a reference taken before the unlock stays good
+            val w = all.firstOrNull { it.place == place } ?: empty(place) // the empty first wallet is reused, so a reference taken before the unlock stays good
             if (w.session.install(r.record, r.version, r.oldGuard)) {
                 installed += w
             } else {
                 left[place] = UnlockResult.Broken(Cause.Corrupt)
-                r.oldGuard?.let { guards += r.record.fingerprint to it }
+                // Into the guard file now, so every wallet of this key stops from here on. One the file cannot take yet stays held back ([heldBackGuard]).
+                r.oldGuard?.let { if (!payments.moved(r.record.fingerprint, it)) guards[place] = r.record.fingerprint to it }
             }
         }
         oldGuards = guards
         val sorted = installed.sortedBy { it.place.number }
-        val outcome = afterEveryRead(sorted, left)
+        val outcome = afterEveryRead(sorted, left, book)
         if (outcome is Every.Open) {
             Snapshot.withMutableSnapshot {
                 all = sorted.ifEmpty { listOf(outcome.resume) }
                 unopened = left
                 shelfState = ShelfState.Ready
             }
-            readFinished = sorted.filter { it.session.addressTypeConfirmed }
         }
         return outcome
     }
@@ -310,16 +333,29 @@ class Wallets internal constructor(
 
     private fun lastUsedPlace(): Place? = lastUsed?.read()?.trim()?.toIntOrNull()?.let(Place::parse)
 
-    /** A place that could not be read this moment never turns into a recovery screen, so anything but Broken stays Locked. Nothing found at all is the one Missing case unless a saved book exists. */
-    internal fun afterEveryRead(installed: List<OpenWallet>, left: Map<Place, UnlockResult>): Every = when {
+    /**
+     * A place that could not be read this moment never turns into a recovery screen, so anything but Broken stays Locked. When no place opens,
+     * a saved [book] opens the app with no phone key, its records that never open listed as [brokenKeys], and only with no book is it the
+     * recovery screen. [unlockEvery] has run the book's owner check by then.
+     */
+    internal fun afterEveryRead(installed: List<OpenWallet>, left: Map<Place, UnlockResult>, book: VaultsProbe = probeBook()): Every = when {
         installed.isNotEmpty() -> Every.Open(resumeAt(installed, lastUsedPlace()))
-        left.isEmpty() -> when (val bp = probeBook()) {
-            VaultsProbe.Present -> Every.Open(all.firstOrNull { it.place == Place.FIRST && it.session.words.isEmpty() } ?: empty(Place.FIRST, locked = false))
-            is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(bp.why))
-            VaultsProbe.Empty -> Every.Broken(Cause.Missing)
-        }
         left.values.any { it !is UnlockResult.Broken } -> Every.Refused(left.values.first { it !is UnlockResult.Broken })
-        else -> Every.Broken((left.values.first() as UnlockResult.Broken).cause)
+        else -> when (book) {
+            VaultsProbe.Present -> Every.Open(emptyEntry(left.keys))
+            is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(book.why))
+            VaultsProbe.Empty -> Every.Broken((left.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: Cause.Missing)
+        }
+    }
+
+    /**
+     * The empty entry a book with no phone key opens on: the first one in memory, reused so a reference taken before the unlock stays good,
+     * at the lowest place no record holds, so a key added later is written to a free place. With every place taken it waits at the first,
+     * where [addRefusal] says Full until a record is removed.
+     */
+    private fun emptyEntry(taken: Set<Place>): OpenWallet {
+        val place = Place.all.firstOrNull { it !in taken } ?: Place.FIRST
+        return all.firstOrNull { it.place == place && it.session.words.isEmpty() } ?: empty(place)
     }
 
     /** The Locked Forget's owner check. Reads every record and keeps only their older guards. Null when the owner is proven, else why not, and never [Every.Open]. */
@@ -327,15 +363,13 @@ class Wallets internal constructor(
         is EveryRead.Refused -> Every.Refused(savedAt(Place.FIRST).decoded(read.result))
         is EveryRead.Found -> {
             val found = decodedEvery(read)
-            oldGuards = found.values.filterIsInstance<UnlockResult.Opened>().mapNotNull { o -> o.oldGuard?.let { o.record.fingerprint to it } }
+            oldGuards = found.mapNotNull { (place, r) -> (r as? UnlockResult.Opened)?.let { o -> o.oldGuard?.let { place to (o.record.fingerprint to it) } } }.toMap()
             when {
                 found.values.any { it is UnlockResult.Opened } -> null
-                found.isEmpty() -> when (val bp = probeBook()) {
-                    VaultsProbe.Present -> bookOwnerCheck(reason)?.let { Every.Refused(it) }
-                    is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(bp.why))
-                    VaultsProbe.Empty -> Every.Broken(Cause.Missing)
+                noneOpens(found) -> when (val book = probeBook()) {
+                    VaultsProbe.Empty -> Every.Broken((found.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: Cause.Missing)
+                    else -> bookOnly(book, reason, ownerShown = read.ownerShown())
                 }
-                found.values.all { it is UnlockResult.Broken } -> Every.Broken((found.values.first() as UnlockResult.Broken).cause)
                 else -> Every.Refused(found.values.first { it !is UnlockResult.Broken })
             }
         }
@@ -346,25 +380,24 @@ class Wallets internal constructor(
      * The guards themselves stay, so the same words imported again still refuse until that payment settles.
      */
     fun forgetEvery(): Boolean {
-        if (oldGuards.any { (fingerprint, guard) -> !payments.moved(fingerprint, guard) }) return false
+        if (oldGuards.values.any { (fingerprint, guard) -> !payments.moved(fingerprint, guard) }) return false
         if (!shelf.eraseEvery()) return false
         shelf.store(Place.FIRST).writeMarker(Marker.Empty)
         forgetScans()
         forgetBook()
         lastUsed?.delete()
         all.forEach { it.session.clear() }
-        readFinished = emptyList()
         // Outside the snapshot below, so a vault read that lands on another thread meanwhile cannot make its apply fail.
         synchronized(vaultWriteLock) {
             vaultGeneration++
             vaultReads.clear()
         }
         Snapshot.withMutableSnapshot {
-            all = listOf(empty(Place.FIRST, locked = false))
+            all = listOf(empty(Place.FIRST))
             unopened = emptyMap()
             shelfState = ShelfState.Ready
         }
-        oldGuards = emptyList()
+        oldGuards = emptyMap()
         return true
     }
 
@@ -390,11 +423,14 @@ class Wallets internal constructor(
         wordsOnlyInMemory() -> AddRefusal.NotSavedHere
         listed.any { !it.session.addressTypeConfirmed } -> AddRefusal.SetupUnfinished
         unreadMayOpen -> AddRefusal.Unopened
-        all.none(::isEmptyEntry) && firstFreePlace() == null -> AddRefusal.Full
+        all.none(::isUsableEntry) && firstFreePlace() == null -> AddRefusal.Full
         else -> null
     }
 
     private fun isEmptyEntry(w: OpenWallet) = w.session.words.isEmpty() || w.session.saved == SaveState.Staged
+
+    /** An empty entry a new key can be written from: a record that never opens may hold its place until it is removed ([emptyEntry]). */
+    private fun isUsableEntry(w: OpenWallet) = isEmptyEntry(w) && w.place !in unopened
 
     /** The lowest place no wallet holds and no unopened record holds. A wallet's number is its place, so a removed number comes back. */
     private fun firstFreePlace(): Place? = Place.all.firstOrNull { p -> all.none { it.place == p } && p !in unopened }
@@ -402,48 +438,41 @@ class Wallets internal constructor(
     /**
      * The wallet a Create or an Import fills, or null with [addRefusal] saying why. Never writes: the new wallet writes itself through
      * its own session at the moment the key exists. Reuses an empty entry, or one holding a staged import, so an abandoned add leaves
-     * nothing to clean up. With App Lock on, the new or reused entry carries it.
+     * nothing to clean up. App Lock lives in the book, so the new key's record never carries it.
      */
-    fun beginAdd(appLockEnabled: Boolean = false): OpenWallet? {
+    fun beginAdd(): OpenWallet? {
         if (addRefusal() != null) return null
-        val locked = appLockEnabled || all.any { it.session.appLockEnabled }
-        all.firstOrNull(::isEmptyEntry)?.let { reused ->
-            if (locked) reused.session.startLocked()
-            return reused
-        }
+        all.firstOrNull(::isUsableEntry)?.let { return it }
         val place = firstFreePlace() ?: return null
-        val w = empty(place, locked)
-        all = (all + w).sortedBy { it.place.number }
+        val w = empty(place)
+        all = (all + w).sortedBy { it.place.number } // an unusable empty entry stays, because a Stop may name it ([at])
         return w
     }
 
     /**
      * Removes ONLY the phone key [w] from secure storage and memory once [ownerCheck] passes, even if it is the last phone key and even if
-     * wallets in [book] reference its fingerprint. Saves App Lock in [book] and hands [book] over to another saved phone key or
-     * [DEVICE_BOOK_OWNER] before erasing, so surviving wallets, keys and App Lock outlive this deletion and survive cold restarts.
-     * Refused before [ownerCheck] when only Broken places would remain, because the next cold start would then offer nothing but a Forget,
-     * which erases the book. A place that may still open allows it, as that start only stays locked.
+     * wallets in [book] reference its fingerprint. Moves [w]'s App Lock flag into [book] and hands [book] over to another saved phone key or
+     * [DEVICE_BOOK_OWNER] before erasing, so surviving wallets, keys and App Lock outlive this deletion and survive cold restarts. Another
+     * key's flag stays in its own record. Places that never open may remain: with the book saved, the next cold start opens on it
+     * ([afterEveryRead]) and lists them as [brokenKeys].
      */
     suspend fun removeKey(
         w: OpenWallet,
         book: SavedVaults,
         ownerCheck: suspend () -> Boolean,
-        appLockEnabled: Boolean = false,
         onGone: (next: OpenWallet) -> Unit = {},
     ): KeyRemoval {
         if (w.session.saved != SaveState.Saved) return KeyRemoval.NotErased
         val owner = w.session.vaultsOwner() ?: return KeyRemoval.NotErased
-        if (unopened.isNotEmpty() && !unreadMayOpen && otherSavedOwner(w) == null) return KeyRemoval.OnlyOneThatOpens
         withContext(Dispatchers.Default) { book.sync() }
         if (!book.canHandOver(owner)) return KeyRemoval.NotErased
         if (!ownerCheck()) return KeyRemoval.Refused
-        val locked = appLockEnabled || w.session.appLockEnabled
-        if (locked && !book.keepAppLock()) return KeyRemoval.NotErased
+        if (w.session.appLockEnabled && !book.takeAppLock()) return KeyRemoval.NotErased
         if (!book.handOver(owner, otherSavedOwner(w) ?: DEVICE_BOOK_OWNER)) return KeyRemoval.NotErased
         if (!w.session.forgetSavedWallet()) return KeyRemoval.NotErased
         if (probeBook() != VaultsProbe.Empty) shelf.store(Place.FIRST).writeMarker(Marker.Kept)
         val remaining = all - w
-        val nextAll = remaining.ifEmpty { listOf(empty(Place.all.first { it !in unopened }, locked)) } // the place of [w] is free now, so there is one
+        val nextAll = remaining.ifEmpty { listOf(empty(Place.all.first { it !in unopened })) } // the place of [w] is free now, so there is one
         val nextOpen = nextAll.first()
         Snapshot.withMutableSnapshot {
             all = nextAll
@@ -456,6 +485,46 @@ class Wallets internal constructor(
     /** The first saved phone key other than [w], as the book's owner, or null when [w] is the only one. */
     private fun otherSavedOwner(w: OpenWallet): String? =
         listed.firstNotNullOfOrNull { if (it.place != w.place && it.session.saved == SaveState.Saved) it.session.vaultsOwner() else null }
+
+    /** The places whose record can never open in this build, in place order, for the Keyring. */
+    val brokenKeys: List<BrokenKey>
+        get() = unopened.mapNotNull { (place, r) -> (r as? UnlockResult.Broken)?.let { BrokenKey(place, it.cause) } }.sortedBy { it.place.number }
+
+    /**
+     * Erases the record at [place], which can never open, once [ownerCheck] passes: the same device check as any key's delete, since no key
+     * opens it. Leaves every other record, the book and the guards as they are. Refused before the check while the stored book is not current
+     * under a key this phone holds or [DEVICE_BOOK_OWNER] ([SavedVaults.ownedByKnown]): the record may be the owner the book names. An older
+     * guard read from the record moves to the guard file first, as a Forget moves it, or nothing is erased.
+     */
+    suspend fun removeBrokenKey(place: Place, book: SavedVaults, ownerCheck: suspend () -> Boolean): KeyRemoval {
+        if (unopened[place] !is UnlockResult.Broken) return KeyRemoval.NotErased
+        withContext(Dispatchers.Default) { book.sync() }
+        if (!book.ownedByKnown()) return KeyRemoval.NotErased
+        if (!ownerCheck()) return KeyRemoval.Refused
+        oldGuards[place]?.let { (fingerprint, guard) -> if (!payments.moved(fingerprint, guard)) return KeyRemoval.NotErased }
+        if (savedAt(place).forget() !is EraseResult.Erased) return KeyRemoval.NotErased
+        if (probeBook() != VaultsProbe.Empty) shelf.store(Place.FIRST).writeMarker(Marker.Kept)
+        oldGuards = oldGuards - place
+        unopened = unopened - place
+        return KeyRemoval.Removed
+    }
+
+    /**
+     * Copies App Lock from the key records into the book, its home, so it outlives every key. A book that holds a value keeps it
+     * ([SavedVaults.takeAppLock]), so a record's flag never turns back on an App Lock the book turned off, and the flags stay in the
+     * records. Only once the book is saved to the store: one kept in memory only would lose it at the next launch. After each book sync.
+     */
+    internal fun moveAppLockInto(book: SavedVaults) {
+        if (listed.none { it.session.appLockEnabled } || book.saving != BookSaving.Ready) return
+        book.takeAppLock()
+    }
+
+    /**
+     * Whether App Lock is in force: the book's value once it holds one, and while it holds none, any listed key's flag. On while the book
+     * cannot be [SavedVaults.judged]: a book this run has not read, could not read, or read as damaged or newer may hold on, and the key
+     * records' flags prove nothing about a value only the book holds, as after its key was removed.
+     */
+    fun appLockInForce(book: SavedVaults): Boolean = !book.judged || (book.current.appLock ?: listed.any { it.session.appLockEnabled })
 
     /**
      * From 4.1.1. Only a saved wallet whose own copy opens under the owner check, the same OS check as a Forget, with its fingerprint, because
@@ -722,9 +791,18 @@ class Wallets internal constructor(
     }
 }
 
-/** The one line 3.5 shows for places that did not open, or null. */
-internal fun unopenedNotice(unopened: Map<Place, UnlockResult>): String? =
-    if (unopened.isEmpty()) null else "เปิด " + unopened.keys.joinToString(", ") { it.keyName } + " ไม่ได้ในตอนนี้ กุญแจอื่นใช้ได้ตามปกติ"
+/** The line 3.5 shows for places that did not open, or null: those that may open later, then those that never will, which the Keyring lists. */
+internal fun unopenedNotice(unopened: Map<Place, UnlockResult>): String? {
+    val (broken, later) = unopened.keys.partition { unopened[it] is UnlockResult.Broken }
+    val lines = listOfNotNull(
+        later.takeIf { it.isNotEmpty() }?.let { "เปิด " + it.joinToString(", ") { p -> p.keyName } + " ไม่ได้ในตอนนี้ กุญแจอื่นใช้ได้ตามปกติ" },
+        broken.takeIf { it.isNotEmpty() }?.let { "เปิด " + it.joinToString(", ") { p -> p.keyName } + BROKEN_KEYS_TAIL },
+    )
+    return lines.joinToString("\n").ifEmpty { null }
+}
+
+/** After the names of places whose record never opens: they will not open, and the Keyring is where to remove them. */
+private const val BROKEN_KEYS_TAIL = " ไม่ได้แล้ว · ดูที่คลังกุญแจ"
 
 internal fun addRefusalLine(r: AddRefusal): String = when (r) {
     AddRefusal.Full -> "เครื่องนี้เก็บกุญแจได้สูงสุด ${Place.COUNT} ดอก"

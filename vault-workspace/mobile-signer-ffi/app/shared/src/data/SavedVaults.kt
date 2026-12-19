@@ -37,8 +37,12 @@ data class VaultBook(
     val singleSigs: List<SingleSigRecord> = emptyList(),
     /** The same for "sig_<n>". */
     val lastSingleSigNumber: Int = 0,
-    /** Phone-wide App Lock setting, kept here so it outlives deleting all phone keys. */
-    val appLockEnabled: Boolean = false,
+    /**
+     * Phone-wide App Lock, kept here so it outlives deleting all phone keys: on, off, or null while the book holds no value yet. Once it
+     * holds one, no key record's flag overrides it ([takeAppLock]); while it holds none, a record's flag keeps App Lock on. A book that
+     * cannot be judged keeps it on ([Wallets.appLockInForce]).
+     */
+    val appLock: Boolean? = null,
 )
 
 /** The number of a new wallet: one past [last] and past every number [ids] carry after [prefix], so a removed wallet's number never comes back. */
@@ -85,7 +89,7 @@ class SavedVaults internal constructor(
     private val deriveAddress: (List<String>, UByte) -> String = { x, m -> computeVaultAddressMultisig(x, m) },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     private val onSaved: () -> Unit = {},
-    /** Runs after each [sync], outside its lock ([KeyWalletUpgrade.run]). */
+    /** Runs after each [sync], outside its lock ([Wallets.moveAppLockInto]). */
     private val afterSync: () -> Unit = {},
 ) {
     /** The one copy of the state. Screens read it through [KeyringStore.keys] and [VaultDraft.created]. */
@@ -173,8 +177,23 @@ class SavedVaults internal constructor(
         true
     }
 
-    /** Turns App Lock on in the saved book, where it outlives every phone key. True when the book holds it, and false when it could not be saved now. */
-    internal fun keepAppLock(): Boolean = synchronized(vaultsLock) { !owed && current.appLockEnabled || editSaved { it.copy(appLockEnabled = true) } }
+    /**
+     * A key record's App Lock flag comes into the book. The book keeps a value it holds, so a record never turns back on an App Lock the
+     * book turned off, and takes on only while it holds none. True once the stored book holds a value, false when it could not be saved now.
+     */
+    internal fun takeAppLock(): Boolean = synchronized(vaultsLock) {
+        val held = current.appLock
+        !owed && held != null || editSaved { it.copy(appLock = held ?: true) }
+    }
+
+    /**
+     * Whether the stored book is current and names a key this phone holds or [DEVICE_BOOK_OWNER], so erasing a record no key opens, which
+     * may be the owner it named, cannot make the book look left behind at the next read. True with no store, where nothing is stored.
+     */
+    internal fun ownedByKnown(): Boolean = synchronized(vaultsLock) {
+        if (storage == null) return@synchronized true
+        me() != null && judgedNow() && opened != null && !owed
+    }
 
     /**
      * Whether the book can be judged: the stored copy was read this run and is neither [VaultsHealth.Damaged] nor [VaultsHealth.Newer],
@@ -389,7 +408,7 @@ internal fun descriptorIn(bsms: String): String = bsms.lines().getOrNull(1)?.tri
 
 /**
  * "MV3", then every value as "<length in UTF-16 units> <text>\n", so labels, Thai and BSMS newlines need no escaping, followed by
- * the vault/hardware numbers, MV3's single-sig wallets, single-sig number, and App Lock flag. `verified` is not written, because a key
+ * the vault/hardware numbers, MV3's single-sig wallets, single-sig number, and App Lock ([APP_LOCK_CODE]). `verified` is not written, because a key
  * is here only after Verify Key. Reads MV1 (before hardware wallets), MV2 (before single-sig wallets and App Lock, and pre-f38e8f4 MV2
  * texts without wallet numbers), and MV3 with older formats' new fields defaulted.
  */
@@ -397,6 +416,9 @@ private object VaultBookCodec {
     private const val MAX_BYTES = 1_048_576
     private val SOURCE_CODE = mapOf(KeySourceLabel.ThisDevice to 0, KeySourceLabel.MebitOther to 1, KeySourceLabel.Jade to 2, KeySourceLabel.TrezorSafe7 to 3)
     private val POLICY_CODE = mapOf(CustodyPolicy.PersonalCustody to 0)
+
+    /** App Lock: 0 no value yet, as every MV3 text before off existed wrote, 1 on, 2 off. */
+    private val APP_LOCK_CODE = mapOf(null to 0, true to 1, false to 2)
 
     /** A device's code is its key source's. */
     private val KIND_CODE = mapOf(WalletKind.JADE to 2, WalletKind.TREZOR_SAFE7 to 3)
@@ -469,7 +491,7 @@ private object VaultBookCodec {
             text.field(wallet.pending)
         }
         text.field(book.lastSingleSigNumber)
-        text.field(if (book.appLockEnabled) 1 else 0)
+        text.field(APP_LOCK_CODE.getValue(book.appLock))
         val encoded = text.toString()
         try {
             encoded.encodeToByteArray(throwOnInvalidSequence = true) // a lone surrogate in a label would not read back
@@ -557,8 +579,13 @@ private object VaultBookCodec {
             }
         }
         val lastSingleSig = if (v3) fields.number() ?: return Decoded.Damaged else 0
-        val appLockEnabled = if (v3) fields.flag() ?: return Decoded.Damaged else false
-        return if (fields.atEnd()) Decoded.Ok(owner, VaultBook(keys, vaults, hardware, lastVault, lastHardware, singleSigs, lastSingleSig, appLockEnabled)) else Decoded.Damaged
+        val appLock = if (v3) {
+            val code = fields.number() ?: return Decoded.Damaged
+            (APP_LOCK_CODE.entries.firstOrNull { it.value == code } ?: return Decoded.Newer).key
+        } else {
+            null
+        }
+        return if (fields.atEnd()) Decoded.Ok(owner, VaultBook(keys, vaults, hardware, lastVault, lastHardware, singleSigs, lastSingleSig, appLock)) else Decoded.Damaged
     }
 
     private fun StringBuilder.field(value: Any) {

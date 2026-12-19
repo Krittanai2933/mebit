@@ -100,8 +100,6 @@ internal const val REMOVE_FAILED_LINE = "ลบกระเป๋าไม่ส
 
 internal const val DELETE_KEY_FAILED_LINE = "ลบกุญแจไม่สำเร็จ ลองอีกครั้ง"
 
-internal const val DELETE_KEY_ONLY_ONE_THAT_OPENS_LINE = "ลบไม่ได้ · กุญแจอื่นในเครื่องนี้เปิดไม่ได้ เพิ่มกุญแจใหม่ก่อน"
-
 /** The title of every delete and remove sheet, for a key, a one-key wallet or a several-key wallet. */
 internal fun removeSheetTitle(name: String) = "${deleteWords(name)} ออกจากเครื่องนี้ไหม"
 

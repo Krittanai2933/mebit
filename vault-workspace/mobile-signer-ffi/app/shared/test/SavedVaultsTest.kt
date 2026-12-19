@@ -424,11 +424,11 @@ class SavedVaultsTest {
         val v2Storage = FakeVaultsStorage(GOLDEN_HW)
         val v2Vaults = opened(v2Storage)
         assertEquals(VaultsHealth.Ok, v2Vaults.health)
-        assertEquals(HW_BOOK, v2Vaults.current, "MV2 opens with empty singleSigs and appLockEnabled = false")
+        assertEquals(HW_BOOK, v2Vaults.current, "MV2 opens with empty singleSigs and no App Lock value (appLock = null)")
         assertEquals(GOLDEN_HW, v2Storage.text, "an open writes nothing")
-        v2Vaults.edit { it.copy(appLockEnabled = true) }
+        v2Vaults.edit { it.copy(appLock = true) }
         assertTrue(v2Storage.text.startsWith("MV3\n"))
-        assertTrue(opened(v2Storage).current.appLockEnabled)
+        assertEquals(true, opened(v2Storage).current.appLock)
     }
 
     @Test
@@ -494,7 +494,7 @@ class SavedVaultsTest {
         assertEquals(VaultsHealth.Ok, zeroKeys.health)
         assertEquals(0, storage.deletes, "device-owned book is never deleted as orphan")
         assertEquals(SINGLE_SIG_BOOK, zeroKeys.current)
-        assertTrue(zeroKeys.current.appLockEnabled)
+        assertEquals(true, zeroKeys.current.appLock)
     }
 
     @Test
@@ -963,7 +963,7 @@ private val SINGLE_SIG_BOOK = VaultBook(
     vaults = listOf(VAULT),
     singleSigs = listOf(PUBLIC_SINGLE_SIG),
     lastSingleSigNumber = 3,
-    appLockEnabled = true,
+    appLock = true,
 )
 
 private val GOLDEN_SIG_MV3 =

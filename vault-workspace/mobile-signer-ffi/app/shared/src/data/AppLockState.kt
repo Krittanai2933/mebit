@@ -26,7 +26,7 @@ class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
         leftAt = clock.markNow()
     }
 
-    /** [enabled] is whether the user turned the lock on. */
+    /** [enabled] is whether App Lock is in force ([Wallets.appLockInForce]). */
     fun onForeground(enabled: Boolean) {
         val left = leftAt
         leftAt = null
@@ -38,7 +38,7 @@ class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
     }
 
     /**
-     * Asks for the owner before spending when the user turned the lock on. A phone whose own lock is gone is asked even with it off,
+     * Asks for the owner before spending while App Lock is in force. A phone whose own lock is gone is asked even with it off,
      * and its check answers Unavailable, so it signs nothing. Fails closed, so anything but a match refuses.
      */
     suspend fun confirm(biometrics: Biometrics, enabled: Boolean, reason: String): Boolean =

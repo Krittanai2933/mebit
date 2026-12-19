@@ -36,8 +36,10 @@ import com.mebit.app.CloseNativeSheetsWhileCovered
 import com.mebit.app.Pairings
 import com.mebit.app.Place
 import com.mebit.app.SystemBack
+import com.mebit.app.keyName
 import com.mebit.app.rememberLeaveApp
 import com.mebit.app.data.AppLockState
+import com.mebit.app.data.BrokenKey
 import com.mebit.app.data.CreateWalletDraft
 import com.mebit.app.data.DELETE_AUTH_FAILED_LINE
 import com.mebit.app.data.DeleteAuthOutcome
@@ -115,6 +117,7 @@ import com.mebit.app.feature.onboarding.LockMode
 import com.mebit.app.feature.onboarding.VerifyWordsScreen
 import com.mebit.app.feature.onboarding.WelcomeScreen
 import com.mebit.app.feature.onboarding.notSavedText
+import com.mebit.app.feature.onboarding.saveNoticeText
 import com.mebit.app.feature.vault.CREATE_FAILED_LINE
 import com.mebit.app.feature.vault.ChooseKeyScreen
 import com.mebit.app.feature.vault.ChooseKeysScreen
@@ -159,7 +162,6 @@ import com.mebit.app.feature.send.hardwareDeleteItem
 import com.mebit.app.feature.send.DEMO_TX
 import com.mebit.app.feature.send.VaultReceiveScreen
 import com.mebit.app.feature.send.DELETE_KEY_FAILED_LINE
-import com.mebit.app.feature.send.DELETE_KEY_ONLY_ONE_THAT_OPENS_LINE
 import com.mebit.app.feature.send.REMOVE_FAILED_LINE
 import com.mebit.app.feature.send.WalletChoice
 import com.mebit.app.feature.send.singleSigDeleteItem
@@ -273,7 +275,7 @@ internal fun MebitNavHost(
     var unsupportedModel by remember { mutableStateOf<String?>(null) }
     // The row a tap opened, whole, so the detail draws at once. The catalog opens the demo row until a tap.
     var openedTx by remember { mutableStateOf(DEMO_TX) }
-    val appLockEnabled = vaults.current.appLockEnabled || wallets.listed.any { it.session.appLockEnabled }
+    val appLockEnabled = wallets.appLockInForce(vaults)
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { appLock.onBackground() }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { appLock.onForeground(appLockEnabled) }
@@ -396,7 +398,7 @@ internal fun MebitNavHost(
 
     fun addKey(import: Boolean) {
         addLine = wallets.addRefusal()?.let(::addRefusalLine)
-        val w = wallets.beginAdd(appLockEnabled) ?: return
+        val w = wallets.beginAdd() ?: return
         if (import) {
             importDraft = ffiImportSeedDraft()
             navigate(MovieRoute.ImportSeed, w.place)
@@ -507,7 +509,6 @@ internal fun MebitNavHost(
                     w = phone,
                     book = vaults,
                     ownerCheck = { check(key.label) },
-                    appLockEnabled = appLockEnabled,
                     onGone = { next ->
                         for (i in backStack.indices) {
                             if (backStack[i].place == phone.place) backStack[i] = backStack[i].copy(place = next.place)
@@ -520,7 +521,18 @@ internal fun MebitNavHost(
             when (result) {
                 KeyRemoval.Removed, KeyRemoval.Refused -> Unit
                 KeyRemoval.NotErased -> keyDeleteError = DELETE_KEY_FAILED_LINE
-                KeyRemoval.OnlyOneThatOpens -> keyDeleteError = DELETE_KEY_ONLY_ONE_THAT_OPENS_LINE
+            }
+        }
+    }
+
+    fun removeBrokenKey(key: BrokenKey) {
+        runDelete(
+            clearError = { keyDeleteError = null },
+            setError = { keyDeleteError = it },
+        ) { check ->
+            when (wallets.removeBrokenKey(key.place, vaults) { check(key.place.keyName) }) {
+                KeyRemoval.Removed, KeyRemoval.Refused -> Unit
+                KeyRemoval.NotErased -> keyDeleteError = DELETE_KEY_FAILED_LINE
             }
         }
     }
@@ -656,7 +668,7 @@ internal fun MebitNavHost(
                         mode = LockMode.Enable,
                         onDone = { finishAdd(endSetup(session)) },
                         onOpenCatalog = openCatalog,
-                        onEnableLock = { vaults.edit { it.copy(appLockEnabled = true) } },
+                        onEnableLock = { vaults.edit { it.copy(appLock = true) } },
                     )
                     MovieRoute.AddKey -> AddKeyScreen(
                         line = addLine,
@@ -708,6 +720,10 @@ internal fun MebitNavHost(
                         // Only while the backup is unconfirmed: once it is, no screen shows the words again.
                         backup = { key -> if (key.verified) null else wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }?.let { w -> { openWords(w.place) } } },
                         onDeleteKey = { deleteKey(it) },
+                        broken = wallets.brokenKeys,
+                        onRemoveBroken = { removeBrokenKey(it) },
+                        // One line per distinct notice, so two keys whose last write failed do not say it twice.
+                        notSaved = wallets.listed.map { it.session }.distinctBy { saveNoticeText(it.saved, it.notSavedBecause, it.lastSaveFailed) },
                         deleteError = keyDeleteError,
                         onClearDeleteError = { keyDeleteError = null },
                         onAddKey = { navigate(MovieRoute.AddKey) },

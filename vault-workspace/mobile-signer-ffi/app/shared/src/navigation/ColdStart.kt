@@ -13,7 +13,7 @@ sealed interface Boot {
     /** A wallet is saved: the owner check comes first. */
     data object Locked : Boot
 
-    /** Saved but can never open: recovery only. */
+    /** A record is saved, none can ever open, and no book is saved beside it: recovery only. A saved book opens the app instead. */
     class Broken(val cause: Cause) : Boot
 
     /** Every wallet installed: show the nav host at this route, for the wallet at [place]. */

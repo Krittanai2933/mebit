@@ -255,7 +255,7 @@ class DeleteAuthTest {
         val sig = singleSigRecord(id = "sig_1", fp = p1Fp, addressType = AddressType.NATIVE_SEGWIT)
         val hw = hardwareWallet(id = "hw_1", fp = "11223344", addressType = AddressType.NATIVE_SEGWIT)
         val v = vault(id = "vault_1", fp = p1Fp)
-        rig.book.edit { it.copy(keys = listOf(extKey), singleSigs = listOf(sig), hardware = listOf(hw), vaults = listOf(v), appLockEnabled = true) }
+        rig.book.edit { it.copy(keys = listOf(extKey), singleSigs = listOf(sig), hardware = listOf(hw), vaults = listOf(v), appLock = true) }
 
         val beforeText = rig.storage.text
         val beforeWrites = rig.storage.writes
@@ -283,13 +283,13 @@ class DeleteAuthTest {
                 p1,
                 rig.book,
                 ownerCheck = { confirmOwnerForDelete(FakeBiometrics(BiometricResult.Success), p1.session.keyName) == DeleteAuthOutcome.Passed },
-                appLockEnabled = true,
             ) { nextAfterFirst = it },
         )
         assertEquals(Place.all[1], nextAfterFirst?.place)
         assertEquals(1, rig.shelf.places.getValue(Place.FIRST).erases)
         assertEquals(0, rig.shelf.places.getValue(Place.all[1]).erases)
         assertEquals(p2Fp, storedOwner(rig.storage))
+        assertTrue(rig.wallets.appLockInForce(rig.book), "App Lock the book holds stays in force after the first key goes")
         assertEquals(listOf(p2), rig.wallets.listed)
         assertEquals(listOf(sig), rig.singleSigs.all)
         assertEquals(listOf(hw), rig.hardware.all)
@@ -303,9 +303,10 @@ class DeleteAuthTest {
                 p2,
                 rig.book,
                 ownerCheck = { confirmOwnerForDelete(FakeBiometrics(BiometricResult.Success), p2.session.keyName) == DeleteAuthOutcome.Passed },
-                appLockEnabled = true,
             ),
         )
+        // App Lock was turned on in the book before the first deletion, so it is still in force with no phone key left.
+        assertTrue(rig.wallets.appLockInForce(rig.book), "App Lock the book holds outlives the last key")
         assertEquals(1, rig.shelf.places.getValue(Place.all[1]).erases)
         assertEquals(DEVICE_BOOK_OWNER, storedOwner(rig.storage))
         assertEquals(emptyList(), rig.wallets.listed)
@@ -358,7 +359,7 @@ class DeleteAuthTest {
         owedRig.book.edit { it.copy(keys = emptyList()) } // sets opened = p1.fingerprint
         assertEquals(p1.session.fingerprint, storedOwner(owedRig.storage))
         owedRig.storage.failWrite = true
-        owedRig.book.edit { it.copy(appLockEnabled = true) } // owed = true, opened = p1
+        owedRig.book.edit { it.copy(appLock = true) } // owed = true, opened = p1
         assertFalse(owedRig.book.canHandOver(p2.session.fingerprint))
         assertEquals(KeyRemoval.NotErased, owedRig.wallets.removeKey(p2, owedRig.book, countCheck))
         assertEquals(0, calls, "owed edit under another owner must refuse before ownerCheck")

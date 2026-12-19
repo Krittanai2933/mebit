@@ -75,9 +75,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
+import com.mebit.app.data.BrokenKey
+import com.mebit.app.data.Cause
 import com.mebit.app.data.KeySourceLabel
 import com.mebit.app.data.KeyringStore
+import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.SavedKey
+import com.mebit.app.feature.onboarding.NotSavedNotice
+import com.mebit.app.keyName
 import com.mebit.app.feature.send.ConfirmSheet
 import com.mebit.app.feature.send.deleteKeyBody
 import com.mebit.app.feature.send.removeSheetTitle
@@ -349,7 +354,10 @@ internal fun keyArrival(source: KeySourceLabel, isMock: Boolean): Pair<String, S
 /**
  * Penpot 2.1, in 6.2's order and subtitle while a key is unconfirmed. 6.2's two buttons and its "ไปที่ Wallet" text are not built.
  * Each key's ⋯ holds [deleteItem]'s item, and an offered delete asks first (2.1.9). A key whose 24 words are on this phone and whose
- * backup is unconfirmed also gets [backup]'s "สำรองกุญแจ 24 คำ" above it, an item no board draws yet.
+ * backup is unconfirmed also gets [backup]'s "สำรองกุญแจ 24 คำ" above it, an item no board draws yet. Each [broken] record, which can never
+ * open, gets a card of its own after the keys, whose ⋯ removes it after a confirm, under one line that says to import its 24 words again.
+ * [notSaved]'s sessions each draw the not-saved line the Wallet list draws, so first setup, which ends here, says it too. No board draws
+ * either.
  */
 @Composable
 fun KeyringScreen(
@@ -358,6 +366,9 @@ fun KeyringScreen(
     usingWallets: (SavedKey) -> List<String> = { emptyList() },
     backup: (SavedKey) -> (() -> Unit)? = { null },
     onDeleteKey: (SavedKey) -> Unit,
+    broken: List<BrokenKey> = emptyList(),
+    onRemoveBroken: (BrokenKey) -> Unit = {},
+    notSaved: List<OnboardingSession> = emptyList(),
     deleteError: String? = null,
     onClearDeleteError: () -> Unit = {},
     onAddKey: () -> Unit,
@@ -367,6 +378,7 @@ fun KeyringScreen(
 ) {
     val keys = keyringOrder(store.keys)
     var deleting by remember { mutableStateOf<SavedKey?>(null) }
+    var removingBroken by remember { mutableStateOf<BrokenKey?>(null) }
     MebitScreen(
         eyebrow = null,
         // The title is drawn below so the + shares its row, as on the board.
@@ -385,14 +397,19 @@ fun KeyringScreen(
             Text(MovieRoute.Keyring.titleTh, color = MbNavyInk, fontSize = 28.sp, fontWeight = FontWeight.Medium, lineHeight = 34.sp, modifier = Modifier.weight(1f).testTag("title"))
             PlusButton("cta_keyring_add", "เพิ่มกุญแจ", onAddKey, Modifier.padding(end = 9.dp))
         }
-        if (keys.isEmpty()) {
+        if (keys.isEmpty() && broken.isEmpty()) {
             Text("ยังไม่มีกุญแจในคลัง", color = MbBody, fontSize = 13.5.sp, fontWeight = FontWeight.Light, modifier = Modifier.padding(top = 4.dp).testTag("keyring_empty"))
         } else {
-            TotalLine("${keys.size} กุญแจ", "keyring_total")
+            TotalLine("${keys.size + broken.size} กุญแจ", "keyring_total")
         }
         Spacer(modifier = Modifier.height(25.dp))
         deleteError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.testTag("delete_failed"))
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        notSaved.forEach { NotSavedNotice(it, Modifier.padding(bottom = 12.dp)) }
+        if (broken.isNotEmpty()) {
+            Text(BROKEN_KEYS_HINT, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.testTag("keyring_broken_hint"))
             Spacer(modifier = Modifier.height(12.dp))
         }
         keys.forEach { key ->
@@ -403,6 +420,25 @@ fun KeyringScreen(
                 onOpen = onClearDeleteError,
             ) { deleting = key }
             Spacer(modifier = Modifier.height(10.dp))
+        }
+        broken.forEach { key ->
+            BrokenKeyCard(key, onOpen = onClearDeleteError) { removingBroken = key }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+    removingBroken?.let { key ->
+        ConfirmSheet(
+            tag = "dialog_delete_broken_key",
+            title = removeSheetTitle(key.place.keyName),
+            body = brokenKeyBody(key.cause),
+            onCancel = { removingBroken = null },
+        ) {
+            PrimaryCta("ลบกุญแจ", "cta_delete_broken_confirm", {
+                removingBroken = null
+                onRemoveBroken(key)
+            })
+            Spacer(modifier = Modifier.height(10.dp))
+            SecondaryCta("ยกเลิก", "cta_delete_broken_cancel", { removingBroken = null })
         }
     }
     deleting?.let { key ->
@@ -472,6 +508,62 @@ private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, on
         )
     }
 }
+
+/** A record that never opens, drawn as [KeyCard] with the place's name, what went wrong and a "เปิดไม่ได้" pill. Its ⋯ always offers delete. */
+@Composable
+private fun BrokenKeyCard(key: BrokenKey, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    val tag = "broken_${key.place.number}"
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(62.dp)
+            .shadow(4.dp, shape, clip = false)
+            .clip(shape)
+            .background(MbWhite)
+            .border(1.dp, MbBorder, shape),
+    ) {
+        Box(Modifier.matchParentSize().semantics(mergeDescendants = true) {}.testTag("key_$tag")) {
+            Box(Modifier.offset(x = 16.dp, y = 12.dp).size(38.dp).clip(RoundedCornerShape(12.dp)).background(MbChip), contentAlignment = Alignment.Center) {
+                KeyLogo(KeySourceLabel.ThisDevice, 21.dp)
+            }
+            Text(key.place.keyName, color = MbNavyInk, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = 66.dp, top = 10.dp, end = 132.dp))
+            Text(brokenKeyLine(key.cause), color = MbSlate, fontSize = 11.sp, fontWeight = FontWeight.Light, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = 66.dp, top = 31.dp, end = 132.dp))
+            Box(
+                modifier = Modifier.align(Alignment.TopEnd).padding(end = 46.dp, top = 19.dp).size(width = 72.dp, height = 24.dp).clip(CircleShape).background(MbIconWash),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("เปิดไม่ได้", color = MaterialTheme.colorScheme.error, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        CardDeleteMenu(
+            tag,
+            "ลบกุญแจ",
+            DeleteItem.Offered,
+            onDark = false,
+            onDelete = onDelete,
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 5.dp),
+            onOpen = onOpen,
+        )
+    }
+}
+
+/** Above the cards of records that never open: what to do about them. */
+private const val BROKEN_KEYS_HINT = "ลบกุญแจที่เปิดไม่ได้ออก แล้วนำเข้า 24 คำอีกครั้งจากปุ่ม +"
+
+/** Pure. A broken record's card line: why it cannot open. */
+internal fun brokenKeyLine(cause: Cause): String = when (cause) {
+    Cause.KeyGone -> "ระบบล็อกของเครื่องเปิดไม่ได้แล้ว"
+    Cause.Corrupt -> "อ่านกุญแจที่บันทึกไว้ไม่ได้"
+    Cause.NewerVersion -> "บันทึกโดย mebit เวอร์ชันใหม่กว่า"
+    Cause.UnsupportedNetwork -> "เป็นกุญแจของอีกเครือข่าย"
+    Cause.Missing -> "ไม่พบกุญแจที่บันทึกไว้"
+}
+
+/** Pure. The confirm's body before a broken record is removed: only it goes, and its 24 words bring the key back. */
+internal fun brokenKeyBody(cause: Cause): String =
+    "กุญแจนี้เปิดไม่ได้แล้ว · ลบออกแล้วนำเข้า 24 คำอีกครั้งจากปุ่ม + ในคลังกุญแจ\nกระเป๋าและกุญแจอื่นจะไม่ถูกลบ" +
+        if (cause == Cause.NewerVersion) "\nถ้าอัปเดต mebit ก่อน อาจเปิดกุญแจนี้ได้" else ""
 
 @Composable
 private fun DeleteKeySheet(key: SavedKey, usingWallets: List<String>, onConfirm: () -> Unit, onCancel: () -> Unit) {

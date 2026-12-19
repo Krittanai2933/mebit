@@ -321,7 +321,7 @@ class SingleSigWalletsTest {
             "BSMS 1.0\nwsh(sortedmulti(2,[$PUBLIC_FINGERPRINT/48'/1'/0'/2']$bip48Xpub,[$jadeFp/48'/1'/0'/2']tpub-jade))\n/0/*,/1/*",
             listOf(PUBLIC_FINGERPRINT, jadeFp),
         )
-        rig.book.edit { it.copy(keys = listOf(jadeKey), vaults = listOf(vault), appLockEnabled = true) }
+        rig.book.edit { it.copy(keys = listOf(jadeKey), vaults = listOf(vault), appLock = true) }
 
         val chain = rig.singleSigs.chain(wallet)
         assertIs<PhoneKeyLink.Present>(rig.singleSigs.keyLink(wallet))
@@ -335,7 +335,7 @@ class SingleSigWalletsTest {
         assertNotNull(chain.heldSend)
 
         // Delete the LAST phone key even though both single-sig and multisig wallets reference it.
-        assertEquals(KeyRemoval.Removed, rig.wallets.removeKey(phone, rig.book, ownerCheck = { true }, appLockEnabled = true))
+        assertEquals(KeyRemoval.Removed, rig.wallets.removeKey(phone, rig.book, ownerCheck = { true }))
         assertEquals(emptyList(), rig.wallets.listed)
         assertTrue(rig.wallets.all.isNotEmpty())
         assertEquals(listOf(wallet), rig.singleSigs.all, "single-sig wallet survives phone key deletion")
@@ -376,7 +376,7 @@ class SingleSigWalletsTest {
         assertIs<KeySigner.Device>(missingSigners[1])
 
         // Re-importing the SAME 24 words automatically restores PhoneKeyLink.Present and signing!
-        val reimported = assertNotNull(rig.wallets.beginAdd(appLockEnabled = true))
+        val reimported = assertNotNull(rig.wallets.beginAdd())
         reimported.session.restoreFromWords(PUBLIC_WORDS_12)
         assertIs<PhoneKeyLink.Present>(rig.singleSigs.keyLink(wallet))
         assertTrue(chain.keyPresent)
@@ -445,9 +445,9 @@ class SingleSigWalletsTest {
         phone.session.restoreFromWords(PUBLIC_WORDS_12)
         val sig = assertIs<SingleSigAdd.Added>(first.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT))).wallet
         val vault = CreatedVault("vault_1", "Wallet 1", 1, 1, CustodyPolicy.PersonalCustody, "addr-1-tpub-jade", "x\nwsh(sortedmulti(1,tpub-jade))", listOf(jadeFp))
-        first.book.edit { it.copy(keys = listOf(jadeKey), vaults = listOf(vault), appLockEnabled = true) }
+        first.book.edit { it.copy(keys = listOf(jadeKey), vaults = listOf(vault), appLock = true) }
 
-        assertEquals(KeyRemoval.Removed, first.wallets.removeKey(phone, first.book, ownerCheck = { true }, appLockEnabled = true))
+        assertEquals(KeyRemoval.Removed, first.wallets.removeKey(phone, first.book, ownerCheck = { true }))
         assertEquals(Marker.Kept, shelf.marker)
 
         // Cold restart with 0 phone keys and surviving VaultBook.
@@ -466,7 +466,7 @@ class SingleSigWalletsTest {
         assertEquals(VaultsHealth.Ok, second.book.health)
         assertEquals(listOf(sig), second.singleSigs.all)
         assertEquals(listOf(vault), second.book.current.vaults)
-        assertTrue(second.book.current.appLockEnabled)
+        assertEquals(true, second.book.current.appLock)
         assertSame(PhoneKeyLink.Missing, second.singleSigs.keyLink(sig))
         second.singleSigs.chain(sig).refresh()
         assertEquals(80_000L, second.singleSigs.chain(sig).balanceSats)

@@ -15,6 +15,7 @@ import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.QuotedSend
+import com.mebit.ffi.signer.hotAccountXpub
 import com.mebit.ffi.signer.hotReceiveAddress
 import com.mebit.ffi.signer.restoreSoftwareMultisigKey
 import kotlinx.coroutines.runBlocking
@@ -23,6 +24,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private val P1 = Place.FIRST
@@ -68,11 +70,12 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
     val storage = FakeVaultsStorage(book)
     val guards = FakePlainFile()
 
-    /** The "key-wallets" file of the app's scan folder, which is what KeyWalletUpgrade writes its progress to. */
-    val upgradeFile = FakePlainFile()
-
     /** The wallets' payments that went out. */
     var posts = 0
+
+    /** Whether the record of the key at [place] says App Lock is on, as the phone keeps it now. */
+    fun recordSaysAppLock(place: Place): Boolean =
+        assertIs<UnlockResult.Opened>(SavedWallet(shelf.places.getValue(place)).openNow(), "the key at $place opens").record.appLockEnabled
 
     suspend fun saved(place: Place, record: WalletRecord): UpdatedPhone {
         assertIs<SaveResult.Written>(SavedWallet(shelf.places.getValue(place)).save(record, WriteMode.Create), "the save by the build before")
@@ -82,7 +85,6 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
     /** One process: the stores wired as WalletGate wires them, the owner check passed, then the book read as the navigation host reads it. */
     suspend fun open(): AppRun {
         lateinit var book: SavedVaults
-        lateinit var upgrade: KeyWalletUpgrade
         val wallets = Wallets(
             shelf,
             payments = PendingPayments(guards),
@@ -97,9 +99,8 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
             KeyNetwork.TEST,
             owners = { wallets.vaultOwners() },
             onSaved = { shelf.store(P1).writeMarker(Marker.Kept) },
-            afterSync = { upgrade.run() },
+            afterSync = { wallets.moveAppLockInto(book) },
         )
-        upgrade = KeyWalletUpgrade(wallets, book, upgradeFile)
         val singleSigs = SingleSigWallets(
             book,
             phoneKeys = { wallets.listed },
@@ -127,12 +128,12 @@ private class AppRun(val gate: WalletGateState, val wallets: Wallets, val book: 
     /** Each phone wallet the Wallet list shows, as its address type and first address. */
     val shown: List<Pair<AddressType, String>> get() = singleSigs.all.map { it.addressType to it.address }
 
-    /** Whether App Lock is on, as the navigation host reads it. */
-    val appLocked: Boolean get() = book.current.appLockEnabled || wallets.listed.any { it.session.appLockEnabled }
+    /** Whether App Lock is in force, as the navigation host reads it. */
+    val appLocked: Boolean get() = wallets.appLockInForce(book)
 
     /** Adds a key as Import does, up to the end of its setup. */
     fun import(words: List<String>): OpenWallet {
-        val added = assertNotNull(wallets.beginAdd(appLocked), "${wallets.addRefusal()}")
+        val added = assertNotNull(wallets.beginAdd(), "${wallets.addRefusal()}")
         added.session.restoreFromWords(words)
         added.session.endFirstSetup()
         assertEquals(SaveState.Saved, added.session.saved)
@@ -141,8 +142,13 @@ private class AppRun(val gate: WalletGateState, val wallets: Wallets, val book: 
     }
 
     suspend fun deleteKey(place: Place) {
-        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(place), book, ownerCheck = { true }, appLockEnabled = appLocked))
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(place), book, ownerCheck = { true }))
         book.sync()
+    }
+
+    /** What the user's switch for App Lock does: it writes the setting to the book, where the setting lives. */
+    fun turnAppLockOff() {
+        book.edit { it.copy(appLock = false) }
     }
 
     suspend fun deleteWallet(wallet: Pair<AddressType, String>) {
@@ -152,8 +158,8 @@ private class AppRun(val gate: WalletGateState, val wallets: Wallets, val book: 
 }
 
 /**
- * A phone whose app is updated from main, where each saved key was a single-sig wallet of its address type, to this build, where a wallet is
- * made apart from its key and kept in the book.
+ * A phone whose app is updated from main, where each saved key was a single-sig wallet of its address type, to this build, where a key and a
+ * wallet live apart. The update keeps the keys, the book and App Lock, and makes no wallet: the user makes the wallet from a key when they want one.
  */
 class UpgradeFromMainTest {
     private val native = OldKey(PUBLIC_WORDS_12)
@@ -161,71 +167,94 @@ class UpgradeFromMainTest {
     private val nested = OldKey(PUBLIC_WORDS_24, type = AddressType.NESTED_SEGWIT)
     private val legacy = OldKey(PUBLIC_WORDS_12, passphrase = "TREZOR", type = AddressType.LEGACY)
 
+    /** Makes the wallet of [key] as the user does from the key: its account key in its address type, handed to [SingleSigWallets.add]. */
+    private suspend fun AppRun.makeWalletOf(key: OldKey): SingleSigRecord =
+        singleSigs.add(key.type, hotAccountXpub(key.words, key.passphrase, KeyNetwork.TEST, key.type)).let {
+            assertIs<SingleSigAdd.Added>(it, "the user makes the wallet of the ${key.type} key, so none may be there already: $it").wallet
+        }
+
     @Test
-    fun theOnlyWalletOfAPhoneThatNeverHadABookIsStillThere(): Unit = runBlocking {
-        val phone = UpdatedPhone().saved(P1, native.record())
-        val first = phone.open()
-        assertEquals(MovieRoute.VaultList, assertIs<Boot.Open>(first.gate.boot).route)
-        assertEquals(listOf(AddressType.NATIVE_SEGWIT to PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).receive0), first.shown, "the wallet list after the update")
-        assertEquals(first.singleSigs.all, phone.open().singleSigs.all, "a restart shows the same one wallet")
+    fun aPhoneUpdatedFromMainMakesNoWalletTheUserDidNotMake(): Unit = runBlocking {
+        for (key in listOf(native, taproot, nested, legacy)) {
+            val phone = UpdatedPhone().saved(P1, key.record())
+            repeat(3) {
+                val run = phone.open()
+                assertEquals(MovieRoute.VaultList, assertIs<Boot.Open>(run.gate.boot).route, "${key.type}, run ${it + 1}")
+                assertEquals(emptyList(), run.shown, "no wallet of the ${key.type} key, run ${it + 1}")
+                assertEquals(emptyList(), run.book.current.singleSigs, "the book holds none, ${key.type}, run ${it + 1}")
+                assertEquals(1, run.wallets.listed.size, "the key itself stays, ${key.type}, run ${it + 1}")
+            }
+        }
     }
 
     @Test
-    fun aWalletBesideAJadeWalletOfTheSameWordsKeepsItsAddressType(): Unit = runBlocking {
-        val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record())
-        val run = phone.open()
-        assertEquals(listOf(PUBLIC_JADE_WALLET), run.book.current.hardware)
-        assertEquals(listOf(AddressType.TAPROOT to PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0), run.shown)
-    }
-
-    @Test
-    fun everyOldKeyKeepsTheWalletOfItsOwnAddressTypeAndAnUnfinishedSetupGetsNone(): Unit = runBlocking {
+    fun everyOldKeyStaysAKeyWithNoWalletAndAnUnfinishedSetupGoesOnWhereItStopped(): Unit = runBlocking {
         val unfinished = OldKey(PHRASE_3)
         val phone = UpdatedPhone()
             .saved(P1, taproot.record()).saved(P2, nested.record()).saved(P3, legacy.record()).saved(P4, unfinished.record(setupDone = false))
-        val run = phone.open()
-        val boot = assertIs<Boot.Open>(run.gate.boot)
-        assertEquals(MovieRoute.AddressType to P4, boot.route to boot.place, "the unfinished setup goes on where it stopped")
-        assertEquals(setOf(taproot.wallet, nested.wallet, legacy.wallet), run.shown.toSet())
-        assertEquals(3, run.shown.size, "one wallet a key: ${run.shown}")
-        assertEquals(3, run.singleSigs.all.map { it.id }.distinct().size)
-        assertEquals(3, run.singleSigs.all.map { it.name }.distinct().size, "each can be told from the others")
+        repeat(2) {
+            val run = phone.open()
+            val boot = assertIs<Boot.Open>(run.gate.boot)
+            assertEquals(MovieRoute.AddressType to P4, boot.route to boot.place, "the unfinished setup goes on where it stopped, run ${it + 1}")
+            assertEquals(emptyList(), run.shown, "no wallet from any of the four keys, run ${it + 1}: ${run.shown}")
+            assertEquals(4, run.wallets.listed.size, "all four keys, run ${it + 1}")
+        }
     }
 
     @Test
-    fun aWalletTheBookAlreadyHoldsIsNotDoubled(): Unit = runBlocking {
+    fun aKeyBesideAJadeWalletOfTheSameWordsLeavesOnlyTheJadeWalletInTheBook(): Unit = runBlocking {
+        val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record())
+        repeat(2) {
+            val run = phone.open()
+            assertEquals(listOf(PUBLIC_JADE_WALLET), run.book.current.hardware, "run ${it + 1}")
+            assertEquals(emptyList(), run.shown, "run ${it + 1}")
+        }
+    }
+
+    @Test
+    fun aWalletTheBookAlreadyHoldsIsKeptAsItIsAndNoOtherIsMade(): Unit = runBlocking {
         val account = PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT)
-        val phone = UpdatedPhone().saved(P1, native.record())
+        val phone = UpdatedPhone().saved(P1, native.record()).saved(P2, nested.record())
         val made = SingleSigRecord("sig_1", "กระเป๋าใช้จ่าย", AddressType.NATIVE_SEGWIT, PUBLIC_FINGERPRINT, account.xpub, account.receive0, network = KeyNetwork.TEST)
         SavedVaults(phone.storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) }).edit { it.copy(singleSigs = listOf(made), lastSingleSigNumber = 1) }
-        assertEquals(listOf(made), phone.open().singleSigs.all, "a phone that ran a build between made it by hand")
-
-        val jade = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, native.record()).open()
-        assertEquals(emptyList(), jade.shown, "the Jade wallet already has these addresses")
-        assertEquals(listOf(PUBLIC_JADE_WALLET), jade.book.current.hardware)
+        repeat(2) { assertEquals(listOf(made), phone.open().singleSigs.all, "a phone that ran a build between made it by hand, run ${it + 1}") }
     }
 
     @Test
-    fun aWalletTheUserDeletesNeverComesBack(): Unit = runBlocking {
+    fun theUserCanMakeTheWalletOfAnOldKeyAndItsFirstAddressIsTheOneMainShowed(): Unit = runBlocking {
+        for (key in listOf(native, taproot, nested, legacy)) {
+            val phone = UpdatedPhone().saved(P1, key.record())
+            val made = phone.open().makeWalletOf(key)
+            assertEquals(key.wallet.second, made.address, "the first receive address of the ${key.type} key's wallet, as main showed it")
+            assertEquals(key.type, made.addressType)
+            repeat(2) { assertEquals(listOf(key.wallet), phone.open().shown, "${key.type}, restart ${it + 1}") }
+        }
+    }
+
+    @Test
+    fun aWalletTheUserMadeAndDeletedNeverComesBack(): Unit = runBlocking {
         val phone = UpdatedPhone().saved(P1, native.record()).saved(P2, nested.record())
         val first = phone.open()
+        first.makeWalletOf(native)
+        first.makeWalletOf(nested)
         assertEquals(setOf(native.wallet, nested.wallet), first.shown.toSet())
         first.deleteWallet(native.wallet)
-        first.book.sync()
         assertEquals(listOf(nested.wallet), first.shown)
         repeat(2) { assertEquals(listOf(nested.wallet), phone.open().shown, "restart ${it + 1}") }
         assertEquals(2, phone.open().wallets.listed.size, "both keys stay")
     }
 
     @Test
-    fun aKeyAddedAfterTheUpdateGetsNoWallet(): Unit = runBlocking {
+    fun aKeyAddedAfterTheUpdateGetsNoWalletEither(): Unit = runBlocking {
         val phone = UpdatedPhone().saved(P1, native.record())
         val first = phone.open()
         first.import(PHRASE_4)
-        assertEquals(listOf(native.wallet), first.shown)
-        val second = phone.open()
-        assertEquals(listOf(native.wallet), second.shown, "only the old key had a wallet")
-        assertEquals(2, second.wallets.listed.size)
+        assertEquals(emptyList(), first.shown)
+        repeat(2) {
+            val later = phone.open()
+            assertEquals(emptyList(), later.shown, "restart ${it + 1}")
+            assertEquals(2, later.wallets.listed.size)
+        }
     }
 
     @Test
@@ -246,7 +275,7 @@ class UpgradeFromMainTest {
     }
 
     @Test
-    fun aBookThatCouldNotBeSavedOrReadGetsItsWalletsOnALaterRun(): Unit = runBlocking {
+    fun aBookThatCouldNotBeSavedOrReadLeavesTheBookAndTheKeysAsTheyWereAndMakesNoWallet(): Unit = runBlocking {
         val trouble = listOf<Pair<String, (FakeVaultsStorage, Boolean) -> Unit>>(
             "a save that fails" to { s, on -> s.failWrite = on },
             "a book that cannot be read" to { s, on -> s.unreadable = on },
@@ -254,47 +283,32 @@ class UpgradeFromMainTest {
         for ((case, set) in trouble) {
             val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record())
             set(phone.storage, true)
-            phone.open()
+            assertEquals(emptyList(), phone.open().shown, "$case, the run it happens in")
             set(phone.storage, false)
             repeat(2) {
                 val later = phone.open()
-                assertEquals(listOf(taproot.wallet), later.shown, "$case, later run ${it + 1}")
+                assertEquals(emptyList(), later.shown, "$case, later run ${it + 1}")
                 assertEquals(listOf(PUBLIC_JADE_WALLET), later.book.current.hardware, case)
+                assertEquals(1, later.wallets.listed.size, case)
             }
         }
     }
 
     @Test
-    fun aKeyAddedWhileTheUpdateCouldNotSaveGetsNoWalletEither(): Unit = runBlocking {
-        val phone = UpdatedPhone().saved(P1, native.record())
-        phone.storage.failWrite = true
-        phone.open().import(PHRASE_4)
-        phone.storage.failWrite = false
-        assertEquals(listOf(native.wallet), phone.open().shown, "only the old key had a wallet")
-    }
-
-    @Test
-    fun aKeyThatCouldNotBeReadAtFirstGetsItsWalletOnTheRunThatReadsIt(): Unit = runBlocking {
+    fun aKeyThatCouldNotBeReadAtFirstGetsNoWalletOnTheRunThatReadsIt(): Unit = runBlocking {
         val phone = UpdatedPhone().saved(P1, native.record()).saved(P2, nested.record())
         phone.shelf.places.getValue(P2).read = ReadResult.Unavailable(Why.TryLater)
-        repeat(2) { assertEquals(listOf(native.wallet), phone.open().shown, "run ${it + 1}, with one key unread") }
+        repeat(2) {
+            val run = phone.open()
+            assertEquals(emptyList(), run.shown, "run ${it + 1}, with one key unread")
+            assertEquals(1, run.wallets.listed.size)
+        }
         phone.shelf.places.getValue(P2).read = null
         repeat(2) {
             val run = phone.open()
-            assertEquals(setOf(native.wallet, nested.wallet), run.shown.toSet(), "run ${it + 1} with both keys read")
-            assertEquals(2, run.shown.size)
+            assertEquals(emptyList(), run.shown, "run ${it + 1} with both keys read")
+            assertEquals(2, run.wallets.listed.size)
         }
-    }
-
-    @Test
-    fun aWalletDeletedWhileAnotherKeyWasUnreadNeverComesBack(): Unit = runBlocking {
-        val phone = UpdatedPhone().saved(P1, native.record()).saved(P2, nested.record())
-        phone.shelf.places.getValue(P2).read = ReadResult.Unavailable(Why.TryLater)
-        val first = phone.open()
-        assertEquals(listOf(native.wallet), first.shown)
-        first.deleteWallet(native.wallet)
-        phone.shelf.places.getValue(P2).read = null
-        repeat(2) { assertEquals(listOf(nested.wallet), phone.open().shown, "restart ${it + 1}") }
     }
 
     @Test
@@ -321,15 +335,30 @@ class UpgradeFromMainTest {
     fun appLockOfAnOldKeyIsInTheBookAtTheFirstRun(): Unit = runBlocking {
         val locked = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record(appLock = true))
         val first = locked.open()
-        assertTrue(first.book.current.appLockEnabled, "App Lock was on in the key's record, and the book holds it now, apart from the key")
-        assertTrue(locked.open().book.current.appLockEnabled, "and after a restart")
+        assertEquals(true, first.book.current.appLock, "App Lock was on in the key's record, and the book holds it now, apart from the key")
+        assertTrue(first.appLocked)
+        repeat(2) { assertTrue(locked.open().appLocked, "and after restart ${it + 1}") }
 
         val unlocked = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record())
-        assertFalse(unlocked.open().book.current.appLockEnabled, "App Lock that was off is not turned on")
+        assertNull(unlocked.open().book.current.appLock, "App Lock that was off is not turned on, the book holds no value")
+        assertFalse(unlocked.open().appLocked)
     }
 
     @Test
-    fun aPaymentLeftUnknownByTheBuildBeforeStillStopsANewOne(): Unit = runBlocking {
+    fun appLockTheUserTurnsOffAfterTheUpdateStaysOffAcrossRestarts(): Unit = runBlocking {
+        val cases = listOf("a phone with a book from main" to { UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)) }, "a phone that never had a book" to { UpdatedPhone() })
+        for ((case, make) in cases) {
+            val phone = make().saved(P1, taproot.record(appLock = true))
+            val first = phone.open()
+            assertTrue(first.appLocked, "$case: App Lock was on before the update")
+            first.turnAppLockOff()
+            assertFalse(first.appLocked, "$case: off in the run that turned it off")
+            repeat(3) { assertFalse(phone.open().appLocked, "$case: still off after restart ${it + 1}, the key's old record says on") }
+        }
+    }
+
+    @Test
+    fun anOldPaymentGuardUnderTheKeysFingerprintStopsASendFromTheWalletTheUserMakesLater(): Unit = runBlocking {
         val inFile = UpdatedPhone().saved(P1, native.record()).also { it.guards.text = "$PUBLIC_FINGERPRINT $TEST_TXID 1000\n" }
         val inRecord = UpdatedPhone().also {
             // A build before the guard file kept the guard in the key's record (flag 8). Flag 1 is the confirmed backup.
@@ -339,12 +368,85 @@ class UpgradeFromMainTest {
         for ((case, phone) in listOf("in the guard file" to inFile, "in the key's record" to inRecord)) {
             repeat(2) {
                 val run = phone.open()
-                val wallet = assertNotNull(run.singleSigs.all.singleOrNull(), "$case: the wallet came over")
+                val wallet = run.singleSigs.all.singleOrNull() ?: run.makeWalletOf(native)
                 val chain = run.singleSigs.chain(wallet).apply { refresh() }
                 assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), chain.quote(SendRequest("tb1qdest", 20_000L, 5L, sendAll = false)), "$case, run ${it + 1}")
                 assertFalse(chain.prepare(20_000L, 5L, "tb1qdest") && chain.post(), case)
             }
             assertEquals(0, phone.posts, case)
         }
+    }
+
+    @Test
+    fun theOldRecordKeepsItsAppLockFlagOnceTheBookHoldsItAndTheKeyStaysOtherwiseAsItWas(): Unit = runBlocking {
+        val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record(appLock = true))
+        assertTrue(phone.recordSaysAppLock(P1), "before the first run of this build the record carries it")
+        val first = phone.open()
+        assertEquals(true, first.book.current.appLock, "the book holds it")
+        assertTrue(phone.recordSaysAppLock(P1), "and the record keeps its flag: nothing erases it, so a book that cannot be read later cannot lose App Lock")
+        val kept = assertIs<UnlockResult.Opened>(SavedWallet(phone.shelf.places.getValue(P1)).openNow()).record
+        assertEquals(taproot.words, kept.words, "the words are as they were")
+        assertEquals(taproot.fingerprint, kept.fingerprint)
+        assertEquals(AddressType.TAPROOT, kept.addressType)
+        assertTrue(kept.backupConfirmed && kept.addressTypeConfirmed)
+        assertTrue(first.appLocked, "App Lock is on")
+    }
+
+    @Test
+    fun appLockTheBookLaterWritesOffIsNeverTurnedBackOnByAnOldRecordAfterARestart(): Unit = runBlocking {
+        for (key in listOf(native, taproot)) {
+            val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, key.record(appLock = true))
+            val first = phone.open()
+            assertTrue(first.appLocked)
+            first.turnAppLockOff()
+            assertTrue(phone.recordSaysAppLock(P1), "${key.type}: the record keeps its flag, and the book's off still wins")
+            repeat(3) {
+                val run = phone.open()
+                assertEquals(false, run.book.current.appLock, "${key.type}: the book stays off, restart ${it + 1}")
+                assertFalse(run.appLocked, "${key.type}: restart ${it + 1}")
+                assertTrue(phone.recordSaysAppLock(P1), "${key.type}: restart ${it + 1}, the record is not rewritten")
+            }
+        }
+    }
+
+    @Test
+    fun aBookThatHoldsAppLockBesideARecordThatSaysSoIsOnAndTheUsersOffStaysOff(): Unit = runBlocking {
+        val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record(appLock = true))
+        // The book already holds App Lock and the record still says so, as after any earlier run of this build: the record keeps its flag.
+        SavedVaults(phone.storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) }).apply { sync(); edit { it.copy(appLock = true) } }
+        assertTrue(phone.recordSaysAppLock(P1))
+        val first = phone.open()
+        assertEquals(true, first.book.current.appLock)
+        assertTrue(phone.recordSaysAppLock(P1), "the run does not clear the flag")
+        first.turnAppLockOff()
+        repeat(2) { assertFalse(phone.open().appLocked, "off stays off, restart ${it + 1}") }
+    }
+
+    @Test
+    fun appLockStaysOnFromTheRecordWhileTheBookCannotBeSavedAndMovesAtTheFirstRunThatCan(): Unit = runBlocking {
+        val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record(appLock = true))
+        phone.storage.failWrite = true
+        repeat(2) {
+            val run = phone.open()
+            assertTrue(run.appLocked, "the book could not take App Lock, so the record's flag keeps it on, run ${it + 1}")
+            assertTrue(phone.recordSaysAppLock(P1), "the flag is not cleared before the book holds it, run ${it + 1}")
+        }
+        phone.storage.failWrite = false
+        val later = phone.open()
+        assertEquals(true, later.book.current.appLock, "the book holds it now")
+        assertTrue(phone.recordSaysAppLock(P1), "and the record keeps its flag")
+        assertTrue(later.appLocked)
+        assertTrue(phone.open().appLocked, "after a restart")
+    }
+
+    @Test
+    fun aKeyAddedAfterTheUpdateWhileAppLockIsOnNeverCarriesTheFlagAndAppLockStaysOnFromTheBook(): Unit = runBlocking {
+        val phone = UpdatedPhone(mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET)).saved(P1, taproot.record(appLock = true))
+        val first = phone.open()
+        assertTrue(first.appLocked)
+        first.import(PHRASE_4)
+        assertTrue(phone.recordSaysAppLock(P1), "the old key keeps its flag")
+        assertFalse(phone.recordSaysAppLock(P2), "the new key's record carries no flag")
+        assertTrue(phone.open().appLocked, "App Lock is the book's")
     }
 }
