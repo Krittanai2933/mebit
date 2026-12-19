@@ -528,7 +528,7 @@ class Wallets internal constructor(
         return KeyRemoval.Removed
     }
 
-    /** After the key at [place] is erased. The key is gone either way, so a name the book cannot drop now stays, and names no key but that one. */
+    /** After the key at [place] is erased. The key is gone either way, so a name the book cannot drop now stays until [Names] drops it, at the next rename or the next key here. */
     private fun dropKeyName(place: Place, book: SavedVaults) {
         if (place in book.current.phoneKeyNames) book.editSaved { it.copy(phoneKeyNames = it.phoneKeyNames - place) }
     }

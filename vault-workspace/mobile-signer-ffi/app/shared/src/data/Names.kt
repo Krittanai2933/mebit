@@ -72,23 +72,30 @@ class Names internal constructor(private val book: SavedVaults, private val wall
                 return@editSaved b
             }
             outcome = NameSave.Saved
-            b.withName(target, name, owner)
+            b.withoutStaleKeyNames().withName(target, name, owner)
         }
         return if (saved || outcome == NameSave.Taken) outcome else NameSave.NotSaved
     }
 
     /**
      * For a phone key that was just made or imported. When another key has its automatic name already, it gets and keeps the first free
-     * one of "มือถือ <place + 10>", "มือถือ <place + 20>" and on, numbers no place has. Also drops a name an earlier key left at [place].
+     * one of "มือถือ <place + 10>", "มือถือ <place + 20>" and on, numbers no place has. Also drops a name an earlier key left at [place],
+     * which may be of the same words. [isNew] is false once the user may have named the key, and a name it shows then stays.
      */
-    fun settlePhoneKey(place: Place) {
+    fun settlePhoneKey(place: Place, isNew: Boolean = true) {
         val session = phoneKey(place) ?: return
-        if (session.keyName != place.keyName) return
+        if (!isNew && session.keyName != place.keyName) return
         val target = NameTarget.PhoneKey(place)
         val taken = keyNamesBut(target, book.current)
         if (place.keyName !in taken && place !in book.current.phoneKeyNames) return
         val names = sequenceOf(place.keyName) + generateSequence(place.number + Place.COUNT) { it + Place.COUNT }.map { "มือถือ $it" }
         book.editSaved { it.withName(target, names.first { name -> name !in taken }, session.vaultsOwner() ?: session.fingerprint) }
+    }
+
+    /** Without the names of places that hold no key, left by a drop that failed. [keyNamesBut] does not count them, so a key may take one. */
+    private fun VaultBook.withoutStaleKeyNames(): VaultBook {
+        val held = wallets.listed.map { it.place } + wallets.unopened.keys
+        return copy(phoneKeyNames = phoneKeyNames.filterKeys { it in held })
     }
 
     private fun phoneKey(place: Place): OnboardingSession? = wallets.listed.find { it.place == place }?.session
@@ -129,9 +136,17 @@ internal fun numberAfter(base: String, name: String): Int? = if (name.startsWith
 internal fun freeNumbered(base: String, number: Long, taken: Collection<String>): String =
     generateSequence(number) { it + 1 }.map { "$base $it" }.first { it !in taken }
 
-/** [text] on one line, with no space or invisible character at its ends. */
-private fun cleanName(text: String): String =
-    text.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim { it.isWhitespace() || it.category == CharCategory.FORMAT }
+/** [text] on one line, with no space or invisible character at its ends. "" when nothing in it can be seen. */
+internal fun cleanName(text: String): String =
+    text.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim { it.isBlankOrFormat() }
+        .let { clean -> if (clean.all { it.isBlankOrFormat() || it in INVISIBLE }) "" else clean }
+
+private fun Char.isBlankOrFormat(): Boolean = isWhitespace() || category == CharCategory.FORMAT
+
+/** Marks, letters and a symbol that draw nothing: joiners, variation selectors, Hangul fillers and the blank Braille pattern. */
+private const val INVISIBLE =
+    "\u034F\u115F\u1160\u17B4\u17B5\u180B\u180C\u180D\u180F\u2800\u3164\uFFA0" +
+        "\uFE00\uFE01\uFE02\uFE03\uFE04\uFE05\uFE06\uFE07\uFE08\uFE09\uFE0A\uFE0B\uFE0C\uFE0D\uFE0E\uFE0F"
 
 /**
  * At most [max] UTF-16 units of [text], without the last letter when its vowel, tone mark or second surrogate would be cut off. Looks back

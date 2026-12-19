@@ -350,7 +350,7 @@ internal fun MebitNavHost(
     }
 
     fun afterKeySetup() {
-        names.settlePhoneKey(current.place)
+        names.settlePhoneKey(current.place, isNew = false)
         if (backStack.first().route == MovieRoute.Welcome) navigate(MovieRoute.AppLock) else finishAdd(endSetup(session))
     }
 
@@ -636,6 +636,7 @@ internal fun MebitNavHost(
                         draft = importDraft,
                         onRestored = {
                             importDraft = ffiImportSeedDraft()
+                            names.settlePhoneKey(current.place)
                             afterKeySetup()
                         },
                         onBack = onBack?.let { back ->
