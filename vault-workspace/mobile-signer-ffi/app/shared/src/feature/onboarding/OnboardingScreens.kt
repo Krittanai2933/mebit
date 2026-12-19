@@ -79,6 +79,7 @@ import com.mebit.app.ui.theme.MbSlate
 import com.mebit.app.ui.theme.MbBody
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import com.mebit.app.CaptureClaim
 import com.mebit.app.hideWhen
 import com.mebit.app.rememberCaptureGuard
@@ -345,7 +346,7 @@ private fun KeyCard(
         }
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f).padding(bottom = 4.dp)) {
-            Text(title, color = MbNavyInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = MbNavyInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(meta, color = MbSlate, fontSize = 12.5.sp, modifier = Modifier.testTag(metaTag))
         }
         Text(

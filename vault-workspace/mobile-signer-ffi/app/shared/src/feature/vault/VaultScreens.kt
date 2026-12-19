@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.mebit.app.ExportOutcome
@@ -450,15 +451,26 @@ internal fun WalletListCard(
         Box(Modifier.matchParentSize().clickable(role = Role.Button, onClick = onClick).testTag(tag)) {
             Box(Modifier.offset(x = 18.dp, y = 21.dp).size(8.dp).background(if (dark) MbBtcOrange else MbNavy, RoundedCornerShape(4.dp)))
             Text(kind, color = if (dark) MbWhite.copy(alpha = 0.72f) else MbSlate, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.offset(x = 32.dp, y = 16.dp))
-            Text(name, color = ink, fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.offset(x = 32.dp, y = 39.dp))
-            Text(detail, color = if (dark) MbWhite.copy(alpha = 0.66f) else MbSlate, fontSize = 11.5.sp, fontWeight = FontWeight.Light, modifier = Modifier.offset(x = 32.dp, y = 70.dp))
-            ShrinkText(
-                balance,
-                color = ink,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.align(Alignment.TopEnd).padding(end = 18.dp, top = 70.dp).widthIn(max = 150.dp).then(if (balanceTag != null) Modifier.testTag(balanceTag) else Modifier),
-            )
+            Text(name, color = ink, fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 32.dp, end = 18.dp, top = 39.dp))
+            // One row, so a long key name ends in … before the balance.
+            Row(Modifier.fillMaxWidth().padding(start = 32.dp, end = 18.dp, top = 70.dp)) {
+                Text(
+                    detail,
+                    color = if (dark) MbWhite.copy(alpha = 0.66f) else MbSlate,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Light,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                ShrinkText(
+                    balance,
+                    color = ink,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.widthIn(max = 150.dp).then(if (balanceTag != null) Modifier.testTag(balanceTag) else Modifier),
+                )
+            }
             if (badge != null) {
                 Box(
                     modifier = Modifier.align(Alignment.TopEnd).padding(end = 46.dp, top = 13.dp).height(24.dp).clip(CircleShape).background(MbIconWash).padding(horizontal = 10.dp),

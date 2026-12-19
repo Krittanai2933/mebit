@@ -91,6 +91,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import com.mebit.app.ui.theme.amountFontFamily
 
@@ -405,7 +406,7 @@ private fun SignPanel(tile: @Composable () -> Unit, keyName: String, keyLine: St
             Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(MbChip), contentAlignment = Alignment.Center) { tile() }
             Spacer(modifier = Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(keyName, color = MbNavyInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp, maxLines = 1)
+                Text(keyName, color = MbNavyInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(keyLine, color = MbSlate, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, modifier = Modifier.testTag("hw_sign_fingerprint"))
             }
             Row(Modifier.height(26.dp).clip(CircleShape).background(pill.fill).padding(start = if (pill.spinning) 11.dp else 10.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -512,6 +513,7 @@ internal fun MatchCard(review: SpendReview, walletName: String, unit: BtcUnit) {
             lineHeight = 16.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(modifier = Modifier.height(2.dp))

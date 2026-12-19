@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -147,7 +148,7 @@ internal fun WalletHero(
         Text(eyebrow, color = MbWhite.copy(alpha = board.eyebrowAlpha), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, lineHeight = 13.sp)
     }
     Spacer(modifier = Modifier.height(16.dp))
-    Text(name, color = MbWhite, fontSize = 19.sp, fontWeight = FontWeight.Medium, lineHeight = 25.sp)
+    Text(name, color = MbWhite, fontSize = 19.sp, fontWeight = FontWeight.Medium, lineHeight = 25.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     Spacer(modifier = Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.Bottom) {
         ShrinkText(
@@ -236,6 +237,9 @@ internal fun PolicyCard(
                 color = MbBody,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
+                // Two lines, so a long key name leaves the status after it on screen.
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).testTag("key_status_line"),
             )
             Text(
@@ -260,7 +264,7 @@ internal fun PolicyCard(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text(key.name, color = MbNavyInk, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+                            Text(key.name, color = MbNavyInk, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 text = key.line,
                                 color = MbSlate,

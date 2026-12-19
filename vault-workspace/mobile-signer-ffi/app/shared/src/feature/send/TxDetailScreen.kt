@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.QuoteCache
@@ -275,7 +276,7 @@ private fun Header(view: TxDetailView, walletName: String, onBack: (() -> Unit)?
             }
         }
         Spacer(modifier = Modifier.height(18.dp))
-        Text("$walletName · Bitcoin", color = MbWhite.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 16.sp)
+        Text("$walletName · Bitcoin", color = MbWhite.copy(alpha = 0.7f), fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(modifier = Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("tx_direction")) {
             TxDirectionIcon(view.received)
