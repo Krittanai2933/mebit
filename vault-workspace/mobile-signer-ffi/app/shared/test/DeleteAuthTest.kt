@@ -399,7 +399,7 @@ class DeleteAuthTest {
         assertEquals(VaultsHealth.Damaged, damaged.health)
         assertFalse(damaged.canHandOver(PUBLIC_FINGERPRINT))
 
-        val newer = SavedVaults(FakeVaultsStorage(encodedBook().replaceFirst("MV3", "MV4")), KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) }).apply { sync() }
+        val newer = SavedVaults(FakeVaultsStorage(encodedBook().replaceFirst("MV3", "MV5")), KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) }).apply { sync() }
         assertEquals(VaultsHealth.Newer, newer.health)
         assertFalse(newer.canHandOver(PUBLIC_FINGERPRINT))
 
@@ -886,7 +886,7 @@ class DeleteAuthTest {
         singleSigs: List<SingleSigRecord> = emptyList(),
     ): List<Pair<String, FakeVaultsStorage>> = listOf(
         "damaged book" to FakeVaultsStorage("not a book"),
-        "newer book" to FakeVaultsStorage(encodedBook(hardware = hardware, singleSigs = singleSigs).replaceFirst("MV3", "MV4")),
+        "newer book" to FakeVaultsStorage(encodedBook(hardware = hardware, singleSigs = singleSigs).replaceFirst("MV3", "MV5")),
         "unreadable book" to FakeVaultsStorage(encodedBook(hardware = hardware, singleSigs = singleSigs)).apply { unreadable = true },
     )
 }

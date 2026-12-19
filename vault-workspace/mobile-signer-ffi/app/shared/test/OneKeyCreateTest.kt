@@ -107,8 +107,8 @@ class OneKeyCreateTest {
     fun confirmKeyRenamesTheSavedKeyAndNothingElse() {
         val book = SavedVaults.memoryOnly()
         book.edit { it.copy(keys = listOf(jadeKey, safe7Key)) }
-        val store = KeyringStore(book = book)
-        assertTrue(store.rename(jadeKey.id, "Jade บนโต๊ะ"))
+        val names = Names(book, Wallets(FakeShelf()))
+        assertEquals(NameSave.Saved, names.rename(NameTarget.SavedKey(jadeKey.id), "Jade บนโต๊ะ"))
         assertEquals(listOf("Jade บนโต๊ะ", "Trezor ในตู้เซฟ"), book.current.keys.map { it.label })
     }
 

@@ -145,7 +145,7 @@ class SavedVaultsTest {
     @Test
     fun aNewerTextIsNeverOpenedOrOverwritten() {
         val newer = listOf(
-            "version 4" to GOLDEN_MV3.replaceFirst("MV3", "MV4"),
+            "version 5" to GOLDEN_MV3.replaceFirst("MV3", "MV5"),
             "a version too long for an int" to GOLDEN_MV3.replaceFirst("MV3", "MV99999999999"),
             "an unknown source" to GOLDEN.replaceFirst("1 2\n", "1 9\n"),
             "an unknown policy" to GOLDEN.replaceFirst("1 0\n13", "1 9\n13"),
@@ -432,6 +432,87 @@ class SavedVaultsTest {
     }
 
     @Test
+    fun everyOlderBookKeepsItsNamesAndIsSavedAsTheMv3TextItAlwaysWasWhileNoPhoneKeyIsNamed() {
+        val older = listOf(
+            Triple("MV1", GOLDEN_MV1, GOLDEN_MV3),
+            Triple("MV2", GOLDEN, GOLDEN_MV3),
+            Triple("MV2 with a hardware wallet", GOLDEN_HW, GOLDEN_HW_MV3),
+            Triple("MV3", GOLDEN_HW_MV3, GOLDEN_HW_MV3),
+            Triple("MV3 with a single-sig wallet", GOLDEN_SIG_MV3, GOLDEN_SIG_MV3),
+        )
+        for ((case, text, mv3) in older) {
+            val storage = FakeVaultsStorage(text)
+            val vaults = opened(storage)
+            assertEquals(VaultsHealth.Ok, vaults.health, case)
+            assertEquals(listOf("กุญแจบ้าน"), vaults.current.keys.map { it.label }, case)
+            assertEquals(listOf("Vault 1"), vaults.current.vaults.map { it.name }, case)
+            assertEquals(emptyMap(), vaults.current.phoneKeyNames, case)
+            val shown = vaults.current
+            vaults.edit { it.copy() }
+            assertEquals(mv3, storage.text, "$case, saved with nothing changed")
+
+            val key = NameTarget.PhoneKey(Place.FIRST)
+            vaults.edit { it.withName(key, "ออมทรัพย์", TEST_CHECK) }
+            assertTrue(storage.text.startsWith("MV4\n"), case)
+            assertEquals(shown.copy(phoneKeyNames = mapOf(Place.FIRST to PhoneKeyName(TEST_CHECK, "ออมทรัพย์"))), opened(storage).current, case)
+            vaults.edit { it.withName(key, "มือถือของฉัน", TEST_CHECK) }
+            assertEquals(mv3, storage.text, "$case, an older app reads the book again once the automatic name is back")
+        }
+    }
+
+    @Test
+    fun theMv4LayoutIsPinned() {
+        val storage = FakeVaultsStorage()
+        opened(storage).edit { MV4_BOOK }
+        assertEquals(GOLDEN_MV4, storage.text)
+        val read = opened(FakeVaultsStorage(GOLDEN_MV4))
+        assertEquals(VaultsHealth.Ok, read.health)
+        assertEquals(MV4_BOOK, read.current)
+    }
+
+    @Test
+    fun aMalformedMv4TextIsDamagedAndNeverOverwritten() {
+        val first = "1 1\n8 0a1b2c3d\n9 ออมทรัพย์\n"
+        val bad = listOf(
+            "place 0" to GOLDEN_MV4.replaceFirst(first, "1 0\n8 0a1b2c3d\n9 ออมทรัพย์\n"),
+            "place 11" to GOLDEN_MV4.replaceFirst("2 10\n", "2 11\n"),
+            "a place that is no number" to GOLDEN_MV4.replaceFirst("2 10\n", "2 1x\n"),
+            "a place listed twice" to GOLDEN_MV4.replaceFirst("2 10\n", "1 1\n"),
+            "an uppercase fingerprint" to GOLDEN_MV4.replaceFirst("8 9f8e7d6c", "8 9F8E7D6C"),
+            "a short fingerprint" to GOLDEN_MV4.replaceFirst("8 9f8e7d6c", "7 9f8e7d6"),
+            "no fingerprint" to GOLDEN_MV4.replaceFirst("8 9f8e7d6c", "0 "),
+            "a fingerprint that is not hex" to GOLDEN_MV4.replaceFirst("8 9f8e7d6c", "8 9f8e7dzz"),
+            "an empty name" to GOLDEN_MV4.replaceFirst("9 ออมทรัพย์", "0 "),
+            "a name of spaces" to GOLDEN_MV4.replaceFirst("9 ออมทรัพย์", "3    "),
+            "a name shorter than its length" to GOLDEN_MV4.replaceFirst("9 ออมทรัพย์", "10 ออมทรัพย์"),
+            "fewer names than counted" to GOLDEN_MV4.removeSuffix("2 10\n8 9f8e7d6c\n4 Work\n"),
+            "more names than counted" to GOLDEN_MV4 + first.replaceFirst("1 1", "1 2"),
+            "a negative count" to GOLDEN_MV4.replaceFirst("1 2\n$first", "2 -1\n$first"),
+            "no list of names" to GOLDEN_SIG_MV3.replaceFirst("MV3", "MV4"),
+            "names in an MV3 text" to GOLDEN_MV4.replaceFirst("MV4", "MV3"),
+        ) + (1 until GOLDEN_MV4.length).map { "cut at $it" to GOLDEN_MV4.substring(0, it) }
+        for ((case, text) in bad) {
+            assertFalse(text == GOLDEN_MV4, "$case changes the text")
+            val storage = FakeVaultsStorage(text)
+            val vaults = opened(storage)
+            assertEquals(VaultsHealth.Damaged, vaults.health, case)
+            assertEquals(VaultBook(), vaults.current, case)
+            assertFalse(vaults.editSaved { it.withName(NameTarget.PhoneKey(Place.FIRST), "ชื่อใหม่", TEST_CHECK) }, case)
+            vaults.edit(added(JADE))
+            assertEquals(text, storage.text, case)
+            assertEquals(0, storage.writes, case)
+        }
+    }
+
+    @Test
+    fun aHandOverKeepsTheNamesOfThePhoneKeys() {
+        val storage = FakeVaultsStorage(GOLDEN_MV4)
+        val both = SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(TEST_CHECK, OTHER_CHECK), everyPlaceOpened = true) }, deriveAddress = FAKE_DERIVE).apply { sync() }
+        assertTrue(both.handOver(TEST_CHECK, OTHER_CHECK))
+        assertEquals(GOLDEN_MV4.replaceFirst("8 0a1b2c3d\n", "8 9f8e7d6c\n"), storage.text, "only the owner changes")
+    }
+
+    @Test
     fun anMv2BookSavedBeforeTheWalletNumbersOpensWithEverythingInIt() {
         val storage = FakeVaultsStorage(GOLDEN_HW_36C71CF)
         val vaults = opened(storage)
@@ -450,7 +531,7 @@ class SavedVaultsTest {
         assertEquals(listOf(PUBLIC_SINGLE_SIG.guardKey), opened(FakeVaultsStorage(GOLDEN_SIG_MV3)).guardKeys())
         assertEquals(emptyList(), opened(FakeVaultsStorage(GOLDEN)).guardKeys())
         assertNull(opened(FakeVaultsStorage("not a book")).guardKeys(), "damaged")
-        assertNull(opened(FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV4"))).guardKeys(), "newer")
+        assertNull(opened(FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV5"))).guardKeys(), "newer")
         assertNull(SavedVaults(FakeVaultsStorage(GOLDEN_HW).apply { unreadable = true }, KeyNetwork.TEST, owners = one { TEST_CHECK }).apply { sync() }.guardKeys(), "not read yet")
     }
 
@@ -581,7 +662,7 @@ class SavedVaultsTest {
 
     @Test
     fun aHandOverNeverOverwritesANewerBook() {
-        val newer = GOLDEN_MV3.replaceFirst("MV3", "MV4")
+        val newer = GOLDEN_MV3.replaceFirst("MV3", "MV5")
         val storage = FakeVaultsStorage(newer)
         val vaults = SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(TEST_CHECK, OTHER_CHECK), everyPlaceOpened = true) }, deriveAddress = FAKE_DERIVE).apply { sync() }
         assertEquals(VaultsHealth.Newer, vaults.health)
@@ -596,7 +677,7 @@ class SavedVaultsTest {
         assertTrue(healthy.judged)
         assertEquals(true, healthy.usesKey("ABCD0123"), "a fingerprint in a vault, in any case")
         assertEquals(false, healthy.usesKey(OTHER_CHECK), "a fingerprint in no vault")
-        for ((case, storage) in listOf("damaged" to FakeVaultsStorage("not a book"), "newer" to FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV4")))) {
+        for ((case, storage) in listOf("damaged" to FakeVaultsStorage("not a book"), "newer" to FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV5")))) {
             assertFalse(opened(storage).judged, case)
             assertNull(opened(storage).usesKey("abcd0123"), case)
         }
@@ -681,7 +762,7 @@ class SavedVaultsTest {
     fun aRemovalOnABookThatCannotBeJudgedKeepsTheWallet(): Unit = runBlocking {
         val cases = listOf(
             "damaged" to FakeVaultsStorage("not a book"),
-            "written by a newer app" to FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV4")),
+            "written by a newer app" to FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV5")),
             "not readable this moment" to FakeVaultsStorage(GOLDEN).apply { unreadable = true },
         )
         for ((case, storage) in cases) {
@@ -965,6 +1046,30 @@ private val SINGLE_SIG_BOOK = VaultBook(
     lastSingleSigNumber = 3,
     appLock = true,
 )
+
+/** [SINGLE_SIG_BOOK] with two of the phone's keys named. */
+private val MV4_BOOK = SINGLE_SIG_BOOK.copy(
+    phoneKeyNames = mapOf(Place.parse(10)!! to PhoneKeyName(OTHER_CHECK, "Work"), Place.FIRST to PhoneKeyName(TEST_CHECK, "ออมทรัพย์")),
+)
+
+/** [MV4_BOOK] written out by hand from the layout: MV3's fields, then the count of names and each one's place, fingerprint and name, in place order. */
+private val GOLDEN_MV4 =
+    "MV4\n" +
+        "8 0a1b2c3d\n" +
+        "1 1\n" +
+        "14 key_1_abcd0123\n9 กุญแจบ้าน\n8 abcd0123\n6 tpub-a\n14 m/48'/1'/0'/2'\n1 2\n1 0\n" +
+        "1 1\n" +
+        "7 vault_1\n7 Vault 1\n1 1\n1 1\n1 0\n13 addr-1-tpub-a\n28 x\nwsh(sortedmulti(1,tpub-a))\n1 1\n1 1\n8 abcd0123\n1 0\n0 \n" +
+        "1 0\n" +
+        "1 0\n1 0\n" +
+        "1 1\n" +
+        "5 sig_1\n14 กระเป๋าใช้จ่าย\n1 0\n8 73c5da0a\n" +
+        "111 tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M\n" +
+        "42 tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl\n0 \n" +
+        "1 3\n1 1\n" +
+        "1 2\n" +
+        "1 1\n8 0a1b2c3d\n9 ออมทรัพย์\n" +
+        "2 10\n8 9f8e7d6c\n4 Work\n"
 
 private val GOLDEN_SIG_MV3 =
     "MV3\n" +

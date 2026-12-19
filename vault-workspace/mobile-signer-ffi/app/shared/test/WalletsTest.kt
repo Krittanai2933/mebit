@@ -1130,7 +1130,7 @@ class WalletsTest {
     fun aBookThatCannotBeJudgedRefusesARemovalWithoutAnOwnerCheck(): Unit = runBlocking {
         val cases = listOf(
             "damaged" to FakeVaultsStorage("not a book"),
-            "written by a newer app" to FakeVaultsStorage("MV4\n8 0a1b2c3d\n"),
+            "written by a newer app" to FakeVaultsStorage("MV5\n8 0a1b2c3d\n"),
             "not readable this moment" to FakeVaultsStorage().apply { unreadable = true },
         )
         for ((case, storage) in cases) {
