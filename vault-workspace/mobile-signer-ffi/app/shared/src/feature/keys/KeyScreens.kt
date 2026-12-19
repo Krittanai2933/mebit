@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import com.mebit.app.data.cutName
 import com.mebit.app.data.fingerprintGroups
 import com.mebit.app.data.hardwareName
 import com.mebit.app.data.keyBadge
@@ -82,7 +83,6 @@ import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.SavedKey
 import com.mebit.app.feature.onboarding.NotSavedNotice
-import com.mebit.app.keyName
 import com.mebit.app.feature.send.ConfirmSheet
 import com.mebit.app.feature.send.deleteKeyBody
 import com.mebit.app.feature.send.removeSheetTitle
@@ -96,9 +96,6 @@ import com.mebit.app.ui.components.SettingsGear
 import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.components.SecondaryCta
 import org.jetbrains.compose.resources.painterResource
-
-/** Longest key name Confirm Key takes, so a pasted paragraph cannot stretch the keyring rows. */
-private const val KEY_NAME_MAX = 40
 
 /** Penpot 2.2: one list of four cards in the board's order. The first and last add a wallet, the other two a key for a Vault. [line] says why a refused wallet add did not start. */
 @Composable
@@ -297,7 +294,7 @@ fun VerifyKeyScreen(
             Spacer(Modifier.height(9.dp))
             BasicTextField(
                 value = label,
-                onValueChange = { label = it.take(KEY_NAME_MAX) },
+                onValueChange = { label = cutName(it) },
                 singleLine = true,
                 textStyle = TextStyle(color = MbNavyInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                 cursorBrush = SolidColor(MbBtcOrange),
@@ -429,7 +426,7 @@ fun KeyringScreen(
     removingBroken?.let { key ->
         ConfirmSheet(
             tag = "dialog_delete_broken_key",
-            title = removeSheetTitle(key.place.keyName),
+            title = removeSheetTitle(key.name),
             body = brokenKeyBody(key.cause),
             onCancel = { removingBroken = null },
         ) {
@@ -527,7 +524,7 @@ private fun BrokenKeyCard(key: BrokenKey, onOpen: () -> Unit, onDelete: () -> Un
             Box(Modifier.offset(x = 16.dp, y = 12.dp).size(38.dp).clip(RoundedCornerShape(12.dp)).background(MbChip), contentAlignment = Alignment.Center) {
                 KeyLogo(KeySourceLabel.ThisDevice, 21.dp)
             }
-            Text(key.place.keyName, color = MbNavyInk, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = 66.dp, top = 10.dp, end = 132.dp))
+            Text(key.name, color = MbNavyInk, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = 66.dp, top = 10.dp, end = 132.dp))
             Text(brokenKeyLine(key.cause), color = MbSlate, fontSize = 11.sp, fontWeight = FontWeight.Light, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(start = 66.dp, top = 31.dp, end = 132.dp))
             Box(
                 modifier = Modifier.align(Alignment.TopEnd).padding(end = 46.dp, top = 19.dp).size(width = 72.dp, height = 24.dp).clip(CircleShape).background(MbIconWash),

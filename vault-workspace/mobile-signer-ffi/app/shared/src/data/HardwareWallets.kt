@@ -77,7 +77,8 @@ class HardwareWallets internal constructor(
 
     /** The chain side of [wallet], one per wallet while this object lives, so Home, Send and the lists share its state. */
     fun chain(wallet: HardwareWallet): DescribedWallet = chains.getOrPut(wallet.descriptor) {
-        DescribedWallet(wallet, payments, link, others = { guardKeys()?.minus(wallet.guardKey) }, core, nowSeconds)
+        val descriptor = wallet.descriptor
+        DescribedWallet(wallet, payments, link, others = { guardKeys()?.minus(wallet.guardKey) }, core, nowSeconds, saved = { all.find { it.descriptor == descriptor } })
     }
 
     /** The Send form of [wallet], priced at its address type's typical size. */
@@ -135,7 +136,7 @@ class HardwareWallets internal constructor(
                 return@editSaved b
             }
             val number = nextNumber(b.lastHardwareNumber, b.hardware.map { it.id }, "hw_")
-            val made = wallet.copy(id = "hw_$number", name = hardwareWalletName(kind, b.hardware))
+            val made = wallet.copy(id = "hw_$number", name = hardwareWalletName(kind, b.hardware, b.walletNames))
             outcome = HardwareAdd.Added(made)
             b.copy(hardware = b.hardware + made, lastHardwareNumber = number)
         }
@@ -166,15 +167,15 @@ class HardwareWallets internal constructor(
 
 /**
  * "กระเป๋า Jade" or "กระเป๋า Trezor" for a kind's first wallet, then "กระเป๋า Jade 2" and on: one past the highest number a [saved]
- * name of that kind carries, the plain name counting as 1, so a removal never makes a name repeat a saved one.
+ * name of that kind carries, the plain name counting as 1, so a removal never makes a name repeat a saved one. Past every name in [taken].
  */
-internal fun hardwareWalletName(kind: WalletKind, saved: List<HardwareWallet>): String {
+internal fun hardwareWalletName(kind: WalletKind, saved: List<HardwareWallet>, taken: List<String> = saved.map { it.name }): String {
     val base = "กระเป๋า " + when (kind) {
         WalletKind.JADE -> "Jade"
         WalletKind.TREZOR_SAFE7 -> "Trezor"
     }
-    val highest = saved.mapNotNull { if (it.name == base) 1 else it.name.removePrefix("$base ").takeIf { n -> n != it.name }?.toIntOrNull() }.maxOrNull()
-    return if (highest == null) base else "$base ${highest + 1}"
+    val highest = saved.mapNotNull { if (it.name == base) 1 else numberAfter(base, it.name) }.maxOrNull()
+    return if (highest == null && base !in taken) base else freeNumbered(base, maxOf(highest ?: 1, 1) + 1L, taken)
 }
 
 /**

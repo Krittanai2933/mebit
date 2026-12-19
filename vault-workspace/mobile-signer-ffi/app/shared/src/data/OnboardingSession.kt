@@ -34,6 +34,7 @@ enum class SaveState { NotSaved, Staged, Saved }
  * of a damaged guard file, null while a wallet this run could not read may be on the phone. [hardwareWith] names the Jade or Trezor
  * wallet with a fingerprint in an address type, whose addresses a phone wallet of that key and type would share, or gives null.
  * [heldBack] gives an older guard of a fingerprint that a record which did not install holds and the guard file could not take yet.
+ * [givenName] is the name the user gave the key of [place], whichever key that was.
  */
 class OnboardingSession(
     private val wallet: SavedWallet? = null,
@@ -48,9 +49,16 @@ class OnboardingSession(
     private val others: () -> List<String>? = { emptyList() },
     private val hardwareWith: (fingerprint: String, type: AddressType) -> String? = { _, _ -> null },
     private val heldBack: (String) -> SingleSigWallet.UnconfirmedSend? = { null },
+    private val givenName: () -> PhoneKeyName? = { null },
 ) {
     val walletName: String get() = place.walletName
-    val keyName: String get() = place.keyName
+
+    /** The name the user gave this key, also under a fingerprint it had before a passphrase changed it, else its place's. */
+    val keyName: String
+        get() {
+            val mine = listOf(fingerprint) + (held as? Held.OnPhone)?.let { it.earlier + it.fingerprint }.orEmpty()
+            return givenName()?.takeIf { given -> mine.any { it.equals(given.fingerprint, ignoreCase = true) } }?.name ?: place.keyName
+        }
 
     var words: List<String> by mutableStateOf(emptyList())
         private set

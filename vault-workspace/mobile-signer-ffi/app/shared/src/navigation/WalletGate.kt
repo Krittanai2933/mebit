@@ -138,6 +138,7 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
             vaultPayments = PendingPayments(scanDir?.let { plainFile("$it/pending-vault-payment") }),
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
+            bookKeyName = { book.current.phoneKeyNames[it] },
             testnetKeys = appDir?.let { plainFile("$it/testnet-keys") },
             probeBook = storage::probe,
             bookOwnerCheck = { reason ->
