@@ -320,10 +320,11 @@ internal fun MebitNavHost(
         val device = createDraft.hardwareDevice(keyring.keys) ?: return CREATE_FAILED_LINE
         val key = HwAccountKey(read.xpub, read.fingerprint, read.derivationPath)
         val target = NameTarget.SavedKey(device.id)
-        // Before the wallet, so a name another key has is refused with nothing saved.
-        nameSaveLine(target, names.rename(target, label), vaults.health)?.let { return it }
+        nameSaveLine(target, names.check(target, label), vaults.health)?.let { return it }
         return when (val added = hardware.add(hardwareKind(device.source), createDraft.addressType, key)) {
             is HardwareAdd.Added -> {
+                // Only now, so a failed add renames nothing. If this fails the key keeps its old name, and the wallet is still made.
+                names.rename(target, label)
                 keyring.discardPending()
                 land(stackAfterHardwareCreate(backStack, added.wallet.id))
                 null

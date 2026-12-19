@@ -57,17 +57,13 @@ class Names internal constructor(private val book: SavedVaults, private val wall
     /** Gives [target] the name [typed]. The unchanged name is always [NameSave.Saved], also one longer than [KEY_NAME_MAX] that came from a file. */
     fun rename(target: NameTarget, typed: String): NameSave {
         val now = of(target) ?: return NameSave.NotSaved
-        val clean = cleanName(typed)
-        if (clean.isEmpty()) return NameSave.Blank
-        if (clean == now) return NameSave.Saved
-        val mock = target is NameTarget.SavedKey && book.current.keys.any { it.id == target.id && it.isMock }
-        val name = if (mock) mockLabel(clean, KEY_NAME_MAX) ?: return NameSave.Blank else cutName(clean).trimEnd()
+        val name = nameFrom(typed, target, now) ?: return NameSave.Blank
+        if (name == now) return NameSave.Saved
         val owner = (target as? NameTarget.PhoneKey)?.let { phoneKey(it.place) }?.run { vaultsOwner() ?: fingerprint }.orEmpty()
         var outcome = NameSave.NotSaved
         // Decided inside the edit, on the newest book, so two renames never both take one name.
         val saved = book.editSaved { b ->
-            val taken = if (target is NameTarget.Key) keyNamesBut(target, b) else b.walletNamesBut(target)
-            if (name in taken) {
+            if (name in takenBut(target, b)) {
                 outcome = NameSave.Taken
                 return@editSaved b
             }
@@ -75,6 +71,25 @@ class Names internal constructor(private val book: SavedVaults, private val wall
             b.withoutStaleKeyNames().withName(target, name, owner)
         }
         return if (saved || outcome == NameSave.Taken) outcome else NameSave.NotSaved
+    }
+
+    /** What [rename] would answer now, with nothing saved. [NameSave.Saved] means the name is free, not that the book can be written. */
+    fun check(target: NameTarget, typed: String): NameSave {
+        val now = of(target) ?: return NameSave.NotSaved
+        val name = nameFrom(typed, target, now) ?: return NameSave.Blank
+        return if (name != now && name in takenBut(target, book.current)) NameSave.Taken else NameSave.Saved
+    }
+
+    /** The name [target] gets from [typed], which is [now] when that was typed. Null when nothing in it can be seen. */
+    private fun nameFrom(typed: String, target: NameTarget, now: String): String? {
+        val clean = cleanName(typed)
+        val mock = target is NameTarget.SavedKey && book.current.keys.any { it.id == target.id && it.isMock }
+        return when {
+            clean.isEmpty() -> null
+            clean == now -> now
+            mock -> mockLabel(clean, KEY_NAME_MAX)
+            else -> cutName(clean).trimEnd()
+        }
     }
 
     /**
@@ -99,6 +114,9 @@ class Names internal constructor(private val book: SavedVaults, private val wall
     }
 
     private fun phoneKey(place: Place): OnboardingSession? = wallets.listed.find { it.place == place }?.session
+
+    private fun takenBut(target: NameTarget, book: VaultBook): List<String> =
+        if (target is NameTarget.Key) keyNamesBut(target, book) else book.walletNamesBut(target)
 
     /** The name of every key but [target]: the phone's keys, its places that did not open, and [book]'s saved keys. */
     private fun keyNamesBut(target: NameTarget, book: VaultBook): List<String> =
