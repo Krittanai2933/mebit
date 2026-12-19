@@ -93,18 +93,30 @@ expect fun rememberTextFilePicker(onResult: (FilePick) -> Unit): TextFilePicker
 expect fun ImageBitmap.encodePng(): ByteArray
 
 /**
- * [name] as a safe file name: each character that is not a letter, a mark or a digit of some script, `.`, `_` or `-` becomes `_`, a
- * leading dot becomes `_` so the file is never hidden and never a `.` or `..` path piece, and the result keeps at most 60 UTF-16 units,
- * 180 bytes in UTF-8, cut where [cutName] cuts. Only an empty [name] gives `mebit-share`.
+ * [name] as a safe file name: each character that is not a letter, a mark or a digit of some script, `.`, `_` or `-` becomes `_` and
+ * takes its marks with it, a leading dot becomes `_` so the file is never hidden and never a `.` or `..` path piece, and the result
+ * keeps at most 60 UTF-16 units, 180 bytes in UTF-8, cut where [cutName] cuts. Only an empty [name] gives `mebit-share`.
  */
-internal fun safeShareName(name: String): String =
-    cutName(name, 60)
+internal fun safeShareName(name: String): String {
+    // Whether the character the next mark sits on became `_`. An invisible joiner between them carries no mark itself.
+    var baseReplaced = false
+    return cutName(name, 60)
         // A surrogate pair, an emoji mostly, is one character and so one `_`.
         .filterIndexed { i, c -> !(c.isLowSurrogate() && i > 0 && name[i - 1].isHighSurrogate()) }
-        .map { if (it.isLetterOrDigit() || it.isMark() || it in "._-") it else '_' }
+        .mapNotNull {
+            when {
+                it.isMark() -> it.takeUnless { baseReplaced }
+                it.category == CharCategory.FORMAT -> '_'
+                else -> {
+                    baseReplaced = !it.isLetterOrDigit() && it !in "._-"
+                    if (baseReplaced) '_' else it
+                }
+            }
+        }
         .joinToString("")
         .replaceFirstChar { if (it == '.') '_' else it }
         .ifEmpty { "mebit-share" }
+}
 
 /** Pixels of page colour around a card in a shared picture, so the card's rounded corners show the page and not transparency. */
 internal const val SHARE_MARGIN = 32

@@ -278,7 +278,7 @@ class KeyringStore internal constructor(
     /**
      * Confirm fingerprint. Mismatch clears pending and does not save. A key the book cannot save for good now ([SavedVaults.editSaved])
      * is refused with the book's line in [lastError], its Safe 7 pairing written nowhere and [pending] kept, so the tap can be tried again.
-     * So is a [label] the user typed that another key has.
+     * So is a [label] the user typed that another key has. One with nothing visible in it counts as not typed.
      * @return true if saved
      */
     fun confirmFingerprint(observed: String, label: String? = null): Boolean {
@@ -293,7 +293,7 @@ class KeyringStore internal constructor(
             pending = null
             return false
         }
-        val name = label?.trim()?.takeIf { it.isNotEmpty() } ?: p.label
+        val name = label?.let(::cleanName)?.ifEmpty { null } ?: p.label
         val savedLabel = if (p.isMock) mockLabel(name) ?: p.label else name
         if (savedLabel != p.label && keys.any { it.label == savedLabel }) {
             lastError = KEY_NAME_TAKEN_LINE

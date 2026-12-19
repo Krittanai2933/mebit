@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import com.mebit.app.data.cleanName
 import com.mebit.app.data.cutName
 import com.mebit.app.data.fingerprintGroups
 import com.mebit.app.data.hardwareName
@@ -239,7 +240,7 @@ fun VerifyKeyScreen(
             !saving -> scope.launch {
                 saving = true
                 try {
-                    saveLine = save(label.trim().ifEmpty { pending.label })
+                    saveLine = save(cleanName(label).ifEmpty { pending.label })
                 } finally {
                     saving = false
                 }

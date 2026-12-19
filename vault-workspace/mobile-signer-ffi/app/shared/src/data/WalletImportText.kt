@@ -6,10 +6,10 @@ import com.mebit.ffi.signer.WalletFileRead
 import com.mebit.ffi.signer.WalletImport
 
 /**
- * Pure. The wallet's name from the file it came from: the last extension dropped and "_" read as a space. "" when nothing is left,
+ * Pure. The wallet's name from the file it came from: the last extension dropped and "_" read as a space. "" when nothing visible is left,
  * and the caller then names it "Wallet <number>".
  */
-internal fun walletNameFromFile(fileName: String): String = fileName.trim().substringBeforeLast('.', fileName.trim()).replace('_', ' ').trim()
+internal fun walletNameFromFile(fileName: String): String = cleanName(fileName.trim().substringBeforeLast('.', fileName.trim()).replace('_', ' '))
 
 /**
  * Pure. The text a wallet imported from a file is stored as, in the layout [walletBsms] writes: the header, [WalletImport.descriptor] on line 2

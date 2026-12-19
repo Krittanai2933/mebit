@@ -172,7 +172,7 @@ private const val MOCK_ENDING = " · จำลอง"
 
 /** [name] with the ending that says the key is a mock, [max] units with it. Null when [name] is only the ending. */
 internal fun mockLabel(name: String, max: Int = Int.MAX_VALUE): String? =
-    cutName(name.removeSuffix(MOCK_ENDING.trim()).trim(), max - MOCK_ENDING.length).ifEmpty { null }?.plus(MOCK_ENDING)
+    cutName(cleanName(name.removeSuffix(MOCK_ENDING.trim())), max - MOCK_ENDING.length).trimEnd().ifEmpty { null }?.plus(MOCK_ENDING)
 
 /** The line a name field shows for [result], null once it is saved. [health] is the book's. */
 internal fun nameSaveLine(target: NameTarget, result: NameSave, health: VaultsHealth): String? = when (result) {
