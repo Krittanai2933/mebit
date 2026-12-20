@@ -28,7 +28,8 @@ internal class OpenSheet<T : Any> {
 
     /** Call first in each of [sheet]'s own callbacks. True once, when its answer is the one the caller hears; false after a cover closed it. */
     fun answered(sheet: T?): Boolean {
-        if (sheet == null || sheet !== this.sheet) return false
+        // Not !==: Kotlin/Native wraps a UIKit object anew for each callback, and only equals, which is isEqual:, sees the same controller.
+        if (sheet == null || sheet != this.sheet) return false
         forget()
         return true
     }
