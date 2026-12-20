@@ -9,24 +9,31 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,6 +62,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.ExportOutcome
@@ -595,43 +604,90 @@ fun VaultCreatedScreen(
     var line by remember { mutableStateOf<String?>(null) }
     // Cancelled and Done say nothing, because the system sheet already showed what happened.
     val export = rememberTextFileExport { outcome -> line = if (outcome is ExportOutcome.Failed) BSMS_EXPORT_FAILED else null }
-    Box(Modifier.fillMaxSize().background(MbPage).testTag("screen_vault/created")) {
-        Box(Modifier.fillMaxWidth().height(316.dp).clipToBounds().background(MbNavy)) {
-            Ring(size = 220, offsetX = 104, offsetY = -66, alpha = 0.16f)
-            Ring(size = 150, offsetX = 74, offsetY = -24, alpha = 0.12f)
-            Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
-                Tick(Modifier.offset(x = 16.dp, y = 17.dp).size(13.8.dp, 10.4.dp))
-            }
-            CreatedTitle(vault?.name ?: "Wallet", "พร้อมใช้งาน")
-            Column(Modifier.padding(start = 20.dp, top = 190.dp)) {
-                Text(
-                    vault?.let { createdSubtitle(it.address) } ?: MultisigScript.NativeSegwit.label,
-                    color = MbWhite.copy(alpha = 0.7f),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Light,
-                    lineHeight = 24.sp,
-                    modifier = Modifier.testTag("created_subtitle"),
-                )
-                if (vault != null) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    NamePill(onName)
+    CreatedScreen(
+        tag = "screen_vault/created",
+        name = vault?.name ?: "Wallet",
+        done = "พร้อมใช้งาน",
+        subtitle = vault?.let { createdSubtitle(it.address) } ?: MultisigScript.NativeSegwit.label,
+        subtitleLineHeight = 24.sp,
+        pillGap = 12.dp,
+        onName = onName.takeIf { vault != null },
+        cta = "เข้าใช้งาน Wallet",
+        ctaTag = "cta_open_vaults",
+        onOpenWallets = onOpenWallets,
+        onOpenCatalog = onOpenCatalog,
+    ) {
+        BackupCard(
+            enabled = vault != null,
+            onSave = { vault?.let { v -> bsmsRecordOf(v, network)?.let { export.save(bsmsFileName(v.name), it) } ?: run { line = BSMS_EXPORT_FAILED } } },
+            onShare = { vault?.let { v -> bsmsRecordOf(v, network)?.let { export.share(bsmsFileName(v.name), it) } ?: run { line = BSMS_EXPORT_FAILED } } },
+        )
+        line?.let {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.testTag("error"))
+        }
+    }
+}
+
+/** How far a created page's card rises over the foot of the hero. */
+private val CardOverlap = 18.dp
+
+/**
+ * The page that says a wallet was created: the navy hero, [card] over its foot, and the button to the wallets. The hero is Penpot's 316 dp
+ * and grows when large text needs more, so the naming pill is never cut or covered. Hero and card scroll above the button.
+ */
+@Composable
+internal fun CreatedScreen(
+    tag: String,
+    name: String,
+    done: String,
+    subtitle: String?,
+    subtitleLineHeight: TextUnit,
+    pillGap: Dp,
+    onName: (() -> Unit)?,
+    cta: String,
+    ctaTag: String,
+    onOpenWallets: () -> Unit,
+    onOpenCatalog: () -> Unit,
+    card: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    Box(Modifier.fillMaxSize().background(MbPage).testTag(tag)) {
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Box(Modifier.fillMaxWidth().heightIn(min = 316.dp).clipToBounds().background(MbNavy)) {
+                    Ring(size = 220, offsetX = 104, offsetY = -66, alpha = 0.16f)
+                    Ring(size = 150, offsetX = 74, offsetY = -24, alpha = 0.12f)
+                    Box(Modifier.offset(x = 20.dp, y = 78.dp).size(46.dp).background(MbSuccess, CircleShape)) {
+                        Tick(Modifier.offset(x = 16.dp, y = 17.dp).size(13.8.dp, 10.4.dp))
+                    }
+                    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 140.dp, bottom = 24.dp + if (card != null) CardOverlap else 0.dp)) {
+                        CreatedTitle(name, done)
+                        subtitle?.let {
+                            Text(
+                                it,
+                                color = MbWhite.copy(alpha = 0.7f),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Light,
+                                lineHeight = subtitleLineHeight,
+                                modifier = Modifier.padding(end = 22.dp).testTag("created_subtitle"),
+                            )
+                        }
+                        onName?.let {
+                            Spacer(modifier = Modifier.height(pillGap))
+                            NamePill(it)
+                        }
+                    }
                 }
+                card?.let { Column(Modifier.offset(y = -CardOverlap).padding(horizontal = 20.dp), content = it) }
             }
-        }
-        Column(Modifier.offset(y = 298.dp).padding(horizontal = 20.dp)) {
-            BackupCard(
-                enabled = vault != null,
-                onSave = { vault?.let { v -> bsmsRecordOf(v, network)?.let { export.save(bsmsFileName(v.name), it) } ?: run { line = BSMS_EXPORT_FAILED } } },
-                onShare = { vault?.let { v -> bsmsRecordOf(v, network)?.let { export.share(bsmsFileName(v.name), it) } ?: run { line = BSMS_EXPORT_FAILED } } },
-            )
-            line?.let {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.testTag("error"))
+            Column(
+                Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                    .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+            ) {
+                PrimaryCta(cta, ctaTag, onOpenWallets)
+                Spacer(modifier = Modifier.height(BelowPrimary))
             }
-        }
-        Column(Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
-            PrimaryCta("เข้าใช้งาน Wallet", "cta_open_vaults", onOpenWallets)
-            Spacer(modifier = Modifier.height(BelowPrimary))
         }
         DebugLink(onClick = onOpenCatalog)
     }
@@ -639,12 +695,12 @@ fun VaultCreatedScreen(
 
 /** The title on a created wallet's hero. Only [name] is cut when the line is too long, so [done] always shows. It reads as one text. */
 @Composable
-internal fun CreatedTitle(name: String, done: String) {
+private fun CreatedTitle(name: String, done: String) {
     val ending = if (name.isEmpty()) done else " $done"
     val style = LocalTextStyle.current.copy(color = MbWhite, fontSize = 28.sp, fontWeight = FontWeight.Medium, lineHeight = 38.sp)
     Row(
         Modifier
-            .padding(start = 20.dp, end = 20.dp, top = 140.dp)
+            .heightIn(min = 50.dp)
             .testTag("title")
             .clearAndSetSemantics { text = AnnotatedString(name + ending) },
     ) {
@@ -657,7 +713,7 @@ internal fun CreatedTitle(name: String, done: String) {
 
 /** One of the hero's two decorative rings, [offsetX] past the screen's right edge, clipped by the hero. */
 @Composable
-internal fun BoxScope.Ring(size: Int, offsetX: Int, offsetY: Int, alpha: Float) {
+private fun BoxScope.Ring(size: Int, offsetX: Int, offsetY: Int, alpha: Float) {
     Box(Modifier.align(Alignment.TopEnd).offset(x = offsetX.dp, y = offsetY.dp).size(size.dp).border(1.dp, MbProgress.copy(alpha = alpha), CircleShape))
 }
 

@@ -354,7 +354,7 @@ private fun KeyCard(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
         Row(
-            Modifier.fillMaxWidth().height(48.dp).clickable(role = Role.Button, onClick = onName).testTag("cta_name_created"),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onName).testTag("cta_name_created"),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) { NameLabel(MbNavy) }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,7 +73,7 @@ internal fun NamePill(onName: () -> Unit) {
     val pill = RoundedCornerShape(999.dp)
     Row(
         modifier = Modifier
-            .height(44.dp)
+            .heightIn(min = 44.dp)
             .clip(pill)
             .background(MbWhite.copy(alpha = 0.12f))
             .border(1.dp, MbWhite.copy(alpha = 0.28f), pill)
