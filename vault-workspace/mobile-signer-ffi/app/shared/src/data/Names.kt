@@ -147,12 +147,29 @@ private fun VaultBook.walletNamesBut(target: NameTarget?): List<String> =
 /** "Wallet <number>" for a new several-key wallet, or the next number after it that no wallet has in its name. */
 internal fun VaultBook.vaultName(number: Int): String = freeNumbered("Wallet", number.toLong(), walletNames)
 
+/**
+ * Pure. The name a wallet read from [fileName] takes as this book's wallet [number]: the file's own name cut to [KEY_NAME_MAX], or when
+ * another wallet has that, the first free "<name> <n>" that fits in [KEY_NAME_MAX], n from 2, or from one past the number the name ends
+ * in, so a second "Wallet 1" is "Wallet 2". [vaultName] when the file gives no name.
+ */
+internal fun VaultBook.importedName(fileName: String, number: Int): String {
+    val own = cleanName(cutName(walletNameFromFile(fileName)))
+    if (own.isEmpty()) return vaultName(number)
+    if (own !in walletNames) return own
+    val last = own.substringAfterLast(' ', "").takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toIntOrNull()
+        ?: return freeNumbered(own, 2, walletNames, KEY_NAME_MAX)
+    return freeNumbered(own.substringBeforeLast(' ').trimEnd(), last + 1L, walletNames, KEY_NAME_MAX)
+}
+
 /** The number [name] carries after "[base] ", or null. */
 internal fun numberAfter(base: String, name: String): Int? = if (name.startsWith("$base ")) name.removePrefix("$base ").toIntOrNull() else null
 
-/** "[base] <number>", or the next number after it that is not in [taken]. Long, because a user can type the highest Int into a name. */
-internal fun freeNumbered(base: String, number: Long, taken: Collection<String>): String =
-    generateSequence(number) { it + 1 }.map { "$base $it" }.first { it !in taken }
+/**
+ * "[base] <number>", or the next number after it that is not in [taken], [base] cut ([cutName]) so each is at most [max] units. Long,
+ * because a user can type the highest Int into a name.
+ */
+internal fun freeNumbered(base: String, number: Long, taken: Collection<String>, max: Int = Int.MAX_VALUE): String =
+    generateSequence(number) { it + 1 }.map { "${cutName(base, max - " $it".length).trimEnd()} $it" }.first { it !in taken }
 
 /** [text] on one line, with no space or invisible character at its ends. "" when nothing in it can be seen. */
 internal fun cleanName(text: String): String =
