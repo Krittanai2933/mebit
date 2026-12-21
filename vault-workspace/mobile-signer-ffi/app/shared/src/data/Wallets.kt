@@ -100,8 +100,8 @@ internal sealed interface Every {
     /** The owner check refused, or nothing could be read this moment. Nothing is installed. */
     class Refused(val result: UnlockResult) : Every
 
-    /** At least one wallet is in memory. [resume] is the one to open. */
-    class Open(val resume: OpenWallet) : Every
+    /** At least one wallet is in memory. [resume] is the one to open. [appLockAnswered] is false while first setup never answered App Lock ([Wallets.appLockAnswered]). */
+    class Open(val resume: OpenWallet, val appLockAnswered: Boolean) : Every
 
     /** No wallet opened, none ever will, and no saved book is left to open. Only Forget helps. */
     class Broken(val cause: Cause) : Every
@@ -344,6 +344,14 @@ class Wallets internal constructor(
         return outcome
     }
 
+    /**
+     * Pure. Whether this phone's first setup got past App Lock, its last step. The answer is kept in the book, which first setup writes at
+     * App Lock and at no step before it, and in the record of a key whose App Lock was turned on there, as every build before the book held
+     * it wrote. Neither means the app stopped before App Lock, for example killed between Key Created and App Lock, so it opens there.
+     */
+    internal fun appLockAnswered(installed: List<OpenWallet>, book: VaultsProbe): Boolean =
+        book != VaultsProbe.Empty || installed.any { it.session.appLockEnabled }
+
     /** Pure. An unfinished wallet opens at Address Type before anything else, then the last used, then the lowest place. */
     internal fun resumeAt(installed: List<OpenWallet>, last: Place?): OpenWallet =
         installed.firstOrNull { !it.session.addressTypeConfirmed } ?: installed.firstOrNull { it.place == last } ?: installed.first()
@@ -356,10 +364,10 @@ class Wallets internal constructor(
      * recovery screen. [unlockEvery] has run the book's owner check by then.
      */
     internal fun afterEveryRead(installed: List<OpenWallet>, left: Map<Place, UnlockResult>, book: VaultsProbe = probeBook()): Every = when {
-        installed.isNotEmpty() -> Every.Open(resumeAt(installed, lastUsedPlace()))
+        installed.isNotEmpty() -> Every.Open(resumeAt(installed, lastUsedPlace()), appLockAnswered(installed, book))
         left.values.any { it !is UnlockResult.Broken } -> Every.Refused(left.values.first { it !is UnlockResult.Broken })
         else -> when (book) {
-            VaultsProbe.Present -> Every.Open(emptyEntry(left.keys))
+            VaultsProbe.Present -> Every.Open(emptyEntry(left.keys), appLockAnswered = true)
             is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(book.why))
             VaultsProbe.Empty -> Every.Broken((left.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: Cause.Missing)
         }

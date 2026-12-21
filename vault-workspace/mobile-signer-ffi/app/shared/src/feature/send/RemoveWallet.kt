@@ -36,8 +36,17 @@ import com.mebit.ffi.signer.WalletKind
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
-internal fun keyDeleteItem(isPhoneKey: Boolean, saved: Boolean, bookJudged: Boolean): DeleteItem = when {
-    isPhoneKey -> if (saved) DeleteItem.Offered else DeleteItem.Blocked(KEY_NOT_SAVED_LINE)
+/**
+ * Pure. A key's item. A phone key goes only once it is saved and its 24 words are [backedUp], since the words are then the only way to
+ * bring it back, and the not-backed-up line offers [BACKUP_NOW] to the backup. Any other key stays on its device, so only a book that
+ * could not be read holds it back.
+ */
+internal fun keyDeleteItem(isPhoneKey: Boolean, saved: Boolean, backedUp: Boolean, bookJudged: Boolean): DeleteItem = when {
+    isPhoneKey -> when {
+        !saved -> DeleteItem.Blocked(KEY_NOT_SAVED_LINE)
+        !backedUp -> DeleteItem.Blocked(KEY_NOT_BACKED_UP_LINE, fix = BACKUP_NOW)
+        else -> DeleteItem.Offered
+    }
     else -> if (bookJudged) DeleteItem.Offered else DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
 }
 
@@ -77,6 +86,10 @@ internal fun hardwareDeleteItem(saving: BookSaving): DeleteItem = when (saving) 
 }
 
 private const val KEY_NOT_SAVED_LINE = "ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง"
+
+private const val KEY_NOT_BACKED_UP_LINE = "ลบไม่ได้ · ต้องสำรอง 24 คำของกุญแจนี้ก่อน"
+
+internal const val BACKUP_NOW = "สำรองตอนนี้"
 
 private const val WALLET_NOT_SAVED_LINE = "ลบไม่ได้ · กระเป๋านี้ยังไม่ได้บันทึกในเครื่อง"
 

@@ -599,6 +599,7 @@ class WalletsTest {
     fun theGateOpensAtTheResumeWalletsRoute(): Unit = runBlocking {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, recordOf(2, backupConfirmed = false))
         phone.last.text = "2"
+        phone.probeBook = { VaultsProbe.Present } // first setup answered App Lock, which wrote the book
         val wallets = phone.launch()
         val gate = WalletGateState(wallets)
         assertEquals(Boot.Locked, gate.boot)

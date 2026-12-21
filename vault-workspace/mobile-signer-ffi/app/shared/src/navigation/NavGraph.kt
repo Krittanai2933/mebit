@@ -422,6 +422,9 @@ internal fun MebitNavHost(
         }
     }
 
+    // Receive's import link for a wallet whose key is gone. A refused add opens Add Key, whose import tap shows why, since Receive has no line for it.
+    fun importPhoneKey() = if (wallets.addRefusal() == null) addKey(import = true) else navigate(MovieRoute.AddKey)
+
     fun takenSingleSigName(fingerprint: String, type: AddressType): String? =
         singleSigs.all.firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name
             ?: hardware.all.firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name
@@ -687,7 +690,9 @@ internal fun MebitNavHost(
                         mode = LockMode.Enable,
                         onDone = { finishAdd(endSetup(session)) },
                         onOpenCatalog = openCatalog,
-                        onEnableLock = { vaults.edit { it.copy(appLock = true) } },
+                        // Either answer goes into the book, whose saved copy marks first setup as past App Lock (Wallets.appLockAnswered).
+                        // Off is written only over a book this run could read, so it never replaces an on it has not seen.
+                        onAnswer = { lockOn -> if (lockOn) vaults.edit { it.copy(appLock = true) } else vaults.editSaved { it.copy(appLock = false) } },
                     )
                     MovieRoute.AddKey -> AddKeyScreen(
                         line = addLine,
@@ -732,6 +737,7 @@ internal fun MebitNavHost(
                             keyDeleteItem(
                                 isPhoneKey = phone != null,
                                 saved = phone?.session?.saved == SaveState.Saved,
+                                backedUp = key.verified,
                                 bookJudged = vaults.judged,
                             )
                         },
@@ -1129,6 +1135,7 @@ internal fun MebitNavHost(
                                 onSend = { openSend(WalletChoice.SingleSig(w)) },
                                 onBack = onBack,
                                 onOpenCatalog = openCatalog,
+                                onImportKey = ::importPhoneKey,
                             )
                         }
                     } ?: NoWallet(current.route, onBack, openCatalog)
@@ -1139,6 +1146,7 @@ internal fun MebitNavHost(
                             onSend = { openSend(WalletChoice.SingleSig(w)) },
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
+                            onImportKey = if (singleSigs.keyLink(w) is PhoneKeyLink.Missing) ::importPhoneKey else null,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S4Send -> shownSingleSig?.let { w ->

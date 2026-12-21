@@ -15,15 +15,24 @@ class DeleteMenuLinesTest {
     private val unreadable = DeleteItem.Blocked("ลบไม่ได้ในตอนนี้ · อ่านรายการ Wallet ไม่ได้")
 
     @Test
-    fun aKeyIsNeverBlockedByReferencingWalletsAndRequiresOnlySavedOrJudgedBook() {
-        assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = true, saved = true, bookJudged = false))
-        assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = true, saved = true, bookJudged = true))
-        assertEquals(
-            DeleteItem.Blocked("ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง"),
-            keyDeleteItem(isPhoneKey = true, saved = false, bookJudged = true),
-        )
-        assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = false, saved = false, bookJudged = true))
-        assertEquals(unreadable, keyDeleteItem(isPhoneKey = false, saved = false, bookJudged = false))
+    fun aKeyIsNeverBlockedByReferencingWalletsAndAPhoneKeyGoesOnlyOnceSavedAndBackedUp() {
+        val notSaved = DeleteItem.Blocked("ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง")
+        val notBackedUp = DeleteItem.Blocked("ลบไม่ได้ · ต้องสำรอง 24 คำของกุญแจนี้ก่อน", fix = "สำรองตอนนี้")
+        for (judged in listOf(true, false)) {
+            // A phone key's own state decides; the book's does not, since the key's words are not in it.
+            assertEquals(notSaved, keyDeleteItem(isPhoneKey = true, saved = false, backedUp = false, bookJudged = judged), "not saved, book judged $judged")
+            assertEquals(notSaved, keyDeleteItem(isPhoneKey = true, saved = false, backedUp = true, bookJudged = judged), "not saved says so first, book judged $judged")
+            assertEquals(notBackedUp, keyDeleteItem(isPhoneKey = true, saved = true, backedUp = false, bookJudged = judged), "saved, words not backed up, book judged $judged")
+            assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = true, saved = true, backedUp = true, bookJudged = judged), "saved and backed up, book judged $judged")
+        }
+        // A Jade, Trezor or other device's key stays on its device: neither saved nor backed up holds it back, only a book not read.
+        for (saved in listOf(true, false)) {
+            for (backedUp in listOf(true, false)) {
+                val case = "device key, saved $saved, backed up $backedUp"
+                assertEquals(DeleteItem.Offered, keyDeleteItem(isPhoneKey = false, saved = saved, backedUp = backedUp, bookJudged = true), case)
+                assertEquals(unreadable, keyDeleteItem(isPhoneKey = false, saved = saved, backedUp = backedUp, bookJudged = false), case)
+            }
+        }
     }
 
     @Test
