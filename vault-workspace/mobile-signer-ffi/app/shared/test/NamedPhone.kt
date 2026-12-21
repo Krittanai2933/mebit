@@ -89,7 +89,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         probeBook = phone.book::probe,
     )
     val book: SavedVaults = SavedVaults(phone.book, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = ::fakeMultisigAddress, describe = ::fakeDescribe)
-    val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() }, pairings = phone.pairings, openLink = { device })
+    val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = phone.pairings, openLink = { device })
     val singleSigs = SingleSigWallets(
         book,
         phoneKeys = { wallets.listed },
