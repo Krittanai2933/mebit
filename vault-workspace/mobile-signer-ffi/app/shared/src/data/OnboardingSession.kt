@@ -95,8 +95,10 @@ class OnboardingSession(
     val network: KeyNetwork = wallet?.network ?: KeyNetwork.TEST
 
     /**
-     * False from a new key's first save until the user leaves the Address Type step forward ([confirmAddressType]). Saved with the
-     * wallet, so a cold start returns to that screen with [addressType], the user's last tap or the preselected Native SegWit.
+     * False only while the user has not left the Address Type step forward ([confirmAddressType]): a record a build before the key/wallet
+     * split saved mid-setup, or a tap on that step since ([chooseAddressType]). A new key has no step and starts true. Saved with the
+     * wallet, so a cold start returns to that screen with [addressType], the user's last tap or the preselected Native SegWit. Whether
+     * first setup is finished is [Wallets.appLockAnswered]'s, not this.
      */
     var addressTypeConfirmed: Boolean by mutableStateOf(true)
         private set

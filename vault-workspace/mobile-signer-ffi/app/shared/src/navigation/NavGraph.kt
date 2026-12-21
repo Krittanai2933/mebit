@@ -669,7 +669,9 @@ internal fun MebitNavHost(
                         mode = LockMode.Enable,
                         onDone = { finishAdd(endSetup(session)) },
                         onOpenCatalog = openCatalog,
-                        onEnableLock = { vaults.edit { it.copy(appLock = true) } },
+                        // Either answer goes into the book, whose saved copy marks first setup as past App Lock (Wallets.appLockAnswered).
+                        // Off is written only over a book this run could read, so it never replaces an on it has not seen.
+                        onAnswer = { lockOn -> if (lockOn) vaults.edit { it.copy(appLock = true) } else vaults.editSaved { it.copy(appLock = false) } },
                     )
                     MovieRoute.AddKey -> AddKeyScreen(
                         line = addLine,
