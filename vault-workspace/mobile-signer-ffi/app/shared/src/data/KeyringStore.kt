@@ -68,6 +68,8 @@ class KeyringStore internal constructor(
     private val scan: suspend (WalletKind) -> List<FoundWallet> = { scanWallets(it) },
     private val book: SavedVaults = SavedVaults.memoryOnly(),
     private val ownKeys: () -> List<SavedKey> = { emptyList() },
+    /** The name of every key ([Names.keyNames]), so a confirmed key never takes one, also of a phone key that did not open. */
+    private val keyNames: () -> List<String> = { (ownKeys() + book.current.keys).map { it.label } },
     private val pairings: Pairings? = null,
     openLink: (FoundWallet) -> DeviceLink = ::bleLink,
 ) {
@@ -295,7 +297,7 @@ class KeyringStore internal constructor(
         }
         val name = label?.let(::cleanName)?.ifEmpty { null } ?: p.label
         val savedLabel = if (p.isMock) mockLabel(name) ?: p.label else name
-        if (savedLabel != p.label && keys.any { it.label == savedLabel }) {
+        if (savedLabel != p.label && savedLabel in keyNames()) {
             lastError = KEY_NAME_TAKEN_LINE
             return false
         }

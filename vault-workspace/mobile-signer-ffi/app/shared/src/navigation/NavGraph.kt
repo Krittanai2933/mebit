@@ -240,8 +240,9 @@ internal fun MebitNavHost(
     val fake = remember(fakeSwitch, scriptText) { if (fakeDeviceAllowed() && fakeSwitch) FakeDevice(fakeScript(scriptText)) else null }
     val scan: suspend (WalletKind) -> List<FoundWallet> = fake?.let { it::scan } ?: { kind -> scanWallets(kind) }
     val openLink: (FoundWallet) -> DeviceLink = fake?.let { it::open } ?: ::bleLink
+    val names = remember(vaults, wallets) { Names(vaults, wallets) }
     val keyring = remember(vaults, wallets, pairings, fake) {
-        KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, pairings = pairings, openLink = openLink)
+        KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = pairings, openLink = openLink)
     }
     val singleSigs = remember(vaults, wallets) {
         SingleSigWallets(vaults, phoneKeys = { wallets.listed }, payments = wallets.payments, guardKeys = wallets::guardKeys)
@@ -250,7 +251,6 @@ internal fun MebitNavHost(
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
     val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults) }
-    val names = remember(vaults, wallets) { Names(vaults, wallets) }
     // The key or wallet the rename sheet is open for.
     var naming by remember { mutableStateOf<NameTarget?>(null) }
     val quotes = remember { liveQuoteCache() }

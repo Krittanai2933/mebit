@@ -118,8 +118,11 @@ class Names internal constructor(private val book: SavedVaults, private val wall
     private fun takenBut(target: NameTarget, book: VaultBook): List<String> =
         if (target is NameTarget.Key) keyNamesBut(target, book) else book.walletNamesBut(target)
 
+    /** The name of every key, which a key not saved yet may not take. */
+    val keyNames: List<String> get() = keyNamesBut(null, book.current)
+
     /** The name of every key but [target]: the phone's keys, its places that did not open, and [book]'s saved keys. */
-    private fun keyNamesBut(target: NameTarget, book: VaultBook): List<String> =
+    private fun keyNamesBut(target: NameTarget?, book: VaultBook): List<String> =
         wallets.listed.filter { NameTarget.PhoneKey(it.place) != target }.map { it.session.keyName } +
             wallets.unopened.keys.map(wallets::unopenedName) +
             book.keys.filter { NameTarget.SavedKey(it.id) != target }.map { it.label }
