@@ -714,6 +714,7 @@ internal fun MebitNavHost(
                             keyDeleteItem(
                                 isPhoneKey = phone != null,
                                 saved = phone?.session?.saved == SaveState.Saved,
+                                backedUp = key.verified,
                                 bookJudged = vaults.judged,
                             )
                         },
