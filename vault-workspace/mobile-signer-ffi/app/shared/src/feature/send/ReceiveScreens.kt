@@ -66,6 +66,7 @@ import com.mebit.app.imageOfCard
 import com.mebit.app.rememberCopier
 import com.mebit.app.rememberSharer
 import com.mebit.app.resources.Res
+import com.mebit.app.resources.ic_triangle_alert
 import com.mebit.app.resources.ic_warning
 import com.mebit.app.resources.mebit_logo_on_navy
 import com.mebit.app.resources.mebit_logo_on_light
@@ -95,10 +96,9 @@ private val ShareMuted = Color(0xFF687586)
 private val ShareCardFill = Color(0xFFF6F8FA)
 private val ShareTileFill = Color(0xFFEAF1F5)
 private val SheetHandle = Color(0xFFD7DEE5)
-// The theme has no red; these are the no-key banner's tint and inks from the chosen design (A).
+// The theme has no red; these are the no-key banner's tint and ink from the chosen design (A).
 private val NoKeyTint = Color(0xFFFCE8E6)
 private val NoKeyInk = Color(0xFFA4231B)
-private val NoKeyBody = Color(0xFF7A1A14)
 
 @Composable
 fun S2ReceiveBackupGateScreen(
@@ -377,7 +377,7 @@ private fun NoKeyBanner(onImportKey: () -> Unit) {
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NoKeyTint).padding(start = 16.dp, end = 16.dp, top = 14.dp).testTag("receive_no_key"),
     ) {
         Image(
-            painterResource(Res.drawable.ic_warning),
+            painterResource(Res.drawable.ic_triangle_alert),
             contentDescription = null,
             colorFilter = ColorFilter.tint(NoKeyInk),
             modifier = Modifier.padding(top = 1.dp).size(18.dp),
@@ -385,8 +385,6 @@ private fun NoKeyBanner(onImportKey: () -> Unit) {
         Spacer(modifier = Modifier.width(14.dp))
         Column {
             Text("ไม่มีกุญแจของ Wallet นี้ในเครื่องแล้ว", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text("เงินที่รับจะใช้ไม่ได้จนกว่าจะนำเข้ากุญแจกลับมา", color = NoKeyBody, fontSize = 12.sp, lineHeight = 16.sp)
             Box(
                 modifier = Modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onImportKey).testTag("cta_receive_import_key"),
                 contentAlignment = Alignment.CenterStart,
