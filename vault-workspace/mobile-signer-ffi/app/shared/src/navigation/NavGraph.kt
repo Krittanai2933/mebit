@@ -266,6 +266,7 @@ internal fun MebitNavHost(
     var removeLine by remember { mutableStateOf<String?>(null) }
     var keyDeleteError by remember { mutableStateOf<String?>(null) }
     var deleteBusy by remember { mutableStateOf(false) }
+    var askingForWords by remember { mutableStateOf(false) }
     // The file Import is reviewing, and the refusal the Wallet list shows for a file it cannot take. Memory only.
     var importing by remember { mutableStateOf<ImportPending?>(null) }
     var importProblem by remember { mutableStateOf<ImportProblem?>(null) }
@@ -541,8 +542,18 @@ internal fun MebitNavHost(
         }
     }
 
+    // The one way to the words after first setup, which shows them unasked right after the key is made. A second tap while the
+    // system sheet is coming up asks nothing more.
     fun openWords(place: Place) {
-        if (appLock.canShowWords(biometrics)) navigate(MovieRoute.BackupWords, place)
+        if (askingForWords) return
+        askingForWords = true
+        scope.launch {
+            try {
+                if (appLock.confirmWords(biometrics)) navigate(MovieRoute.BackupWords, place)
+            } finally {
+                askingForWords = false
+            }
+        }
     }
 
     val openTx: (HotTx) -> Unit = { tx ->

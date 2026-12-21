@@ -44,8 +44,12 @@ class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
     suspend fun confirm(biometrics: Biometrics, enabled: Boolean, reason: String): Boolean =
         (!enabled && biometrics.available()) || biometrics.authenticate(reason, allowPasscode = true) == BiometricResult.Success
 
-    /** Whether the 24 words may open once onboarding is over: only while the phone has its own lock. */
-    fun canShowWords(biometrics: Biometrics): Boolean = biometrics.available()
+    /**
+     * Asks for the owner before the 24 words open once first setup is over, with App Lock on or off. A phone whose own lock is gone
+     * is not asked and shows no words. Fails closed, so anything but a match keeps them shut.
+     */
+    suspend fun confirmWords(biometrics: Biometrics): Boolean =
+        biometrics.available() && biometrics.authenticate("ยืนยันตัวตนเพื่อดู 24 คำ", allowPasscode = true) == BiometricResult.Success
 
     private companion object {
         val GRACE = 60.seconds
