@@ -17,7 +17,7 @@ class DeleteMenuLinesTest {
     @Test
     fun aKeyIsNeverBlockedByReferencingWalletsAndAPhoneKeyGoesOnlyOnceSavedAndBackedUp() {
         val notSaved = DeleteItem.Blocked("ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง")
-        val notBackedUp = DeleteItem.Blocked("ลบไม่ได้ · ต้องสำรอง 24 คำของกุญแจนี้ก่อน", fix = "สำรองตอนนี้")
+        val notBackedUp = DeleteItem.Blocked("ต้องสำรอง 24 คำก่อนลบ", fix = "สำรองตอนนี้")
         for (judged in listOf(true, false)) {
             // A phone key's own state decides; the book's does not, since the key's words are not in it.
             assertEquals(notSaved, keyDeleteItem(isPhoneKey = true, saved = false, backedUp = false, bookJudged = judged), "not saved, book judged $judged")
