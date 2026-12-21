@@ -22,9 +22,13 @@ class AppLockStateTest {
     /** The phone's own check. [lock] is whether the phone has a passcode or a secure screen lock. */
     private class Scan(private val result: BiometricResult, private val lock: Boolean = true) : Biometrics {
         var asked = 0
+
+        /** Each prompt the phone showed: its reason line and whether it took the passcode. */
+        val prompts = mutableListOf<Pair<String, Boolean>>()
         override fun available() = lock
         override suspend fun authenticate(reason: String, allowPasscode: Boolean): BiometricResult {
             asked += 1
+            prompts += reason to allowPasscode
             return result
         }
     }
@@ -122,8 +126,26 @@ class AppLockStateTest {
     }
 
     @Test
-    fun theWordsOpenOnlyWhileThePhoneHasItsOwnLock() {
-        assertTrue(state.canShowWords(Scan(BiometricResult.Success, lock = true)))
-        assertFalse(state.canShowWords(Scan(BiometricResult.Success, lock = false)), "a phone whose lock is gone shows no words")
+    fun theWordsOpenAfterSetupOnlyOnAMatch() = runBlocking {
+        assertTrue(state.confirmWords(Scan(BiometricResult.Success)), "a match opens the words")
+        for (result in listOf(BiometricResult.Failed, BiometricResult.Cancelled, BiometricResult.LockedOut, BiometricResult.Unavailable("x"))) {
+            val scan = Scan(result)
+            assertFalse(state.confirmWords(scan), "must fail closed on $result")
+            assertEquals(1, scan.asked, "the owner was asked before $result kept the words shut")
+        }
+    }
+
+    @Test
+    fun aPhoneWhoseLockIsGoneIsNotAskedAndShowsNoWords() = runBlocking {
+        val noLock = Scan(BiometricResult.Success, lock = false)
+        assertFalse(state.confirmWords(noLock), "a phone whose lock is gone shows no words")
+        assertEquals(0, noLock.asked, "no prompt the phone could not answer")
+    }
+
+    @Test
+    fun theWordsPromptTakesThePasscodeAndSaysWhatItOpens() = runBlocking {
+        val scan = Scan(BiometricResult.Success)
+        state.confirmWords(scan)
+        assertEquals(listOf("ยืนยันตัวตนเพื่อดู 24 คำ" to true), scan.prompts)
     }
 }

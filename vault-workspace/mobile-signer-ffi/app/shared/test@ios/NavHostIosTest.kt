@@ -9,8 +9,11 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
+import com.mebit.app.BiometricResult
+import com.mebit.app.Biometrics
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
+import com.mebit.app.WriteResult
 import com.mebit.app.Why
 import com.mebit.app.data.FakeShelf
 import com.mebit.app.data.FakeVaultsStorage
@@ -36,6 +39,7 @@ import com.mebit.ffi.signer.hotAccountXpub
 import com.mebit.ffi.signer.hotReceiveAddress
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readBytes
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.ExperimentalResourceApi
@@ -88,11 +92,29 @@ class NavHostIosTest {
         }
     }
 
+    /**
+     * The phone's owner check, Face ID or the passcode, standing in for the system sheet. It answers [answer], or waits for [hold] when a
+     * test sets one, as the sheet stays up until the user acts.
+     */
+    private class OwnerCheck(var answer: BiometricResult = BiometricResult.Success) : Biometrics {
+        var hold: CompletableDeferred<BiometricResult>? = null
+
+        /** Each sheet shown, by its reason line. */
+        val asked = mutableListOf<String>()
+
+        override fun available() = true
+
+        override suspend fun authenticate(reason: String, allowPasscode: Boolean): BiometricResult {
+            asked += reason
+            return hold?.await() ?: answer
+        }
+    }
+
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(phone: Phone, start: Stop) {
+    private class Screen(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck()) {
         private val scene = ImageComposeScene(393, 1_400, Density(1f)) {
             CompositionLocalProvider(LocalResourceReader provides SourceResources) {
-                MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}))
+                MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
             }
         }
 
@@ -145,6 +167,21 @@ class NavHostIosTest {
         fun close() = scene.close()
 
         fun text(tag: String): String = node(tag).config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
+
+        /** What a screen reader reads for [tag]'s element: its own texts and its merged children's. */
+        fun spoken(tag: String): List<String> =
+            scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
+                .first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                .config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+
+        /** Invokes [tag]'s tap twice before the next frame, as two quick taps land. */
+        suspend fun doubleTap(tag: String) {
+            until(tag)
+            val tap = assertNotNull(node(tag).config.getOrNull(SemanticsActions.OnClick)?.action, "$tag takes a tap")
+            tap()
+            tap()
+            frame()
+        }
 
         /** Welcome's import of the public 24 words, up to App Lock. */
         suspend fun import() {
@@ -257,15 +294,19 @@ class NavHostIosTest {
         session.endFirstSetup()
         phone.book.sync()
         val id = assertNotNull(session.ownKey()).id
-        val screen = Screen(phone, Stop(MovieRoute.Keyring, Place.FIRST))
+        val owner = OwnerCheck(BiometricResult.Success)
+        val screen = Screen(phone, Stop(MovieRoute.Keyring, Place.FIRST), owner)
         screen.tap("cta_more_$id")
         screen.settle()
         val menu = screen.tags()
         assertTrue("menu_blocked_$id" in menu && "menu_fix_$id" in menu, "the delete is blocked with its fix: $menu")
         assertFalse("menu_delete_$id" in menu, "no delete before the backup")
         assertFalse("menu_backup_$id" in menu, "the backup is offered once, by the fix")
+        assertTrue("ต้องสำรอง 24 คำก่อนลบ" in screen.spoken("menu_blocked_$id"), "the blocked delete's line: ${screen.spoken("menu_blocked_$id")}")
+        assertEquals(listOf("สำรองตอนนี้"), screen.spoken("menu_fix_$id"), "the fix row")
         screen.tap("menu_fix_$id")
         screen.until("screen_onboarding/backup-words")
+        assertEquals(listOf(WORDS_REASON), owner.asked, "the owner was asked once before the words showed")
         assertEquals(session.words.first(), screen.text("word_0"), "the backup shows this key's words")
         screen.tap("cta_to_verify")
         screen.verify(session.words)
@@ -276,6 +317,149 @@ class NavHostIosTest {
         assertTrue("menu_delete_$id" in screen.tags(), "verified, the delete is offered: ${screen.tags()}")
         assertFalse("menu_fix_$id" in screen.tags())
         screen.close()
+    }
+
+    /** A phone key made after first setup and not backed up, its Keyring open with the key's ⋯ menu showing [row]. */
+    private suspend fun keyringMenu(phone: Phone, owner: OwnerCheck, row: (String) -> String): Pair<Screen, String> {
+        val session = phone.wallets.at(Place.FIRST).session
+        if (session.fingerprint.isBlank()) session.generateThisDevice()
+        session.endFirstSetup()
+        phone.book.sync()
+        assertFalse(session.backupConfirmed)
+        val id = assertNotNull(session.ownKey()).id
+        val screen = Screen(phone, Stop(MovieRoute.Keyring, Place.FIRST), owner)
+        screen.tap("cta_more_$id")
+        screen.until(row(id))
+        return screen to id
+    }
+
+    /** After a refused owner check: still on the Keyring and no words anywhere. */
+    private suspend fun Screen.staysOnTheKeyringWithNoWords(case: String) {
+        settle()
+        assertTrue("screen_keys/keyring" in tags(), "$case: ${tags()}")
+        assertFalse("screen_onboarding/backup-words" in tags(), "$case shows no words")
+        assertFalse(tags().any { it.startsWith("word_") }, "$case shows no words: ${tags()}")
+    }
+
+    @Test
+    fun theFixRowOpensTheKeysWordsOnlyAfterTheOwnerMatches(): Unit = runBlocking {
+        for (refused in listOf(BiometricResult.Cancelled, BiometricResult.Failed)) {
+            val owner = OwnerCheck(refused)
+            val (screen, id) = keyringMenu(Phone(), owner) { "menu_fix_$it" }
+            screen.tap("menu_fix_$id")
+            screen.staysOnTheKeyringWithNoWords("the fix row, $refused")
+            assertEquals(listOf(WORDS_REASON), owner.asked, "the owner was asked, $refused")
+            screen.close()
+        }
+        val phone = Phone()
+        val owner = OwnerCheck(BiometricResult.Success)
+        val (screen, id) = keyringMenu(phone, owner) { "menu_fix_$it" }
+        screen.tap("menu_fix_$id")
+        screen.until("screen_onboarding/backup-words")
+        assertEquals(phone.wallets.at(Place.FIRST).session.words.first(), screen.text("word_0"), "the key's own words")
+        assertEquals(listOf(WORDS_REASON), owner.asked)
+        screen.close()
+    }
+
+    // A key the phone could not save is blocked for that, not for its backup, so its menu offers the backup as a row of its own.
+    @Test
+    fun theBackupRowOfAKeyBlockedForAnotherReasonOpensTheWordsOnlyAfterTheOwnerMatches(): Unit = runBlocking {
+        fun unsavedPhone(): Phone = Phone().also { phone ->
+            phone.shelf.places.getValue(Place.FIRST).write = WriteResult.Unavailable(Why.Other)
+            val session = phone.wallets.at(Place.FIRST).session
+            session.generateThisDevice()
+            assertTrue(session.saved != SaveState.Saved, "the key is not saved: ${session.saved}")
+        }
+        for (refused in listOf(BiometricResult.Cancelled, BiometricResult.Failed)) {
+            val owner = OwnerCheck(refused)
+            val (screen, id) = keyringMenu(unsavedPhone(), owner) { "menu_backup_$it" }
+            assertFalse("menu_fix_$id" in screen.tags(), "blocked for not being saved, with no fix: ${screen.tags()}")
+            screen.tap("menu_backup_$id")
+            screen.staysOnTheKeyringWithNoWords("the backup row, $refused")
+            assertEquals(listOf(WORDS_REASON), owner.asked, "the owner was asked, $refused")
+            screen.close()
+        }
+        val phone = unsavedPhone()
+        val owner = OwnerCheck(BiometricResult.Success)
+        val (screen, id) = keyringMenu(phone, owner) { "menu_backup_$it" }
+        screen.tap("menu_backup_$id")
+        screen.until("screen_onboarding/backup-words")
+        assertEquals(phone.wallets.at(Place.FIRST).session.words.first(), screen.text("word_0"), "the key's own words")
+        assertEquals(listOf(WORDS_REASON), owner.asked)
+        screen.close()
+    }
+
+    /** A one-key wallet whose phone key is not backed up, opened at Receive's backup gate. */
+    private suspend fun receiveGate(owner: OwnerCheck): Pair<Phone, Screen> {
+        val phone = Phone()
+        val session = phone.wallets.at(Place.FIRST).session
+        session.generateThisDevice()
+        session.endFirstSetup()
+        phone.book.sync()
+        val words = session.words
+        val wallet = SingleSigRecord(
+            "sig_1", "กระเป๋าใช้จ่าย", AddressType.NATIVE_SEGWIT, session.fingerprint,
+            hotAccountXpub(words, "", KeyNetwork.TEST, AddressType.NATIVE_SEGWIT).xpub,
+            hotReceiveAddress(words, "", KeyNetwork.TEST, AddressType.NATIVE_SEGWIT, 0u),
+            network = KeyNetwork.TEST,
+        )
+        phone.book.edit { it.copy(singleSigs = listOf(wallet), lastSingleSigNumber = 1) }
+        val screen = Screen(phone, Stop(MovieRoute.S2ReceiveBackupGate, Place.FIRST, singleSig = wallet.id), owner)
+        screen.until("cta_s2_backup")
+        return phone to screen
+    }
+
+    @Test
+    fun receivesBackupGateOpensTheWordsOnlyAfterTheOwnerMatches(): Unit = runBlocking {
+        for (refused in listOf(BiometricResult.Cancelled, BiometricResult.Failed)) {
+            val owner = OwnerCheck(refused)
+            val (_, screen) = receiveGate(owner)
+            screen.tap("cta_s2_backup")
+            screen.settle()
+            assertTrue("cta_s2_backup" in screen.tags(), "$refused stays on the gate: ${screen.tags()}")
+            assertFalse("screen_onboarding/backup-words" in screen.tags(), "$refused shows no words")
+            assertEquals(listOf(WORDS_REASON), owner.asked, "the owner was asked, $refused")
+            screen.close()
+        }
+        val owner = OwnerCheck(BiometricResult.Success)
+        val (phone, screen) = receiveGate(owner)
+        screen.tap("cta_s2_backup")
+        screen.until("screen_onboarding/backup-words")
+        assertEquals(phone.wallets.at(Place.FIRST).session.words.first(), screen.text("word_0"), "the key's own words")
+        assertEquals(listOf(WORDS_REASON), owner.asked)
+        screen.close()
+    }
+
+    @Test
+    fun twoQuickTapsOnTheBackupShowOneOwnerSheet(): Unit = runBlocking {
+        val owner = OwnerCheck().apply { hold = CompletableDeferred() }
+        val (phone, screen) = receiveGate(owner)
+        screen.doubleTap("cta_s2_backup")
+        screen.settle()
+        // The sheet is still up, and a tap on the button behind it asks nothing more either.
+        screen.tap("cta_s2_backup")
+        screen.settle()
+        assertEquals(listOf(WORDS_REASON), owner.asked, "one sheet for the taps")
+        assertNotNull(owner.hold).complete(BiometricResult.Success)
+        screen.until("screen_onboarding/backup-words")
+        assertEquals(phone.wallets.at(Place.FIRST).session.words.first(), screen.text("word_0"))
+        screen.close()
+    }
+
+    @Test
+    fun keyCreatedShowsTheWordsInFirstSetupWithoutAsking(): Unit = runBlocking {
+        val owner = OwnerCheck(BiometricResult.Cancelled)
+        val phone = Phone()
+        Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST), owner).run {
+            tap("cta_create")
+            tap("cta_phone")
+            until("screen_onboarding/key-created")
+            tap("cta_backup")
+            until("screen_onboarding/backup-words")
+            assertEquals(phone.wallets.at(Place.FIRST).session.words.first(), text("word_0"))
+            close()
+        }
+        assertEquals(emptyList(), owner.asked, "the words of a key just made show unasked")
     }
 
     @Test
@@ -410,3 +594,6 @@ private object SourceResources : ResourceReader {
 }
 
 private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
+
+/** The reason line of the owner sheet in front of the 24 words, which the system sheet shows. */
+private const val WORDS_REASON = "ยืนยันตัวตนเพื่อดู 24 คำ"

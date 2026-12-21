@@ -87,7 +87,7 @@ internal fun hardwareDeleteItem(saving: BookSaving): DeleteItem = when (saving) 
 
 private const val KEY_NOT_SAVED_LINE = "ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง"
 
-private const val KEY_NOT_BACKED_UP_LINE = "ลบไม่ได้ · ต้องสำรอง 24 คำของกุญแจนี้ก่อน"
+private const val KEY_NOT_BACKED_UP_LINE = "ต้องสำรอง 24 คำก่อนลบ"
 
 internal const val BACKUP_NOW = "สำรองตอนนี้"
 
