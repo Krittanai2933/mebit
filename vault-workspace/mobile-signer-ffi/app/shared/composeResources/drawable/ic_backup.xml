@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The backup rows' shield with a check, beside สำรองกุญแจ 24 คำ and สำรองตอนนี้: a 1.6 navy stroke with round ends in its 18 box, as the trash and the pencil. Drawn by hand, no board draws it. -->
+<!-- Lucide "database-arrow-down", beside สำรองกุญแจ 24 คำ and สำรองตอนนี้: drawn at 18 dp like the trash, in navy with Lucide's 2-unit round strokes, the top ellipse as two arcs. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="18dp"
     android:height="18dp"
-    android:viewportWidth="18"
-    android:viewportHeight="18">
+    android:viewportWidth="24"
+    android:viewportHeight="24">
     <path
-        android:pathData="M9,2L3.5,4.2L3.5,8.3C3.5,11.9 5.8,14.7 9,16C12.2,14.7 14.5,11.9 14.5,8.3L14.5,4.2ZM6.4,9L8.3,10.9L11.6,7.4"
+        android:pathData="M16,19L19,22L22,19M19,16V22M21,12.536V5M3,12A9,3 0,0 0,15.182 14.806M3,5V19A9,3 0,0 0,13.318 21.968M3,5A9,3 0,1 0,21 5A9,3 0,1 0,3 5Z"
         android:strokeColor="#042C49"
-        android:strokeWidth="1.6"
+        android:strokeWidth="2"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"/>
 </vector>
