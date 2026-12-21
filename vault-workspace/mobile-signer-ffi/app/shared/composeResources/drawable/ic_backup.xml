@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The backup rows' shield with a check, beside สำรองกุญแจ 24 คำ and สำรองตอนนี้: a 1.6 navy stroke with round ends in its 18 box, as the trash and the pencil. Drawn by hand, no board draws it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="18"
+    android:viewportHeight="18">
+    <path
+        android:pathData="M9,2L3.5,4.2L3.5,8.3C3.5,11.9 5.8,14.7 9,16C12.2,14.7 14.5,11.9 14.5,8.3L14.5,4.2ZM6.4,9L8.3,10.9L11.6,7.4"
+        android:strokeColor="#042C49"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"/>
+</vector>
