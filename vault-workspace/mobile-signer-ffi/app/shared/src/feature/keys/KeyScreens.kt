@@ -354,7 +354,8 @@ internal fun keyArrival(source: KeySourceLabel, isMock: Boolean): Pair<String, S
 /**
  * Penpot 2.1, in 6.2's order and subtitle while a key is unconfirmed. 6.2's two buttons and its "ไปที่ Wallet" text are not built.
  * Each key's ⋯ holds [deleteItem]'s item, and an offered delete asks first (2.1.9). A key whose 24 words are on this phone and whose
- * backup is unconfirmed also gets [backup]'s "สำรองกุญแจ 24 คำ" above it, an item no board draws yet. Each [broken] record, which can never
+ * backup is unconfirmed opens [backup] from its blocked delete's fix, or, while that delete is blocked for another reason, from a
+ * "สำรองกุญแจ 24 คำ" above it. No board draws either. Each [broken] record, which can never
  * open, gets a card of its own after the keys, whose ⋯ removes it after a confirm, under one line that says to import its 24 words again.
  * [notSaved]'s sessions each draw the not-saved line the Wallet list draws, so first setup, which ends here, says it too. No board draws
  * either.
@@ -504,7 +505,9 @@ private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, on
             onDelete = onDelete,
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 5.dp),
             onOpen = onOpen,
-            extra = onBackup?.let { MenuAction("สำรองกุญแจ 24 คำ", "menu_backup_${key.id}", it) },
+            // A delete blocked until the backup carries its own button to it, so the menu does not offer the backup twice.
+            extra = onBackup?.takeIf { (item as? DeleteItem.Blocked)?.fix == null }?.let { MenuAction("สำรองกุญแจ 24 คำ", "menu_backup_${key.id}", it) },
+            onFix = onBackup ?: {},
         )
     }
 }

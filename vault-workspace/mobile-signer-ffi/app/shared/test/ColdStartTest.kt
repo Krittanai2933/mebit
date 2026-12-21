@@ -32,13 +32,20 @@ class ColdStartTest {
     }
 
     @Test
-    fun aWalletPastAddressTypeOpensTheWalletList() {
-        assertEquals(MovieRoute.VaultList, startRoute(addressTypeConfirmed = true))
+    fun aWalletPastAddressTypeWhoseFirstSetupAnsweredAppLockOpensTheWalletList() {
+        assertEquals(MovieRoute.VaultList, startRoute(addressTypeConfirmed = true, appLockAnswered = true))
     }
 
-    // A restart while the user was choosing never finalizes the type: the wallet opens on Address Type.
+    // A restart while the user was choosing never finalizes the type: the wallet opens on Address Type, whatever App Lock's answer.
     @Test
     fun startRouteSendsAWalletWithAnUnconfirmedAddressTypeBackToAddressType() {
-        assertEquals(MovieRoute.AddressType, startRoute(addressTypeConfirmed = false))
+        assertEquals(MovieRoute.AddressType, startRoute(addressTypeConfirmed = false, appLockAnswered = true))
+        assertEquals(MovieRoute.AddressType, startRoute(addressTypeConfirmed = false, appLockAnswered = false), "Address Type comes before App Lock")
+    }
+
+    // A first setup killed after its key was saved and before App Lock was answered goes back to App Lock, never to an empty Wallet list.
+    @Test
+    fun aFirstSetupThatNeverAnsweredAppLockOpensAppLock() {
+        assertEquals(MovieRoute.AppLock, startRoute(addressTypeConfirmed = true, appLockAnswered = false))
     }
 }
