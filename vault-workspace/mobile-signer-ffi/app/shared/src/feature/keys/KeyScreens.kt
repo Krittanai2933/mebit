@@ -41,6 +41,7 @@ import com.mebit.app.data.keyBadge
 import com.mebit.app.data.keyLine
 import com.mebit.app.data.keyringOrder
 import com.mebit.app.resources.Res
+import com.mebit.app.resources.ic_backup
 import com.mebit.app.resources.ic_jade_mark
 import com.mebit.app.resources.ic_key
 import com.mebit.app.resources.ic_mebit_mark
@@ -508,9 +509,10 @@ private fun KeyCard(key: SavedKey, item: DeleteItem, onBackup: (() -> Unit)?, on
             // A delete blocked until the backup carries its own button to it, so the menu does not offer the backup twice.
             actions = listOfNotNull(
                 renameAction(key.id, onRename),
-                onBackup?.takeIf { (item as? DeleteItem.Blocked)?.fix == null }?.let { MenuAction("สำรองกุญแจ 24 คำ", "menu_backup_${key.id}", it) },
+                onBackup?.takeIf { (item as? DeleteItem.Blocked)?.fix == null }?.let { MenuAction("สำรองกุญแจ 24 คำ", "menu_backup_${key.id}", it, Res.drawable.ic_backup) },
             ),
             onFix = onBackup ?: {},
+            fixIcon = Res.drawable.ic_backup,
         )
     }
 }

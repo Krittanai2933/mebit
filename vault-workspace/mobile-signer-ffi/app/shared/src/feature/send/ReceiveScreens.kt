@@ -366,7 +366,7 @@ private fun NoKeyBanner(onImportKey: () -> Unit) {
         Column {
             Text("ไม่มีกุญแจของ Wallet นี้ในเครื่องแล้ว", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
             Spacer(modifier = Modifier.height(4.dp))
-            Text("เงินที่รับเข้ามาจะยังจ่ายออกไม่ได้ จนกว่าจะนำเข้ากุญแจ 24 คำกลับมา", color = NoKeyBody, fontSize = 12.sp, lineHeight = 16.sp)
+            Text("เงินที่รับจะใช้ไม่ได้จนกว่าจะนำเข้ากุญแจกลับมา", color = NoKeyBody, fontSize = 12.sp, lineHeight = 16.sp)
             Box(
                 modifier = Modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onImportKey).testTag("cta_receive_import_key"),
                 contentAlignment = Alignment.CenterStart,
