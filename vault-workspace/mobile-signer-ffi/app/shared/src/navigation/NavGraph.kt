@@ -32,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.mebit.app.Biometrics
 import com.mebit.app.CloseNativeSheetsWhileCovered
 import com.mebit.app.Pairings
 import com.mebit.app.Place
@@ -213,7 +214,10 @@ private val ImplementedRoutes = MovieRoute.entries.toSet()
  */
 data class Stop(val route: MovieRoute, val place: Place, val hardware: String? = null, val singleSig: String? = null)
 
-/** [WalletGate] passes the wallets, the Stop a saved wallet opens at, Welcome's [startNotice], the book and the Safe 7 [pairings]. */
+/**
+ * [WalletGate] passes the wallets, the Stop a saved wallet opens at, Welcome's [startNotice], the book and the Safe 7 [pairings].
+ * [biometrics] is the phone's owner check, which a test replaces.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MebitNavHost(
@@ -225,6 +229,7 @@ internal fun MebitNavHost(
     nodeSettings: NodeSettings,
     unitSettings: UnitSettings = remember { UnitSettings(null) },
     chooseNetwork: (KeyNetwork) -> String? = { null },
+    biometrics: Biometrics = rememberBiometrics(),
 ) {
     val backStack = remember { mutableStateListOf(start) }
     val current = backStack.last()
@@ -259,7 +264,6 @@ internal fun MebitNavHost(
     // the import goes on to the lock step or the user leaves Import Seed by its back chip. Memory only: never rememberSaveable,
     // which Android writes to disk.
     var importDraft by remember { mutableStateOf(ffiImportSeedDraft()) }
-    val biometrics = rememberBiometrics()
     val appLock = remember { AppLockState() }
     val scope = rememberCoroutineScope()
     var addLine by remember { mutableStateOf<String?>(null) }
