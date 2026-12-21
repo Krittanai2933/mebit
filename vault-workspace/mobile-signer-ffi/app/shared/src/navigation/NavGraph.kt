@@ -409,6 +409,9 @@ internal fun MebitNavHost(
         }
     }
 
+    // Receive's import link for a wallet whose key is gone. A refused add opens Add Key, whose import tap shows why, since Receive has no line for it.
+    fun importPhoneKey() = if (wallets.addRefusal() == null) addKey(import = true) else navigate(MovieRoute.AddKey)
+
     fun takenSingleSigName(fingerprint: String, type: AddressType): String? =
         singleSigs.all.firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name
             ?: hardware.all.firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name
@@ -1106,6 +1109,7 @@ internal fun MebitNavHost(
                                 onSend = { openSend(WalletChoice.SingleSig(w)) },
                                 onBack = onBack,
                                 onOpenCatalog = openCatalog,
+                                onImportKey = ::importPhoneKey,
                             )
                         }
                     } ?: NoWallet(current.route, onBack, openCatalog)
@@ -1116,6 +1120,7 @@ internal fun MebitNavHost(
                             onSend = { openSend(WalletChoice.SingleSig(w)) },
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
+                            onImportKey = if (singleSigs.keyLink(w) is PhoneKeyLink.Missing) ::importPhoneKey else null,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S4Send -> shownSingleSig?.let { w ->
