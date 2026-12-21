@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lucide "triangle-exclamation-point", for the Receive no-key banner: drawn at 18 dp like ic_warning with Lucide's 2-unit round strokes; the banner tints it red in code. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M21.73,18L13.73,4A2,2 0,0 0,10.25 4L2.25,18A2,2 0,0 0,4 21H20A2,2 0,0 0,21.73 18M12,9V13M12,17H12.01"
+        android:strokeColor="#A4231B"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"/>
+</vector>
