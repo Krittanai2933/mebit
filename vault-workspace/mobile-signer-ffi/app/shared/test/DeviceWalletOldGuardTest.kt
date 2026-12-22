@@ -505,6 +505,33 @@ class DeviceWalletOldGuardTest {
     }
 
     @Test
+    fun aClearOfAWalletsOwnPaymentThatTheFileCannotDropSaysSoAndTheWalletStaysStopped(): Unit = runBlocking {
+        for (byDevice in listOf(true, false)) {
+            val story = "byDevice=$byDevice"
+            val run = Run().apply { launch() }
+            run.app.importKey(1)
+            val phoneWallet = run.app.addSingleSig(fp)
+            val jade = run.app.addHardware(WalletKind.JADE, fp, AddressType.TAPROOT)
+            suspend fun pay() = if (byDevice) run.app.pay(jade) else run.app.pay(phoneWallet)
+            run.node = lost
+            assertFalse(pay(), story)
+            run.node = takes
+            val wallet: GuardExits = if (byDevice) run.app.hardware.chain(jade) else run.app.singleSigs.chain(phoneWallet)
+            val own = assertIs<UnconfirmedSend>(wallet.unconfirmedSend, story)
+            run.phone.guards.failWrite = true
+            run.phone.guards.failDelete = true
+            assertFalse(wallet.clearUnconfirmedSend(own), story)
+            assertEquals(own, wallet.unconfirmedSend, story)
+            run.phone.guards.failWrite = false
+            run.phone.guards.failDelete = false
+            assertFalse(pay(), story)
+            assertEquals(1, run.posts.size, "only the first payment reached the node, $story")
+            assertTrue(wallet.clearUnconfirmedSend(own), story)
+            assertTrue(pay(), story)
+        }
+    }
+
+    @Test
     fun aDeviceWalletOfOtherWordsOrWithNoOlderPaymentPaysAndLeavesTheKeysGuardAlone(): Unit = runBlocking {
         for (old in listOf(null, Old.Line, Old.DamagedLine, Old.Record, Old.BrokenRecord)) for (restarts in listOf(false, true)) {
             val story = "$old, restarts=$restarts"
