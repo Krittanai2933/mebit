@@ -46,6 +46,7 @@ import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
 import platform.Security.errSecDuplicateItem
+import platform.Security.errSecInteractionNotAllowed
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecParam
 import platform.Security.errSecSuccess
@@ -130,6 +131,18 @@ internal class KeychainVaults(private val service: String) : VaultsStorage {
         emptied
     }
 
+    override fun probe(): VaultsProbe {
+        val unlocked = protectedDataAvailable()
+        return locked {
+            val statuses = Slot.entries.map { slotStatus(service, it) }
+            vaultsProbeOutcome(statuses, passcodeSet(), unlocked).also {
+                if (it == VaultsProbe.Empty) emptied = true
+            }
+        }
+    }
+
+    override fun ownerReady(): Boolean = locked { passed != null }
+
     private inline fun <T> locked(block: () -> T): T {
         lock.lock()
         try {
@@ -184,6 +197,23 @@ private fun add(service: String, slot: Slot, bytes: ByteArray): Int {
 
 private fun delete(service: String, slot: Slot): Int = memScoped { SecItemDelete(query(service, slot.book)) }
 
+private fun slotStatus(service: String, slot: Slot): Int = memScoped {
+    val out = alloc<CFTypeRefVar>()
+    val silent = LAContext().apply { interactionNotAllowed = true }
+    val status = SecItemCopyMatching(
+        query(
+            service,
+            slot.book,
+            kSecReturnAttributes to kCFBooleanTrue,
+            kSecMatchLimit to kSecMatchLimitOne,
+            kSecUseAuthenticationContext to owned(CFBridgingRetain(silent)),
+        ),
+        out.ptr,
+    )
+    owned(out.value)
+    status
+}
+
 /** A query with what every query carries (generic password, the service, never synchronizable), [account], and [extra]. */
 private fun MemScope.query(service: String, account: String, vararg extra: Pair<CFStringRef?, CFTypeRef?>): CFDictionaryRef? {
     val query = owned(CFDictionaryCreateMutable(null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr))
@@ -198,3 +228,11 @@ private fun MemScope.query(service: String, account: String, vararg extra: Pair<
 private fun MemScope.cfString(text: String): CFStringRef? = owned(CFStringCreateWithCString(null, text, kCFStringEncodingUTF8))
 
 private fun <T : CPointer<*>> MemScope.owned(ref: T?): T? = ref?.also { defer { CFRelease(it) } }
+
+internal fun vaultsProbeOutcome(statuses: List<Int>, passcodeSet: Boolean, unlocked: Boolean): VaultsProbe = when {
+    !passcodeSet -> VaultsProbe.Unavailable(Why.NoScreenLock)
+    statuses.any { it == errSecSuccess } -> VaultsProbe.Present
+    statuses.any { it == errSecInteractionNotAllowed } -> if (unlocked) VaultsProbe.Present else VaultsProbe.Unavailable(Why.TryLater)
+    statuses.isNotEmpty() && statuses.all { it == errSecItemNotFound } -> VaultsProbe.Empty
+    else -> VaultsProbe.Unavailable(Why.TryLater)
+}

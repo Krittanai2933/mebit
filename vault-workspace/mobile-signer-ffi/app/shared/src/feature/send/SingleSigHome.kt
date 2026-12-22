@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.sp
 import com.mebit.app.data.DescribedWallet
 import com.mebit.app.data.HomeSource
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.data.PhoneKeyLink
+import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.SingleSigWallet.WalletMode
@@ -128,6 +130,85 @@ internal fun SingleSigHome(
         onToggle = { keyDetails = !keyDetails },
     )
     NotSavedNotice(session, Modifier.padding(top = 12.dp))
+}
+
+@Composable
+fun S1HomeSingleSigScreen(
+    wallet: PhoneSingleSigChain,
+    quotes: QuoteCache,
+    onReceive: () -> Unit,
+    onSend: () -> Unit,
+    onHistory: () -> Unit,
+    onOpenTx: (HotTx) -> Unit,
+    onOpenCatalog: () -> Unit,
+    onClose: () -> Unit,
+) = PhoneSingleSigHome(wallet, quotes, onReceive, onSend, onHistory, onOpenTx, onOpenCatalog, onClose, tag = "screen_send/s1")
+
+@Composable
+internal fun PhoneSingleSigHome(
+    wallet: PhoneSingleSigChain,
+    quotes: QuoteCache,
+    onReceive: () -> Unit,
+    onSend: () -> Unit,
+    onHistory: () -> Unit,
+    onOpenTx: (HotTx) -> Unit,
+    onOpenCatalog: () -> Unit,
+    onClose: () -> Unit,
+    tag: String,
+) = OneKeyHome(
+    wallet = wallet,
+    walletName = wallet.wallet.name,
+    loading = wallet.mode == WalletMode.Demo,
+    bindKey = wallet.wallet.descriptor,
+    bind = { wallet.refresh() },
+    quotes = quotes,
+    onReceive = onReceive,
+    onSend = onSend,
+    onHistory = onHistory,
+    onOpenTx = onOpenTx,
+    onOpenCatalog = onOpenCatalog,
+    onClose = onClose,
+    tag = tag,
+) {
+    var keyDetails by remember { mutableStateOf(false) }
+    when (val link = wallet.link) {
+        is PhoneKeyLink.Present -> {
+            val s = link.key.session
+            PolicyCard(
+                board = WalletBoard.Home,
+                dot = if (s.backupConfirmed) MbSuccess else MbBtcOrange,
+                summary = "กุญแจ: ${s.keyName} · " + if (s.backupConfirmed) "สำรองแล้ว" else "ยังไม่สำรอง",
+                keys = listOf(
+                    KeyRowText(
+                        s.keyName,
+                        "mebit บนเครื่องนี้ · ${AddressTypeRows.first { it.type == wallet.wallet.addressType }.label} · ${fingerprintGroups(wallet.wallet.fingerprint)}",
+                        "key_fingerprint",
+                    ),
+                ),
+                expanded = keyDetails,
+                onToggle = { keyDetails = !keyDetails },
+            )
+            NotSavedNotice(s, Modifier.padding(top = 12.dp))
+        }
+        PhoneKeyLink.Missing -> {
+            Box(modifier = Modifier.testTag("missing_key_policy")) {
+                PolicyCard(
+                    board = WalletBoard.Home,
+                    dot = MbBtcOrange,
+                    summary = "ไม่พบกุญแจนี้ในเครื่อง · ดูยอดและรับเงินได้เท่านั้น",
+                    keys = listOf(
+                        KeyRowText(
+                            "ไม่พบกุญแจ",
+                            "ไม่มีในคลังกุญแจ · ${fingerprintGroups(wallet.wallet.fingerprint)}",
+                            "key_fingerprint",
+                        ),
+                    ),
+                    expanded = keyDetails,
+                    onToggle = { keyDetails = !keyDetails },
+                )
+            }
+        }
+    }
 }
 
 @Composable

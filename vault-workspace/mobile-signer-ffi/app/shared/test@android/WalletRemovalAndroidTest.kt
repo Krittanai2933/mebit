@@ -10,6 +10,7 @@ import com.mebit.app.StoreProbe
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
+import com.mebit.app.androidProbeOutcome
 import com.mebit.app.androidReadRefusal
 import com.mebit.app.androidWriteRefusal
 import com.mebit.app.feature.send.vaultDeleteItem
@@ -69,11 +70,13 @@ class WalletRemovalAndroidTest {
     }
 
     // A phone with no screen lock saves no wallet, and the owner check a several-key removal asks for can never pass there, so the menu says why.
+    // Its store also probes as unavailable (androidProbeOutcome), so the shelf is not known to be empty and the book has no owner at all.
     @Test
     fun onAPhoneWithNoScreenLockASeveralKeyWalletIsBlockedAsNotSaved() {
         val refusal = androidWriteRefusal(fileExists = false, deviceSecure = false, mode = WriteMode.Create)
+        val noLock = androidProbeOutcome(fileExists = false, aliasPresent = null, privateHalfFailure = null, deviceSecure = false)
         val wallets = Wallets(
-            OnePlaceShelf(FakeSecureStore(write = refusal)),
+            OnePlaceShelf(FakeSecureStore(probe = noLock, write = refusal)),
             forgetScans = {},
             newKey = { _, _, _ -> SoftwareAccountKey(words(1), check(words(1)), "tpub", "m/48'/1'/0'/2'") },
         )
@@ -81,5 +84,18 @@ class WalletRemovalAndroidTest {
         assertNull(wallets.vaultOwners(), "no wallet is saved")
         val book = SavedVaults(FakeVaultsStorage(), KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = { _, _ -> "addr" }).apply { sync() }
         assertEquals(DeleteItem.Blocked("ลบไม่ได้ · Wallet นี้ยังไม่ได้บันทึกในเครื่อง"), vaultDeleteItem(book.saving))
+    }
+
+    // A phone with a screen lock whose write failed knows its shelf is empty, so a key that only memory holds is no owner, and that is not
+    // the same as no owner for ever: the book is kept for the key that may be saved later.
+    @Test
+    fun aKeyHeldOnlyInMemoryOnAPhoneWithAScreenLockIsNoOwnerAndNeverMakesTheBookOwnerless() {
+        val wallets = Wallets(
+            OnePlaceShelf(FakeSecureStore(write = WriteResult.Unavailable(Why.Other))),
+            forgetScans = {},
+            newKey = { _, _, _ -> SoftwareAccountKey(words(1), check(words(1)), "tpub", "m/48'/1'/0'/2'") },
+        )
+        wallets.beginAdd()!!.session.generateThisDevice()
+        assertEquals(VaultOwners(emptyList(), everyPlaceOpened = false), wallets.vaultOwners(), "no wallet is saved, and the book is not judged owner-less")
     }
 }

@@ -1440,6 +1440,8 @@ internal val UniffiVTableCallbackInterfaceSignStepsUniffiByValue.`uniffiFree`: U
 
 
 
+
+
 internal object UniffiLib {
     init {
             uniffiCallbackInterfacePairingCodes.register(this)
@@ -1678,6 +1680,19 @@ internal object UniffiLib {
     ): RustBufferByValue = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_fn_func_hot_account_path(
         `addressType`,
         `network`,
+        uniffiCallStatus,
+    )
+    fun uniffi_mobile_signer_ffi_fn_func_hot_account_xpub(
+        `mnemonicWords`: RustBufferByValue,
+        `passphrase`: RustBufferByValue,
+        `network`: RustBufferByValue,
+        `addressType`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): RustBufferByValue = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_fn_func_hot_account_xpub(
+        `mnemonicWords`,
+        `passphrase`,
+        `network`,
+        `addressType`,
         uniffiCallStatus,
     )
     fun uniffi_mobile_signer_ffi_fn_func_hot_address_type_enabled(
@@ -2468,6 +2483,9 @@ internal object UniffiLib {
     )
     fun uniffi_mobile_signer_ffi_checksum_func_hot_account_path(
     ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_hot_account_path(
+    )
+    fun uniffi_mobile_signer_ffi_checksum_func_hot_account_xpub(
+    ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_hot_account_xpub(
     )
     fun uniffi_mobile_signer_ffi_checksum_func_hot_address_type_enabled(
     ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_hot_address_type_enabled(
@@ -5685,6 +5703,24 @@ public actual fun `hotAccountPath`(`addressType`: AddressType, `network`: KeyNet
         UniffiLib.uniffi_mobile_signer_ffi_fn_func_hot_account_path(
             FfiConverterTypeAddressType.lower(`addressType`),
             FfiConverterTypeKeyNetwork.lower(`network`),
+            uniffiRustCallStatus,
+        )
+    })
+}
+
+/**
+ * Account extended public key, master fingerprint and derivation path for `address_type`'s
+ * account on `network`. `passphrase` is the BIP-39 passphrase, empty for none. Mainnet takes
+ * Native SegWit only.
+ */
+@Throws(MobileSignerException::class)
+public actual fun `hotAccountXpub`(`mnemonicWords`: List<kotlin.String>, `passphrase`: kotlin.String, `network`: KeyNetwork, `addressType`: AddressType): HwAccountKey {
+    return FfiConverterTypeHwAccountKey.lift(uniffiRustCallWithError(MobileSignerExceptionErrorHandler) { uniffiRustCallStatus ->
+        UniffiLib.uniffi_mobile_signer_ffi_fn_func_hot_account_xpub(
+            FfiConverterSequenceString.lower(`mnemonicWords`),
+            FfiConverterString.lower(`passphrase`),
+            FfiConverterTypeKeyNetwork.lower(`network`),
+            FfiConverterTypeAddressType.lower(`addressType`),
             uniffiRustCallStatus,
         )
     })

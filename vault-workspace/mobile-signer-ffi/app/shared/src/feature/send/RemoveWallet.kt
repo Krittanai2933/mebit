@@ -37,13 +37,23 @@ import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
 /**
- * Pure. Penpot 2.1.A1 to A4's item for a key. Every wallet that still uses the key is named: its own one-key wallet ([ownWalletName]) first,
- * then the several-key wallets in [usingWallets], which is null while the book cannot be judged. Penpot 2.1.A2 to A4 are the in-use lines.
+ * Pure. A key's item. A phone key goes only once it is saved and its 24 words are [backedUp], since the words are then the only way to
+ * bring it back, and the not-backed-up line offers [BACKUP_NOW] to the backup. Any other key stays on its device, so only a book that
+ * could not be read holds it back.
  */
-internal fun keyDeleteItem(ownWalletName: String?, usingWallets: List<String>?): DeleteItem {
-    if (ownWalletName == null && usingWallets == null) return DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
-    val names = listOfNotNull(ownWalletName) + usingWallets.orEmpty()
-    return if (names.isEmpty()) DeleteItem.Offered else DeleteItem.Blocked(inUseLine(names, "ยังใช้กุญแจนี้อยู่"))
+internal fun keyDeleteItem(isPhoneKey: Boolean, saved: Boolean, backedUp: Boolean, bookJudged: Boolean): DeleteItem = when {
+    isPhoneKey -> when {
+        !saved -> DeleteItem.Blocked(KEY_NOT_SAVED_LINE)
+        !backedUp -> DeleteItem.Blocked(KEY_NOT_BACKED_UP_LINE, fix = BACKUP_NOW)
+        else -> DeleteItem.Offered
+    }
+    else -> if (bookJudged) DeleteItem.Offered else DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
+}
+
+internal fun singleSigDeleteItem(saving: BookSaving): DeleteItem = when (saving) {
+    BookSaving.MemoryOnly -> DeleteItem.Blocked(WALLET_NOT_SAVED_LINE)
+    BookSaving.Unjudged -> DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
+    BookSaving.Ready -> DeleteItem.Offered
 }
 
 /**
@@ -75,6 +85,12 @@ internal fun hardwareDeleteItem(saving: BookSaving): DeleteItem = when (saving) 
     BookSaving.Ready -> DeleteItem.Offered
 }
 
+private const val KEY_NOT_SAVED_LINE = "ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง"
+
+private const val KEY_NOT_BACKED_UP_LINE = "ต้องสำรอง 24 คำก่อนลบ"
+
+internal const val BACKUP_NOW = "สำรองตอนนี้"
+
 private const val WALLET_NOT_SAVED_LINE = "ลบไม่ได้ · กระเป๋านี้ยังไม่ได้บันทึกในเครื่อง"
 
 private const val BOOK_UNREADABLE_LINE = "ลบไม่ได้ในตอนนี้ · อ่านรายการ Wallet ไม่ได้"
@@ -95,10 +111,11 @@ private fun inUseLine(names: List<String>, verb: String): String {
 
 internal const val REMOVE_FAILED_LINE = "ลบกระเป๋าไม่สำเร็จ ลองอีกครั้ง"
 
+internal const val DELETE_KEY_FAILED_LINE = "ลบกุญแจไม่สำเร็จ ลองอีกครั้ง"
+
 /** The title of every delete and remove sheet, for a key, a one-key wallet or a several-key wallet. */
 internal fun removeSheetTitle(name: String) = "${deleteWords(name)} ออกจากเครื่องนี้ไหม"
 
-/** The reason the owner check shows before a wallet leaves this phone. */
 internal fun removeReason(name: String) = "${deleteWords(name)} ออกจากเครื่องนี้"
 
 /** "ลบ" and [name], spaced before a Latin letter or a digit ("ลบ Wallet 2") and joined before Thai ("ลบกระเป๋า 2"). */
@@ -108,12 +125,29 @@ private fun deleteWords(name: String): String {
     return if (latin) "ลบ $name" else "ลบ$name"
 }
 
-/** Pure. Penpot 2.1.9's line: where the key still lives once it leaves this phone, so the user knows it can come back. */
-internal fun deleteKeyBody(source: KeySourceLabel): String = when (source) {
-    KeySourceLabel.Jade -> "Jade ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
-    KeySourceLabel.TrezorSafe7 -> "Trezor ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
-    KeySourceLabel.MebitOther -> "เครื่องนั้นยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
-    KeySourceLabel.ThisDevice -> "กุญแจจะถูกลบออกจากคลังกุญแจในเครื่องนี้"
+internal fun deleteKeyBody(
+    source: KeySourceLabel,
+    backedUp: Boolean = true,
+    usingWallets: List<String> = emptyList(),
+): String {
+    val base = when (source) {
+        KeySourceLabel.Jade -> "Jade ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
+        KeySourceLabel.TrezorSafe7 -> "Trezor ยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
+        KeySourceLabel.MebitOther -> "เครื่องนั้นยังเก็บกุญแจนี้ไว้ · เพิ่มกลับมาได้ทุกเมื่อจากปุ่ม + ในคลังกุญแจ"
+        KeySourceLabel.ThisDevice -> "กุญแจจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้"
+    }
+    val backupWarning = if (source == KeySourceLabel.ThisDevice && !backedUp) {
+        "\nกุญแจนี้ยังไม่ได้สำรอง 24 คำ ถ้าลบตอนนี้จะกู้คืนไม่ได้"
+    } else {
+        ""
+    }
+    val walletWarning = if (usingWallets.isNotEmpty()) {
+        val joined = if (usingWallets.size == 1) usingWallets[0] else usingWallets.dropLast(1).joinToString(", ") + " และ " + usingWallets.last()
+        "\n$joined ยังอ้างอิงกุญแจนี้อยู่ · กระเป๋าจะไม่ถูกลบ แต่จะส่งเงินด้วยกุญแจนี้ไม่ได้จนกว่าจะเพิ่มกลับมา"
+    } else {
+        ""
+    }
+    return base + backupWarning + walletWarning
 }
 
 /** Pure. Penpot 1.8.9's line: the coins stay on the network, and the BSMS file and [m] of the [n] keys, all still on the Keyring, spend them. */
@@ -148,14 +182,19 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
     }
 }
 
+internal fun removeSingleSigBody(keyMissing: Boolean): String = if (keyMissing) {
+    "กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย และ 24 คำเดิมนำกระเป๋ากลับมาได้"
+} else {
+    "กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย และกุญแจยังอยู่ในคลังกุญแจ"
+}
+
 /** Penpot 1.8.8, the one-key wallet's confirm. */
 @Composable
-internal fun RemoveWalletSheet(name: String, backedUp: Boolean, onConfirm: () -> Unit, onCancel: () -> Unit) {
+internal fun RemoveWalletSheet(name: String, keyMissing: Boolean = false, onConfirm: () -> Unit, onCancel: () -> Unit) {
     ConfirmSheet(
         tag = "dialog_remove_wallet",
         title = removeSheetTitle(name),
-        body = "กระเป๋าจะถูกลบออกจากเครื่องนี้ · มีแค่ 24 คำที่นำกลับมาได้" +
-            if (backedUp) "" else "\nกระเป๋านี้ยังไม่ได้สำรอง 24 คำ ถ้าลบตอนนี้จะกู้คืนไม่ได้",
+        body = removeSingleSigBody(keyMissing),
         onCancel = onCancel,
     ) {
         PrimaryCta("ลบออกจากเครื่องนี้", "cta_remove_confirm", onConfirm)

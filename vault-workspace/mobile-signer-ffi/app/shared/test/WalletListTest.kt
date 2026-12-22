@@ -1,7 +1,6 @@
 package com.mebit.app.feature.vault
 
 import com.mebit.ffi.signer.KeyNetwork
-import com.mebit.app.Place
 import com.mebit.app.data.BtcUnit
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.CustodyPolicy
@@ -16,7 +15,21 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class WalletListTest {
-    private fun card(sats: Long, known: Boolean = true, backedUp: Boolean = true) = SpendingCard(Place.FIRST, "w", sats, known, backedUp, DeleteItem.Offered)
+    private fun card(
+        sats: Long,
+        known: Boolean = true,
+        badge: String? = null,
+        keyMissing: Boolean = false,
+    ) = SpendingCard(
+        id = "sig_1",
+        name = "w",
+        keyDetail = if (keyMissing) "ไม่มีกุญแจในเครื่อง" else "มือถือของฉัน",
+        sats = sats,
+        known = known,
+        badge = badge,
+        keyMissing = keyMissing,
+        delete = DeleteItem.Offered,
+    )
 
     // Commit f6734a2 moved every other money line to formatBtcCompact, and the first-run hero kept cutting 379,087 sats to 0.0037.
     @Test
@@ -82,7 +95,7 @@ class WalletListTest {
     fun theTotalIsADashWhileTheBookOfSeveralKeyWalletsCannotBeRead() {
         val owner = VaultOwners(listOf("aaaa0000"), everyPlaceOpened = true)
         val books = mapOf(
-            "a newer app's book" to SavedVaults(FakeVaultsStorage("MV3\n"), KeyNetwork.TEST, { owner }, { _, _ -> "" }).apply { sync() },
+            "a newer app's book" to SavedVaults(FakeVaultsStorage("MV4\n"), KeyNetwork.TEST, { owner }, { _, _ -> "" }).apply { sync() },
             "a damaged book" to SavedVaults(FakeVaultsStorage("not a book"), KeyNetwork.TEST, { owner }, { _, _ -> "" }).apply { sync() },
             "a book not read yet" to SavedVaults(FakeVaultsStorage(""), KeyNetwork.TEST, { owner }, { _, _ -> "" }),
         )
@@ -103,9 +116,10 @@ class WalletListTest {
     }
 
     @Test
-    fun onlyAWalletThatIsNotBackedUpCarriesTheTag() {
-        assertEquals("ยังไม่ได้สำรอง", card(0, backedUp = false).backupTag)
-        assertNull(card(0, backedUp = true).backupTag)
+    fun aSpendingCardCarriesItsBadgeAndMissingKeyFlag() {
+        assertEquals("ยังไม่ได้สำรอง", card(0, badge = "ยังไม่ได้สำรอง").badge)
+        assertEquals("ไม่มีกุญแจ", card(0, badge = "ไม่มีกุญแจ", keyMissing = true).badge)
+        assertNull(card(0, badge = null).badge)
     }
 
     private fun jade(sats: Long, known: Boolean = true) = HardwareCard(PUBLIC_JADE_WALLET, "Jade ของฉัน", sats, known, DeleteItem.Offered)

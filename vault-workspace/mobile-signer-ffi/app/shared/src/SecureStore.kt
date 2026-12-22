@@ -27,6 +27,9 @@ class Place private constructor(val number: Int) {
 /** The one place that turns a wallet's number into Thai. */
 val Place.walletName: String get() = if (this == Place.FIRST) "กระเป๋าใช้จ่าย" else "กระเป๋า $number"
 
+/** The one place that turns a phone key's place into Thai. */
+val Place.keyName: String get() = if (this == Place.FIRST) "มือถือของฉัน" else "มือถือ $number"
+
 /** Which copy the store holds, as counted by this process. Opaque. Never written to disk, never compared across launches. */
 @ConsistentCopyVisibility
 data class StoreVersion internal constructor(private val n: Long)

@@ -6,14 +6,26 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.SecureStore
 import com.mebit.app.StoreProbe
+import com.mebit.app.VaultsProbe
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.data.ANY_VERSION
 import com.mebit.app.data.Cause
 import com.mebit.app.data.Claim
+import com.mebit.app.data.CreatedVault
+import com.mebit.app.data.CustodyPolicy
+import com.mebit.app.data.DEVICE_BOOK_OWNER
 import com.mebit.app.data.FakePairings
 import com.mebit.app.data.FakePlainFile
 import com.mebit.app.data.FakeSecureStore
+import com.mebit.app.data.HardwareWallet
+import com.mebit.app.data.PUBLIC_ACCOUNTS
+import com.mebit.app.data.PUBLIC_FINGERPRINT
+import com.mebit.app.data.PUBLIC_JADE_WALLET
+import com.mebit.app.data.SavedVaults
+import com.mebit.app.data.SingleSigRecord
+import com.mebit.app.data.VaultBook
+import com.mebit.app.data.VaultOwners
 import com.mebit.app.data.failedErase
 import com.mebit.app.data.guardOf
 import com.mebit.app.data.OnboardingSession
@@ -106,8 +118,10 @@ class WalletGateStateTest {
     @Test
     fun openedInstallsOnceAndOpensAtTheStartRoute(): Unit = runBlocking {
         val cases = listOf(
-            Triple("backed up", testRecord(passphrase = "a test passphrase", backupConfirmed = true, imported = true), MovieRoute.VaultList),
+            Triple("backed up", testRecord(passphrase = "a test passphrase", backupConfirmed = true, imported = true, appLockEnabled = true), MovieRoute.VaultList),
             Triple("not backed up", testRecord(appLockEnabled = true), MovieRoute.VaultList),
+            // No book and no App Lock flag: the app stopped before first setup answered App Lock, so it opens there.
+            Triple("App Lock never answered", testRecord(backupConfirmed = true, imported = true), MovieRoute.AppLock),
             Triple("address type not confirmed", testRecord(backupConfirmed = true, addressType = AddressType.TAPROOT, addressTypeConfirmed = false), MovieRoute.AddressType),
         )
         for ((case, record, route) in cases) {
@@ -369,8 +383,186 @@ class WalletGateStateTest {
             val phone = NetworkPhone(FakeSecureStore(probe = s.probe, marker = s.marker, erase = s.erase))
             val welcome = s.boot == Boot.Onboarding
             assertEquals(s.boot, phone.gate.boot, s.case)
-            assertEquals(if (welcome) 1 else 0, phone.book.deletes, "the book's deletes, ${s.case}")
-            assertEquals(if (welcome) 1 else 0, phone.pairings.deletesAll, "the pairings' deletes, ${s.case}")
+            assertEquals(welcome, phone.book.deletes > 0, "the book's deletes, ${s.case}")
+            assertEquals(welcome, phone.pairings.deletesAll > 0, "the pairings' deletes, ${s.case}")
+            if (!welcome) {
+                assertEquals(0, phone.book.deletes, "non-welcome never deletes book, ${s.case}")
+                assertEquals(0, phone.pairings.deletesAll, "non-welcome never deletes pairings, ${s.case}")
+            }
+        }
+    }
+
+    @Test
+    fun coldStartWithZeroPhoneKeysAndSurvivingBookStartsLockedAndUnlocksWithBookIntact(): Unit = runBlocking {
+        val bookStorage = FakeVaultsStorage()
+        val sig = SingleSigRecord(
+            id = "sig_1",
+            name = "กระเป๋าใช้จ่าย",
+            addressType = AddressType.NATIVE_SEGWIT,
+            fingerprint = PUBLIC_FINGERPRINT,
+            xpub = PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).xpub,
+            address = PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).receive0,
+            network = KeyNetwork.TEST,
+        )
+        val vault = CreatedVault("vault_1", "Wallet 1", 1, 1, CustodyPolicy.PersonalCustody, "addr-1", "x\nwsh(sortedmulti(1,tpub-a))", listOf("abcd0123"))
+        val expectedBook = VaultBook(
+            vaults = listOf(vault),
+            hardware = listOf(PUBLIC_JADE_WALLET),
+            singleSigs = listOf(sig),
+            lastVaultNumber = 1,
+            lastHardwareNumber = 1,
+            lastSingleSigNumber = 1,
+            appLock = true,
+        )
+        SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) }, deriveAddress = { _, _ -> "addr-1" })
+            .apply { sync(); edit { expectedBook } }
+        assertEquals(VaultsProbe.Present, bookStorage.probe())
+
+        val store = FakeSecureStore(probe = StoreProbe.Empty, marker = Marker.Kept)
+        var ownerResult: UnlockResult? = UnlockResult.Cancelled
+        var ownerChecks = 0
+        val wallets = Wallets(
+            OnePlaceShelf(store),
+            forgetBook = { bookStorage.delete() },
+            forgetScans = {},
+            probeBook = bookStorage::probe,
+            bookOwnerCheck = {
+                ownerChecks++
+                ownerResult
+            },
+        )
+        val gate = WalletGateState(wallets)
+        assertEquals(Boot.Locked, gate.boot, "surviving VaultBook with 0 phone keys starts Locked, not Onboarding")
+        assertEquals(0, bookStorage.deletes, "must not call forgetBook on surviving book")
+
+        gate.unlock("test")
+        assertEquals(Boot.Locked, gate.boot, "refused bookOwnerCheck keeps app locked")
+        assertEquals(UnlockResult.Cancelled, gate.lastAttempt)
+        assertEquals(1, ownerChecks)
+
+        ownerResult = null
+        gate.unlock("test")
+        val open = assertIs<Boot.Open>(gate.boot, "passing bookOwnerCheck opens app")
+        assertEquals(MovieRoute.VaultList, open.route)
+        assertSame(Place.FIRST, open.place)
+        assertEquals(2, ownerChecks)
+        assertEquals(emptyList(), wallets.listed)
+        assertTrue(wallets.all.isNotEmpty(), "Wallets.all keeps empty placeholder")
+
+        val loaded = SavedVaults(bookStorage, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = { _, _ -> "addr-1" }).apply { sync() }
+        assertEquals(expectedBook, loaded.current, "surviving wallets and appLockEnabled load intact")
+        assertEquals(DEVICE_BOOK_OWNER, bookStorage.text.lines()[1].substringAfter(' '))
+    }
+
+    @Test
+    fun forgetFromLockedWithZeroPhoneKeysAndSurvivingBookRequiresOwnerCheck(): Unit = runBlocking {
+        val bookStorage = FakeVaultsStorage()
+        SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
+            .apply { sync(); edit { it.copy(appLock = true) } }
+        val store = FakeSecureStore(probe = StoreProbe.Empty, marker = Marker.Kept)
+        var ownerResult: UnlockResult? = UnlockResult.Denied
+        val wallets = Wallets(
+            OnePlaceShelf(store),
+            forgetBook = { bookStorage.delete() },
+            forgetScans = {},
+            probeBook = bookStorage::probe,
+            bookOwnerCheck = { ownerResult },
+        )
+        val gate = WalletGateState(wallets)
+        assertEquals(Boot.Locked, gate.boot)
+
+        gate.forget("test")
+        assertEquals(Boot.Locked, gate.boot, "refused owner check does not forget surviving book")
+        assertEquals(0, bookStorage.deletes)
+        assertEquals(VaultsProbe.Present, bookStorage.probe())
+
+        ownerResult = null
+        gate.forget("test")
+        assertEquals(Boot.Onboarding, gate.boot)
+        assertTrue(bookStorage.deletes >= 1)
+        assertEquals("", bookStorage.text)
+        assertEquals(Marker.Empty, store.marker())
+    }
+
+    @Test
+    fun freshInstallWithOrphanBookAndZeroPhoneKeysWipesBothShelfAndBook() {
+        val bookStorage = FakeVaultsStorage()
+        SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
+            .apply { sync(); edit { it.copy(appLock = true) } }
+        val pairings = FakePairings().apply { write(PUBLIC_FINGERPRINT, byteArrayOf(1, 2)) }
+        val store = FakeSecureStore(probe = StoreProbe.Empty, marker = Marker.Absent)
+        val wallets = Wallets(
+            OnePlaceShelf(store),
+            forgetBook = {
+                bookStorage.delete()
+                pairings.deleteAll()
+            },
+            forgetScans = {},
+            probeBook = bookStorage::probe,
+        )
+        val gate = WalletGateState(wallets)
+        assertEquals(Boot.Onboarding, gate.boot)
+        assertEquals(StartNotice.OrphanWiped, gate.notice)
+        assertTrue(store.erases >= 1, "shelf wiped")
+        assertTrue(bookStorage.deletes >= 1, "orphan book wiped")
+        assertEquals("", bookStorage.text)
+        assertTrue(pairings.deletesAll >= 1, "pairings wiped")
+        assertEquals(Marker.Empty, store.marker())
+    }
+
+    @Test
+    fun transientBookProbeErrorWithEmptyShelfNeverWipesStartsLockedAndRefusesUnlockAndForget(): Unit = runBlocking {
+        for (marker in listOf(Marker.Absent, Marker.Kept)) {
+            val bookStorage = FakeVaultsStorage()
+            SavedVaults(bookStorage, KeyNetwork.TEST, owners = { VaultOwners(emptyList(), everyPlaceOpened = true) })
+                .apply { sync(); edit { it.copy(appLock = true) } }
+            val savedBookText = bookStorage.text
+            assertTrue(savedBookText.isNotEmpty())
+
+            val store = FakeSecureStore(probe = StoreProbe.Empty, marker = marker)
+            var bookProbe: VaultsProbe = VaultsProbe.Unavailable(Why.TryLater)
+            var ownerChecks = 0
+            val wallets = Wallets(
+                OnePlaceShelf(store),
+                forgetBook = { bookStorage.delete() },
+                forgetScans = {},
+                probeBook = { bookProbe },
+                bookOwnerCheck = {
+                    ownerChecks++
+                    null
+                },
+            )
+            val gate = WalletGateState(wallets)
+            assertEquals(Boot.Locked, gate.boot, "transient book probe error must start Locked, not Onboarding ($marker)")
+            assertNull(gate.notice, "transient book probe error must not emit OrphanWiped or WalletVanished ($marker)")
+            assertEquals(0, store.erases, "must not wipe shelf ($marker)")
+            assertEquals(0, bookStorage.deletes, "must not call forgetBook ($marker)")
+            assertEquals(savedBookText, bookStorage.text, "stored book must stay intact ($marker)")
+            assertTrue(store.markerWrites.isEmpty(), "must not overwrite marker on doubt ($marker)")
+            assertEquals(marker, store.marker(), "marker unchanged ($marker)")
+            assertNull(wallets.vaultOwners(), "locked gate with unavailable book must not report ready empty owners ($marker)")
+
+            gate.unlock("test")
+            assertEquals(Boot.Locked, gate.boot, "unlock on unavailable book must stay Locked, not Broken(Missing) ($marker)")
+            assertEquals(Why.TryLater, assertIs<UnlockResult.Unavailable>(gate.lastAttempt, "unlock lastAttempt ($marker)").why)
+            assertEquals(0, ownerChecks, "unavailable book refuses before owner check ($marker)")
+
+            gate.forget("test")
+            assertEquals(Boot.Locked, gate.boot, "forget on unavailable book must refuse, not drop to Broken or wipe ($marker)")
+            assertEquals(Why.TryLater, assertIs<UnlockResult.Unavailable>(gate.lastAttempt, "forget lastAttempt ($marker)").why)
+            assertEquals(0, store.erases, "refused forget must not erase shelf ($marker)")
+            assertEquals(0, bookStorage.deletes, "refused forget must not call forgetBook ($marker)")
+            assertEquals(savedBookText, bookStorage.text, "stored book stays intact after refused forget ($marker)")
+
+            // Once the transient outage clears, unlocking opens normally and keeps the surviving book.
+            bookProbe = VaultsProbe.Present
+            gate.unlock("test")
+            val open = assertIs<Boot.Open>(gate.boot, "unlock succeeds once book probe recovers ($marker)")
+            assertEquals(MovieRoute.VaultList, open.route)
+            assertSame(Place.FIRST, open.place)
+            assertEquals(1, ownerChecks)
+            assertEquals(0, bookStorage.deletes)
+            assertEquals(Marker.Kept, store.marker())
         }
     }
 

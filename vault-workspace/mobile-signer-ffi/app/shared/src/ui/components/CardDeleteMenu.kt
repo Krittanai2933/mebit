@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -55,10 +57,10 @@ import com.mebit.app.ui.theme.MbWhite
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 
-/** A card's ⋯ menu holds one delete item: live, or greyed with the reason it cannot run. */
+/** A card's ⋯ menu holds one delete item: live, or greyed with the reason it cannot run and, with a [Blocked.fix], a button that clears it. */
 sealed interface DeleteItem {
     data object Offered : DeleteItem
-    data class Blocked(val reason: String) : DeleteItem
+    data class Blocked(val reason: String, val fix: String? = null) : DeleteItem
 }
 
 /**
@@ -74,11 +76,12 @@ private val BlockedInk = Color(0xFFB4BCC8)
 /**
  * Penpot 2.1.A1 to A3 and 1.8.A1 to A3: the ⋯, a 44 dp target tagged `cta_more_<tagSuffix>` that is its own accessibility element,
  * and the menu that floats under it with the right edges aligned. The menu's one row is [label]: a button that closes the menu and runs
- * [onDelete] while [item] is offered, else greyed with the reason under it and nothing to tap. [onDark] draws the ⋯ for the navy card.
- * [onOpen] runs as the menu opens.
+ * [onDelete] while [item] is offered, else greyed with the reason under it, and under that the blocked item's fix, a button tagged
+ * `menu_fix_<tagSuffix>` with [fixIcon] that closes the menu and runs [onFix]. [onDark] draws the ⋯ for the navy card. [onOpen] runs as
+ * the menu opens.
  */
 @Composable
-fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: Boolean, onDelete: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit = {}, extra: MenuAction? = null) {
+fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: Boolean, onDelete: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit = {}, extra: MenuAction? = null, onFix: () -> Unit = {}, fixIcon: DrawableResource? = null) {
     var open by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
@@ -99,7 +102,7 @@ fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: B
             // Penpot starts the menu 4 dp under the 32 dp circle, which is 2 dp above the bottom of this target.
             val overlap = with(LocalDensity.current) { 2.dp.roundToPx() }
             CoverablePopup(popupPositionProvider = remember(overlap) { UnderMore(overlap) }, onDismissRequest = { open = false }, properties = PopupProperties(focusable = true)) {
-                DeleteMenu(tagSuffix, label, item, extra?.let { MenuAction(it.label, it.tag, onClick = { open = false; it.onClick() }, icon = it.icon) }) {
+                DeleteMenu(tagSuffix, label, item, extra?.let { MenuAction(it.label, it.tag, onClick = { open = false; it.onClick() }, icon = it.icon) }, fix = (item as? DeleteItem.Blocked)?.fix?.let { MenuAction(it, "menu_fix_$tagSuffix", onClick = { open = false; onFix() }, icon = fixIcon) }) {
                     open = false
                     onDelete()
                 }
@@ -118,24 +121,13 @@ private class UnderMore(private val overlap: Int) : PopupPositionProvider {
 }
 
 @Composable
-private fun DeleteMenu(tagSuffix: String, label: String, item: DeleteItem, extra: MenuAction?, onDelete: () -> Unit) {
+private fun DeleteMenu(tagSuffix: String, label: String, item: DeleteItem, extra: MenuAction?, fix: MenuAction?, onDelete: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     val surface = Modifier.shadow(8.dp, shape).clip(shape).background(MbWhite).border(1.dp, MbBorder, shape)
-    Column(modifier = surface.width(if (item is DeleteItem.Blocked) 250.dp else 196.dp)) {
+    // As wide as its widest row or line, from 196 dp, the offered menu's width, to 250 dp, the blocked one Penpot 2.1.A2 draws. A longer line wraps.
+    Column(modifier = surface.widthIn(min = 196.dp, max = 250.dp).width(IntrinsicSize.Max)) {
         if (extra != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth().height(52.dp).clickable(role = Role.Button, onClick = extra.onClick).testTag(extra.tag).padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Aligned with the delete label, which follows an 18 dp icon and a 10 dp gap. Navy, as Penpot 1.8.A3 draws ส่งออก Wallet: only delete is orange.
-                if (extra.icon != null) {
-                    Image(painterResource(extra.icon), contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                } else {
-                    Spacer(Modifier.width(28.dp))
-                }
-                Text(extra.label, color = MbNavy, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
+            ActionRow(extra)
             Box(Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
         }
         when (item) {
@@ -145,14 +137,38 @@ private fun DeleteMenu(tagSuffix: String, label: String, item: DeleteItem, extra
             ) {
                 ItemLabel(label, MbEyebrow)
             }
-            is DeleteItem.Blocked -> Column(
-                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("menu_blocked_$tagSuffix").padding(start = 16.dp, end = 16.dp, top = 15.dp, bottom = 16.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) { ItemLabel(label, BlockedInk) }
-                Spacer(Modifier.height(8.dp))
-                Text(item.reason, color = MbBody, fontSize = 12.sp, fontWeight = FontWeight.Light, lineHeight = 16.5.sp)
+            is DeleteItem.Blocked -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("menu_blocked_$tagSuffix").padding(start = 16.dp, end = 16.dp, top = 15.dp, bottom = 16.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { ItemLabel(label, BlockedInk) }
+                    Spacer(Modifier.height(8.dp))
+                    Text(item.reason, color = MbBody, fontSize = 12.sp, fontWeight = FontWeight.Light, lineHeight = 16.5.sp)
+                }
+                // No board draws it. A row of its own, so the merged reason above stays one element and this stays a button.
+                if (fix != null) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
+                    ActionRow(fix)
+                }
             }
         }
+    }
+}
+
+/** A navy row, as Penpot 1.8.A3 draws ส่งออก Wallet: only delete is orange. Its label lines up with delete's, after an 18 dp icon and a 10 dp gap. */
+@Composable
+private fun ActionRow(action: MenuAction) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(52.dp).clickable(role = Role.Button, onClick = action.onClick).testTag(action.tag).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (action.icon != null) {
+            Image(painterResource(action.icon), contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+        } else {
+            Spacer(Modifier.width(28.dp))
+        }
+        Text(action.label, color = MbNavy, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 

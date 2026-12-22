@@ -9,6 +9,17 @@ enum class CustodyPolicy {
     PersonalCustody,
 }
 
+/** How [VaultDraft.remove] ended. Only [Removed] changed anything. */
+enum class VaultRemoval {
+    Removed,
+
+    /** The owner check did not pass. */
+    Refused,
+
+    /** The book cannot be judged or written now: the vault stays listed. */
+    NotSaved,
+}
+
 data class CreatedVault(
     val id: String,
     val name: String,
@@ -47,15 +58,18 @@ class VaultDraft(private val book: SavedVaults = SavedVaults.memoryOnly()) {
     }
 
     /**
-     * Removes the vault [id] from the book and keeps every key, so its BSMS file and keys can restore it. False, with the vault still listed,
-     * when the removal could not be saved. A second call changes nothing.
+     * Removes the vault [id] from the book once [ownerCheck] passes and keeps every key, so its BSMS file and keys can restore it.
+     * [VaultRemoval.NotSaved], with the vault still listed, when the book cannot be judged or written. Removing an id the book no longer
+     * holds changes nothing and returns [VaultRemoval.Removed] without prompting.
      */
-    fun remove(id: String): Boolean {
-        val gone = created.find { it.id == id }
-        if (!book.editSaved { b -> b.copy(vaults = b.vaults.filterNot { it.id == id }) }) return false
+    suspend fun remove(id: String, ownerCheck: suspend () -> Boolean): VaultRemoval {
+        if (!book.judged) return VaultRemoval.NotSaved
+        val gone = created.find { it.id == id } ?: return VaultRemoval.Removed
+        if (!ownerCheck()) return VaultRemoval.Refused
+        if (!book.editSaved { b -> b.copy(vaults = b.vaults.filterNot { it.id == id }) }) return VaultRemoval.NotSaved
         if (selectedVaultId == id) selectedVaultId = null
-        if (gone != null && createdAddress == gone.address) createdAddress = null
-        return true
+        if (createdAddress == gone.address) createdAddress = null
+        return VaultRemoval.Removed
     }
 
     fun selectedVault(): CreatedVault? =

@@ -21,6 +21,8 @@ import com.mebit.ffi.signer.walletDescribe
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
+internal const val DEVICE_BOOK_OWNER = "device"
+
 /** Everything the phone remembers besides the wallet record, one value so one write can never store half of it. Holds no recovery words and no private key. */
 data class VaultBook(
     val keys: List<SavedKey> = emptyList(),
@@ -31,6 +33,16 @@ data class VaultBook(
     val lastVaultNumber: Int = 0,
     /** The same for "hw_<n>". */
     val lastHardwareNumber: Int = 0,
+    /** The one-key phone wallets, in the order they were made. */
+    val singleSigs: List<SingleSigRecord> = emptyList(),
+    /** The same for "sig_<n>". */
+    val lastSingleSigNumber: Int = 0,
+    /**
+     * Phone-wide App Lock, kept here so it outlives deleting all phone keys: on, off, or null while the book holds no value yet. Once it
+     * holds one, no key record's flag overrides it ([takeAppLock]); while it holds none, a record's flag keeps App Lock on. A book that
+     * cannot be judged keeps it on ([Wallets.appLockInForce]).
+     */
+    val appLock: Boolean? = null,
 )
 
 /** The number of a new wallet: one past [last] and past every number [ids] carry after [prefix], so a removed wallet's number never comes back. */
@@ -68,14 +80,17 @@ enum class BookSaving {
  */
 data class VaultOwners(val fingerprints: List<String>, val everyPlaceOpened: Boolean, val earlier: List<String> = emptyList())
 
-/** The keys and vaults saved on this phone. Takes a [VaultsStorage] and not a SecureStore, so it has no way to reach the wallet's record, and saves only while [owners] names a wallet. */
+/** The keys and vaults saved on this phone. Takes a [VaultsStorage] and not a SecureStore, so it has no way to reach the wallet's record, and saves whenever [owners] permits persistence. */
 class SavedVaults internal constructor(
     private val storage: VaultsStorage?,
-    /** The network of the wallets this book holds: every hardware wallet in it is read and paid on this network. */
+    /** The network of the wallets this book holds: every single-sig and hardware wallet in it is read and paid on this network. */
     val network: KeyNetwork,
     private val owners: () -> VaultOwners?,
     private val deriveAddress: (List<String>, UByte) -> String = { x, m -> computeVaultAddressMultisig(x, m) },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
+    private val onSaved: () -> Unit = {},
+    /** Runs after each [sync], outside its lock ([Wallets.moveAppLockInto]). */
+    private val afterSync: () -> Unit = {},
 ) {
     /** The one copy of the state. Screens read it through [KeyringStore.keys] and [VaultDraft.created]. */
     var current: VaultBook by mutableStateOf(VaultBook())
@@ -103,21 +118,24 @@ class SavedVaults internal constructor(
     private var storedEmpty: Boolean? by mutableStateOf(null)
 
     /** Reads the stored book once per owner this run sees and writes what is owed. Never prompts, never throws, and safe to run any number of times. */
-    fun sync(): Unit = synchronized(vaultsLock) {
-        val me = me()
-        if (me == null) {
-            if (opened != null) {
-                current = VaultBook()
-                health = VaultsHealth.Ok
-                opened = null
-                owed = false
-                unopened = emptyList()
+    fun sync() {
+        synchronized(vaultsLock) {
+            val me = me()
+            if (me == null) {
+                if (opened != null) {
+                    current = VaultBook()
+                    health = VaultsHealth.Ok
+                    opened = null
+                    owed = false
+                    unopened = emptyList()
+                }
+                if (storage != null) storedEmpty = storage.read() == ""
+                return@synchronized
             }
-            if (storage != null) storedEmpty = storage.read() == ""
-            return@synchronized
+            if (!readFor(me)) return@synchronized
+            if (owed) save()
         }
-        if (!readFor(me)) return@synchronized
-        if (owed) save()
+        afterSync()
     }
 
     /**
@@ -155,7 +173,26 @@ class SavedVaults internal constructor(
         current = next
         owed = false
         health = VaultsHealth.Ok
+        onSaved()
         true
+    }
+
+    /**
+     * A key record's App Lock flag comes into the book. The book keeps a value it holds, so a record never turns back on an App Lock the
+     * book turned off, and takes on only while it holds none. True once the stored book holds a value, false when it could not be saved now.
+     */
+    internal fun takeAppLock(): Boolean = synchronized(vaultsLock) {
+        val held = current.appLock
+        !owed && held != null || editSaved { it.copy(appLock = held ?: true) }
+    }
+
+    /**
+     * Whether the stored book is current and names a key this phone holds or [DEVICE_BOOK_OWNER], so erasing a record no key opens, which
+     * may be the owner it named, cannot make the book look left behind at the next read. True with no store, where nothing is stored.
+     */
+    internal fun ownedByKnown(): Boolean = synchronized(vaultsLock) {
+        if (storage == null) return@synchronized true
+        me() != null && judgedNow() && opened != null && !owed
     }
 
     /**
@@ -170,7 +207,9 @@ class SavedVaults internal constructor(
     fun usesKey(fingerprint: String): Boolean? = synchronized(vaultsLock) { if (judgedNow()) current.vaultsUsing(fingerprint).isNotEmpty() else null }
 
     /** The pay-twice guard keys of the book's wallets. Null while the book cannot be [judged], since a wallet it holds could then go unnamed. */
-    fun guardKeys(): List<String>? = synchronized(vaultsLock) { if (judgedNow()) current.hardware.map { it.guardKey } else null }
+    fun guardKeys(): List<String>? = synchronized(vaultsLock) {
+        if (judgedNow()) current.singleSigs.map { it.guardKey } + current.hardware.map { it.guardKey } else null
+    }
 
     /** Whether a several-key wallet's removal can run now. Only a saved wallet saves the book, and only a phone that saved one has the owner check the removal asks for. */
     val saving: BookSaving
@@ -187,6 +226,17 @@ class SavedVaults internal constructor(
         storage == null -> true
         me() == null -> storedEmpty ?: (storage.read() == "")
         else -> opened != null
+    }
+
+    /**
+     * Whether [handOver] for [leaving] can proceed after a [sync]: the book is [judged], and if it is owned by another key no unsaved
+     * edits are still owed. Used to refuse before showing an owner-check prompt that could only fail at handover.
+     */
+    internal fun canHandOver(leaving: String): Boolean = synchronized(vaultsLock) {
+        if (!judgedNow()) return@synchronized false
+        val me = me() ?: return@synchronized true
+        if (opened == null) return@synchronized false
+        opened == leaving || !owed
     }
 
     /**
@@ -207,20 +257,25 @@ class SavedVaults internal constructor(
         opened = next
         owed = false
         health = VaultsHealth.Ok
+        onSaved()
         true
     }
 
     private fun me(): VaultOwners? = if (storage == null) null else owners()
 
+    private fun VaultOwners.owns(owner: String): Boolean = owner == DEVICE_BOOK_OWNER || owner in fingerprints
+
+    private fun VaultOwners.preferredOwner(): String = fingerprints.firstOrNull() ?: DEVICE_BOOK_OWNER
+
     /**
-     * True when the stored copy has been read for a wallet this phone holds, reading it now if it has not. Once read, [current] holds the
-     * book, so a book whose owner is no longer an owner, as when a new key takes a passphrase, moves to the first owner at the next save
+     * True when the stored copy has been read for this phone, reading it now if it has not. Once read, [current] holds the
+     * book, so a book whose owner is no longer an owner, as when a new key takes a passphrase, moves to the preferred owner at the next save
      * with no second read, which iOS answers only after an owner check.
      */
     private fun readFor(me: VaultOwners): Boolean {
         val owner = opened ?: return open(me)
-        if (owner !in me.fingerprints) {
-            opened = me.fingerprints.first()
+        if (!me.owns(owner)) {
+            opened = me.preferredOwner()
             owed = true
         }
         return true
@@ -228,9 +283,9 @@ class SavedVaults internal constructor(
 
     /**
      * True when the stored copy was read and judged. False when it could not be read this moment, which concludes nothing. A stored owner
-     * that is neither the key nor an earlier key of a wallet this phone holds is deleted as left behind, but only when every place opened.
-     * A place that did not open might be that owner, so the book is then kept, shown and re-owned at its next save, as it is when it
-     * names an earlier key.
+     * that is neither device-owned nor the key or an earlier key of a phone key this phone holds is deleted as left behind, but only when
+     * every place opened. A place that did not open might be that owner, so the book is then kept, shown and re-owned at its next save,
+     * as it is when it names an earlier key.
      */
     private fun open(me: VaultOwners): Boolean {
         storedEmpty = null
@@ -241,19 +296,19 @@ class SavedVaults internal constructor(
             VaultBookCodec.Decoded.Damaged -> refuse(VaultsHealth.Damaged)
             VaultBookCodec.Decoded.Newer -> refuse(VaultsHealth.Newer)
             is VaultBookCodec.Decoded.Ok -> when {
-                decoded.owner !in me.fingerprints && decoded.owner !in me.earlier && me.everyPlaceOpened -> {
+                !me.owns(decoded.owner) && decoded.owner !in me.earlier && me.everyPlaceOpened -> {
                     storage.delete() // left by a wallet this phone no longer holds
                     keepMemory()
                 }
                 !addressesMatch(decoded.book) -> refuse(VaultsHealth.Damaged)
                 else -> {
                     current = unopened.fold(decoded.book) { book, change -> change(book) }
-                    owed = unopened.isNotEmpty() || decoded.owner !in me.fingerprints
+                    owed = unopened.isNotEmpty() || !me.owns(decoded.owner)
                     health = VaultsHealth.Ok
                 }
             }
         }
-        opened = (decoded as? VaultBookCodec.Decoded.Ok)?.owner?.takeIf { it in me.fingerprints } ?: me.fingerprints.first()
+        opened = (decoded as? VaultBookCodec.Decoded.Ok)?.owner?.takeIf { me.owns(it) } ?: me.preferredOwner()
         unopened = emptyList()
         return true
     }
@@ -282,6 +337,7 @@ class SavedVaults internal constructor(
         if (text != null && storage?.write(text) == true) {
             owed = false
             health = VaultsHealth.Ok
+            onSaved()
         } else {
             health = VaultsHealth.SaveFailed
         }
@@ -300,6 +356,12 @@ class SavedVaults internal constructor(
         } catch (e: Exception) {
             false
         }
+    } && book.singleSigs.all { s ->
+        try {
+            describe(s.descriptor, network).firstAddress == s.address
+        } catch (e: Exception) {
+            false
+        }
     }
 
     companion object {
@@ -311,18 +373,24 @@ class SavedVaults internal constructor(
 /** One lock for every [SavedVaults] in the process, because they all share the one stored copy. */
 private val vaultsLock = SynchronizedObject()
 
-/** The vaults in this book that use the key [fingerprint], matched without case. The one rule behind deleting a key and removing a wallet. */
+/** The vaults in this book that use the key [fingerprint], matched without case. */
 internal fun VaultBook.vaultsUsing(fingerprint: String): List<CreatedVault> = vaults.filter { v -> v.keyFingerprints.any { it.equals(fingerprint, ignoreCase = true) } }
+
+/** Every wallet in this book (single-sig phone, single-sig hardware, and multisig) whose fingerprint matches [fingerprint]. Used for informational warnings only. */
+internal fun VaultBook.walletsUsing(fingerprint: String): List<String> =
+    singleSigs.filter { it.fingerprint.equals(fingerprint, ignoreCase = true) }.map { it.name } +
+        hardware.filter { it.fingerprint.equals(fingerprint, ignoreCase = true) }.map { it.name } +
+        vaultsUsing(fingerprint).map { it.name }
 
 /** Whether a saved key or a hardware wallet of this book has the master fingerprint [fingerprint], matched without case. A vault's keys are saved keys. */
 internal fun VaultBook.usesFingerprint(fingerprint: String): Boolean =
     keys.any { it.fingerprint.equals(fingerprint, ignoreCase = true) } || hardware.any { it.fingerprint.equals(fingerprint, ignoreCase = true) }
 
-/** The wallet's own key as the keyring shows it, null for a session with no key. Never saved, so [SavedKey.verified] is always the session's backupConfirmed now. */
+/** The phone key as the keyring shows it, null for a session with no key. Never saved in the book, so [SavedKey.verified] is always the session's backupConfirmed now. */
 internal fun OnboardingSession.ownKey(): SavedKey? = fingerprint.takeIf { it.isNotBlank() }?.let { fp ->
     SavedKey(
         id = "onboard_$fp",
-        label = "มือถือ · $walletName",
+        label = keyName,
         fingerprint = fp,
         xpub = xpub,
         derivationPath = derivationPath,
@@ -339,14 +407,18 @@ internal fun xpubsIn(bsms: String): List<String> =
 internal fun descriptorIn(bsms: String): String = bsms.lines().getOrNull(1)?.trim().orEmpty()
 
 /**
- * "MV2", then every value as "<length in UTF-16 units> <text>\n", so labels, Thai and BSMS newlines need no escaping, ending with the
- * two highest wallet numbers given, which an MV2 text from before f38e8f4 lacks. `verified` is not written, because a key is here only
- * after Verify Key. MV1, the format before the hardware wallets, reads with the new fields empty.
+ * "MV3", then every value as "<length in UTF-16 units> <text>\n", so labels, Thai and BSMS newlines need no escaping, followed by
+ * the vault/hardware numbers, MV3's single-sig wallets, single-sig number, and App Lock ([APP_LOCK_CODE]). `verified` is not written, because a key
+ * is here only after Verify Key. Reads MV1 (before hardware wallets), MV2 (before single-sig wallets and App Lock, and pre-f38e8f4 MV2
+ * texts without wallet numbers), and MV3 with older formats' new fields defaulted.
  */
 private object VaultBookCodec {
     private const val MAX_BYTES = 1_048_576
     private val SOURCE_CODE = mapOf(KeySourceLabel.ThisDevice to 0, KeySourceLabel.MebitOther to 1, KeySourceLabel.Jade to 2, KeySourceLabel.TrezorSafe7 to 3)
     private val POLICY_CODE = mapOf(CustodyPolicy.PersonalCustody to 0)
+
+    /** App Lock: 0 no value yet, as every MV3 text before off existed wrote, 1 on, 2 off. */
+    private val APP_LOCK_CODE = mapOf(null to 0, true to 1, false to 2)
 
     /** A device's code is its key source's. */
     private val KIND_CODE = mapOf(WalletKind.JADE to 2, WalletKind.TREZOR_SAFE7 to 3)
@@ -367,7 +439,7 @@ private object VaultBookCodec {
 
     /** The text for ([owner], [book]), or null when [decode] would not read exactly these values back. Null is never written. */
     fun encodeChecked(owner: String, book: VaultBook, network: KeyNetwork): String? {
-        val text = StringBuilder("MV2\n")
+        val text = StringBuilder("MV3\n")
         text.field(owner)
         text.field(book.keys.size)
         for (key in book.keys) {
@@ -408,6 +480,18 @@ private object VaultBookCodec {
         }
         text.field(book.lastVaultNumber)
         text.field(book.lastHardwareNumber)
+        text.field(book.singleSigs.size)
+        for (wallet in book.singleSigs) {
+            text.field(wallet.id)
+            text.field(wallet.name)
+            text.field(TYPE_CODE[wallet.addressType] ?: return null)
+            text.field(wallet.fingerprint)
+            text.field(wallet.xpub)
+            text.field(wallet.address)
+            text.field(wallet.pending)
+        }
+        text.field(book.lastSingleSigNumber)
+        text.field(APP_LOCK_CODE.getValue(book.appLock))
         val encoded = text.toString()
         try {
             encoded.encodeToByteArray(throwOnInvalidSequence = true) // a lone surrogate in a label would not read back
@@ -418,15 +502,16 @@ private object VaultBookCodec {
         return encoded.takeIf { back.owner == owner && back.book == book }
     }
 
-    /** Never throws. A version above 2 or a code v2 never writes is Newer, because the rest is not then judged by v2 rules. Anything else encode never writes is Damaged. */
+    /** Never throws. A version above 3 or a code v3 never writes is Newer, because the rest is not then judged by v3 rules. Anything else encode never writes is Damaged. */
     fun decode(text: String, network: KeyNetwork): Decoded {
         if (text.encodeToByteArray().size > MAX_BYTES || !text.startsWith("MV")) return Decoded.Damaged
         val headerEnd = text.indexOf('\n')
         if (headerEnd < 0) return Decoded.Damaged
         val version = text.substring(2, headerEnd)
         if (version.isEmpty() || version.startsWith("0") || version.any { it !in '0'..'9' }) return Decoded.Damaged
-        if (version != "1" && version != "2") return Decoded.Newer
-        val v2 = version == "2"
+        if (version != "1" && version != "2" && version != "3") return Decoded.Newer
+        val v2 = version == "2" || version == "3"
+        val v3 = version == "3"
         val fields = Fields(text, headerEnd + 1)
         val owner = fields.text() ?: return Decoded.Damaged
         val keys = buildList {
@@ -477,10 +562,30 @@ private object VaultBookCodec {
             }
         }
         // An MV2 text from before f38e8f4 ends here. It reads as no number given, and a new id is still one past every saved id.
-        val numbered = v2 && !fields.atEnd()
+        val numbered = v3 || (v2 && !fields.atEnd())
         val lastVault = if (numbered) fields.number() ?: return Decoded.Damaged else 0
         val lastHardware = if (numbered) fields.number() ?: return Decoded.Damaged else 0
-        return if (fields.atEnd()) Decoded.Ok(owner, VaultBook(keys, vaults, hardware, lastVault, lastHardware)) else Decoded.Damaged
+        val singleSigs = if (!v3) emptyList() else buildList {
+            repeat(fields.number() ?: return Decoded.Damaged) {
+                val id = fields.text() ?: return Decoded.Damaged
+                val name = fields.text() ?: return Decoded.Damaged
+                val typeCode = fields.number() ?: return Decoded.Damaged
+                val type = TYPE_CODE.entries.firstOrNull { it.value == typeCode }?.key ?: return Decoded.Newer
+                val fingerprint = fields.text()?.takeIf(FINGERPRINT::matches) ?: return Decoded.Damaged
+                val xpub = fields.text() ?: return Decoded.Damaged
+                val address = fields.text() ?: return Decoded.Damaged
+                val pending = fields.text() ?: return Decoded.Damaged
+                add(SingleSigRecord(id, name, type, fingerprint, xpub, address, pending, network))
+            }
+        }
+        val lastSingleSig = if (v3) fields.number() ?: return Decoded.Damaged else 0
+        val appLock = if (v3) {
+            val code = fields.number() ?: return Decoded.Damaged
+            (APP_LOCK_CODE.entries.firstOrNull { it.value == code } ?: return Decoded.Newer).key
+        } else {
+            null
+        }
+        return if (fields.atEnd()) Decoded.Ok(owner, VaultBook(keys, vaults, hardware, lastVault, lastHardware, singleSigs, lastSingleSig, appLock)) else Decoded.Damaged
     }
 
     private fun StringBuilder.field(value: Any) {

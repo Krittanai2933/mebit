@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,12 +59,14 @@ import com.mebit.app.QrCode
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.HomeSource
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.imageOfCard
 import com.mebit.app.rememberCopier
 import com.mebit.app.rememberSharer
 import com.mebit.app.resources.Res
+import com.mebit.app.resources.ic_triangle_alert
 import com.mebit.app.resources.ic_warning
 import com.mebit.app.resources.mebit_logo_on_navy
 import com.mebit.app.resources.mebit_logo_on_light
@@ -92,6 +96,9 @@ private val ShareMuted = Color(0xFF687586)
 private val ShareCardFill = Color(0xFFF6F8FA)
 private val ShareTileFill = Color(0xFFEAF1F5)
 private val SheetHandle = Color(0xFFD7DEE5)
+// The theme has no red; these are the no-key banner's tint and ink from the chosen design (A).
+private val NoKeyTint = Color(0xFFFCE8E6)
+private val NoKeyInk = Color(0xFFA4231B)
 
 @Composable
 fun S2ReceiveBackupGateScreen(
@@ -104,9 +111,44 @@ fun S2ReceiveBackupGateScreen(
     onOpenCatalog: () -> Unit,
 ) {
     LaunchedEffect(session.backupConfirmed) { if (session.backupConfirmed) onBackedUp() }
+    ReceiveBackupGateLayout(
+        onGoBackup = onGoBackup,
+        onBack = onBack,
+        behind = {
+            SingleSigHome(wallet, session, quotes, onReceive = {}, onSend = {}, onHistory = {}, onOpenTx = {}, onOpenCatalog = {}, onClose = onBack ?: {}, tag = "s2_home_behind")
+        },
+    )
+}
+
+@Composable
+fun S2ReceiveBackupGateScreen(
+    wallet: PhoneSingleSigChain,
+    keySession: OnboardingSession,
+    quotes: QuoteCache,
+    onBackedUp: () -> Unit,
+    onGoBackup: () -> Unit,
+    onBack: (() -> Unit)?,
+    onOpenCatalog: () -> Unit,
+) {
+    LaunchedEffect(keySession.backupConfirmed) { if (keySession.backupConfirmed) onBackedUp() }
+    ReceiveBackupGateLayout(
+        onGoBackup = onGoBackup,
+        onBack = onBack,
+        behind = {
+            PhoneSingleSigHome(wallet, quotes, onReceive = {}, onSend = {}, onHistory = {}, onOpenTx = {}, onOpenCatalog = {}, onClose = onBack ?: {}, tag = "s2_home_behind")
+        },
+    )
+}
+
+@Composable
+private fun ReceiveBackupGateLayout(
+    onGoBackup: () -> Unit,
+    onBack: (() -> Unit)?,
+    behind: @Composable () -> Unit,
+) {
     Box(modifier = Modifier.fillMaxSize().testTag("screen_send/s2")) {
         // The scrim covers the home's X, so only Android Back reaches its onClose, and Back then closes the sheet as ยกเลิก does.
-        SingleSigHome(wallet, session, quotes, onReceive = {}, onSend = {}, onHistory = {}, onOpenTx = {}, onOpenCatalog = {}, onClose = onBack ?: {}, tag = "s2_home_behind")
+        behind()
         // The scrim swallows every tap, and a tap on it closes the sheet like the cancel link does.
         Box(
             modifier = Modifier
@@ -162,6 +204,8 @@ fun S3ReceiveScreen(
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
     tag: String = "screen_send/s3",
+    // Set only when the wallet's phone key is gone: the page then warns that money received cannot be spent and offers the import.
+    onImportKey: (() -> Unit)? = null,
 ) = ReceiveLayout(
     eyebrow = "RECEIVE · $walletName",
     tag = tag,
@@ -171,6 +215,7 @@ fun S3ReceiveScreen(
     onSend = onSend,
     onBack = onBack,
     onOpenCatalog = onOpenCatalog,
+    onImportKey = onImportKey,
 )
 
 /**
@@ -215,6 +260,7 @@ private fun ReceiveLayout(
     onSend: () -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
+    onImportKey: (() -> Unit)? = null,
 ) {
     val sharer = rememberSharer()
     val scope = rememberCoroutineScope()
@@ -274,6 +320,10 @@ private fun ReceiveLayout(
     ) {
         ReceiveSendSwitch(sendSelected = false, onReceive = {}, onSend = onSend)
         Spacer(modifier = Modifier.height(12.dp))
+        if (onImportKey != null) {
+            NoKeyBanner(onImportKey)
+            Spacer(modifier = Modifier.height(12.dp))
+        }
         if (addressIsReal) {
             ReceiveCard(address, Modifier.fillMaxWidth())
         } else {
@@ -317,6 +367,31 @@ private fun ReceiveLayout(
             onAddress = { share { sharer.text(address) } },
             onQr = { share { sharer.imageOfCard(pictureLayer, frame, MbPage, "mebit-receive-" + address.takeLast(8)) } },
         )
+    }
+}
+
+/** Receive for a wallet whose phone key was deleted: the address still takes money, but nothing on this phone can spend it. */
+@Composable
+private fun NoKeyBanner(onImportKey: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NoKeyTint).padding(start = 16.dp, end = 16.dp, top = 14.dp).testTag("receive_no_key"),
+    ) {
+        Image(
+            painterResource(Res.drawable.ic_triangle_alert),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(NoKeyInk),
+            modifier = Modifier.padding(top = 1.dp).size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Column {
+            Text("ไม่มีกุญแจของ Wallet นี้ในเครื่องแล้ว", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
+            Box(
+                modifier = Modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onImportKey).testTag("cta_receive_import_key"),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text("นำเข้ากุญแจ ›", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
+            }
+        }
     }
 }
 

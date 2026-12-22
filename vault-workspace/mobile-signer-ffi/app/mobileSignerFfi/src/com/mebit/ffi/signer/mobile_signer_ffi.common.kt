@@ -1671,6 +1671,14 @@ public expect fun `generateSoftwareMultisigKey`(`passphrase`: kotlin.String, `ne
 public expect fun `hotAccountPath`(`addressType`: AddressType, `network`: KeyNetwork): kotlin.String
 
 /**
+ * Account extended public key, master fingerprint and derivation path for `address_type`'s
+ * account on `network`. `passphrase` is the BIP-39 passphrase, empty for none. Mainnet takes
+ * Native SegWit only.
+ */
+@Throws(MobileSignerException::class)
+public expect fun `hotAccountXpub`(`mnemonicWords`: List<kotlin.String>, `passphrase`: kotlin.String, `network`: KeyNetwork, `addressType`: AddressType): HwAccountKey
+
+/**
  * Whether a wallet on `network` can take `address_type`, as every call that derives one of its keys
  * enforces: every type on testnet4, Native SegWit alone on mainnet.
  */

@@ -27,10 +27,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mebit.app.data.EARLIER_UNSETTLED
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GuardExits
 import com.mebit.app.data.HomeSource
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.Repost
 import com.mebit.app.data.SendDraft
@@ -67,6 +69,28 @@ internal fun UnconfirmedClearControl(
     confirmReplacement: suspend (Replacement) -> Boolean,
 ) = UnconfirmedClearControl(wallet.exits(session), draft, repost, scope, confirmRepost) { pending ->
     ReplacementControls(wallet, session, draft, quote, repost, scope, confirmReplacement, pending)
+}
+
+@Composable
+internal fun UnconfirmedClearControl(
+    wallet: PhoneSingleSigChain,
+    draft: SendDraft,
+    quote: FiatQuote?,
+    repost: RepostAttempt,
+    scope: CoroutineScope,
+    confirmRepost: suspend () -> Boolean,
+    confirmReplacement: suspend (Replacement) -> Boolean,
+) {
+    // A guard of the whole key that stops a replacement takes the place of the payment the lines below are keyed to, and may keep no bytes.
+    val shown = wallet.unconfirmedSend
+    val from = repost.signFailure?.from ?: repost.replaced?.from
+    val stopped = shown != null && from != null && from != (shown as? SingleSigWallet.UnconfirmedSend)?.txid && wallet.lastError == EARLIER_UNSETTLED
+    if (stopped) Note(EARLIER_UNSETTLED, "replacement_stopped")
+    UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost) { pending ->
+        if (wallet.keyPresent) {
+            PhoneReplacementControls(wallet, draft, quote, repost, scope, confirmReplacement, pending)
+        }
+    }
 }
 
 /** The phone wallet's [GuardExits], which reach the guard file through its [session]. */
@@ -236,6 +260,48 @@ private fun ReplacementControls(
         LinkRow(label, kind.copy.tag) {
             repost.startReplacement(scope, kind, pending.txid, { confirmReplacement(kind) }) {
                 if (wallet.prepareReplacement(session, kind, wallet.feeTiers(session.network).fast)) null else wallet.lastError ?: "เตรียมรายการใหม่ไม่สำเร็จ ลองใหม่ภายหลัง"
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhoneReplacementControls(
+    wallet: PhoneSingleSigChain,
+    draft: SendDraft,
+    quote: FiatQuote?,
+    repost: RepostAttempt,
+    scope: CoroutineScope,
+    confirmReplacement: suspend (Replacement) -> Boolean,
+    pending: SingleSigWallet.UnconfirmedSend,
+) {
+    repost.replaced?.takeIf { pending.txid == it.from || pending.txid == it.txid }?.let { last ->
+        val copy = last.kind.copy
+        when (last.outcome) {
+            Repost.Unknown -> Note(copy.unknown, "replacement_unknown")
+            Repost.Refused -> Note(copy.refused, "replacement_refused")
+            Repost.Failed -> Note(copy.failed, "replacement_failed")
+            Repost.Out -> Unit
+        }
+    }
+    repost.signFailure?.takeIf { it.from == pending.txid && it.line != EARLIER_UNSETTLED }?.let { Note(it.line, "replacement_not_signed") }
+    when (val step = repost.step) {
+        is Step.Sign -> Note(step.kind.copy.signing, "replacement_signing")
+        is Step.Post -> Note(step.kind.copy.posting, "replacement_posting")
+        Step.Retry, null -> Unit
+    }
+    if (repost.running) return
+    val held = wallet.heldReplacement?.takeIf { it.replaces.txid == pending.txid }
+    if (held != null) {
+        ReplacementCard(held, quote, onConfirm = { repost.postReplacement(scope, held, draft) { wallet.postReplacement() } }, onDrop = wallet::dropHeldReplacement)
+        return
+    }
+    for (kind in repost.offers(pending)) {
+        val label = if (kind == Replacement.Cancel && pending.holdsCancel) "ยกเลิกอีกครั้งด้วยค่าธรรมเนียมที่สูงขึ้น" else kind.copy.link
+        Spacer(modifier = Modifier.height(12.dp))
+        LinkRow(label, kind.copy.tag) {
+            repost.startReplacement(scope, kind, pending.txid, { confirmReplacement(kind) }) {
+                if (wallet.prepareReplacement(kind, wallet.feeTiers().fast)) null else wallet.lastError ?: "เตรียมรายการใหม่ไม่สำเร็จ ลองใหม่ภายหลัง"
             }
         }
     }
@@ -414,7 +480,7 @@ internal class RepostAttempt {
      * replacement of the guard [from] off the main thread through [sign]. [sign] holds it for the card and answers null, or answers the
      * line that says why not.
      */
-    fun startReplacement(scope: CoroutineScope, kind: Replacement, from: String, confirm: suspend () -> Boolean, sign: () -> String?): Job = scope.launch {
+    fun startReplacement(scope: CoroutineScope, kind: Replacement, from: String, confirm: suspend () -> Boolean, sign: suspend () -> String?): Job = scope.launch {
         if (running) return@launch
         step = Step.Sign(kind)
         signFailure = null
@@ -429,7 +495,7 @@ internal class RepostAttempt {
      * Posts [held] through [post] off the main thread, with no second owner check because the user passed one to sign it. One that is
      * out drops [draft] in the same step, as [start] does, because a second review of that payment would pay twice.
      */
-    fun postReplacement(scope: CoroutineScope, held: SingleSigWallet.HeldReplacement, draft: SendDraft, post: () -> Repost): Job = scope.launch {
+    fun postReplacement(scope: CoroutineScope, held: SingleSigWallet.HeldReplacement, draft: SendDraft, post: suspend () -> Repost): Job = scope.launch {
         if (running) return@launch
         step = Step.Post(held.kind)
         try {

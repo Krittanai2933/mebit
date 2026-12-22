@@ -64,7 +64,8 @@ private const val ATTEMPTS = 5
 /**
  * Penpot Organize 1B.5 / 1B.5.1 / 1B.5.2. Face ID is real on iOS (`Biometrics`). The text button
  * is the phone's own passcode. Where nothing can scan (Android today, a simulator without Face ID)
- * onboarding continues without a lock, and the unlock screen never lets go on its own.
+ * onboarding continues without a lock, and the unlock screen never lets go on its own. Neither mode has a back chip: the key is saved
+ * before step 1B.5 shows, so Back would reach setup screens that refuse to make or import a key again.
  */
 @Composable
 fun AppLockScreen(
@@ -72,8 +73,8 @@ fun AppLockScreen(
     biometrics: Biometrics,
     mode: LockMode,
     onDone: () -> Unit,
-    onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
+    onAnswer: (lockOn: Boolean) -> Unit = {},
 ) {
     var attemptsLeft by remember { mutableIntStateOf(ATTEMPTS) }
     var failed by remember { mutableStateOf(false) }
@@ -97,7 +98,11 @@ fun AppLockScreen(
             }
             busy = false
             if (scanOpens(result, enable, allowPasscode, copyGivenUp = readBack && !session.holdsCopy)) {
-                if (enable && result == BiometricResult.Success) session.markAppLockEnabled()
+                if (enable) {
+                    val lockOn = result == BiometricResult.Success
+                    if (lockOn) session.markAppLockEnabled()
+                    onAnswer(lockOn)
+                }
                 onDone()
                 return@launch
             }
@@ -129,7 +134,7 @@ fun AppLockScreen(
     }
 
     val passcodeOnly = failed && attemptsLeft <= 0
-    // Boards 1.3.2 and 1.7 count the create flow's steps and have no back chip. An import has neither.
+    // Boards 1.3.2 and 1.7 count the create flow's steps. An import has no count.
     val creating = enable && !session.imported
     MebitScreen(
         eyebrow = if (!creating) null else if (failed) words.failedEyebrow else "SECURITY · ขั้น 4 / 4",
@@ -143,7 +148,7 @@ fun AppLockScreen(
             enable -> "กันคนอื่นหยิบเครื่องคุณไปเปิดแอปหรือส่งเงิน"
             else -> words.unlockSubtitle
         },
-        onBack = if (creating) null else onBack,
+        onBack = null,
         onOpenCatalog = onOpenCatalog,
         tag = if (enable) "screen_onboarding/app-lock" else "screen_unlock",
         bottom = {

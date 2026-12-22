@@ -69,7 +69,7 @@ class FakeDeviceTest {
         val fake = FakeDevice()
         val hardware = HardwareWallets(SavedVaults.memoryOnly(), openLink = fake::open, scan = fake::scan)
         val key = hardware.link.use(fake.scan(WalletKind.JADE).single(), oneKeyPath(AddressType.TAPROOT, KeyNetwork.TEST), expect = PUBLIC_FINGERPRINT, NO_CODES) { it.key }
-        val added = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.TAPROOT, key, emptyList()))
+        val added = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.TAPROOT, key))
         assertEquals(PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0, added.wallet.address)
         assertEquals("กระเป๋า Jade", added.wallet.name)
         assertEquals(WalletKind.JADE, hardware.nearest(added.wallet.kind).kind, "Sign finds the fake of the wallet's kind")

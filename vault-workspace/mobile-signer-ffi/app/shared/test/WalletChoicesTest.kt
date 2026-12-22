@@ -1,10 +1,14 @@
 package com.mebit.app.feature.send
 
-import com.mebit.app.Place
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.CustodyPolicy
 import com.mebit.app.data.FiatQuote
+import com.mebit.app.data.PUBLIC_ACCOUNTS
+import com.mebit.app.data.PUBLIC_FINGERPRINT
 import com.mebit.app.data.PUBLIC_JADE_WALLET
+import com.mebit.app.data.SingleSigRecord
+import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.WalletKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -14,18 +18,18 @@ import kotlin.test.assertTrue
 class WalletChoicesTest {
     private val first = vault("vault_1")
     private val second = vault("vault_2")
-    private val p1 = Place.FIRST
-    private val p3 = Place.parse(3)!!
+    private val sig1 = singleSig("sig_1", "กระเป๋าใช้จ่าย", AddressType.NATIVE_SEGWIT)
+    private val sig2 = singleSig("sig_2", "กระเป๋า 2", AddressType.TAPROOT)
 
     @Test
-    fun phoneWalletsInPlaceOrderThenHardwareWalletsThenSeveralKeyWalletsEachInTheOrderMade() {
+    fun phoneSingleSigsInCreationOrderThenHardwareWalletsThenSeveralKeyWalletsEachInTheOrderMade() {
         assertEquals(
             listOf(
-                WalletChoice.Spending(p1), WalletChoice.Spending(p3),
+                WalletChoice.SingleSig(sig1), WalletChoice.SingleSig(sig2),
                 WalletChoice.Hardware(trezor), WalletChoice.Hardware(jade),
                 WalletChoice.Vault(first), WalletChoice.Vault(second),
             ),
-            walletChoices(spending = listOf(p1, p3), hardware = listOf(trezor, jade), vaults = listOf(first, second)),
+            walletChoices(singleSigs = listOf(sig1, sig2), hardware = listOf(trezor, jade), vaults = listOf(first, second)),
         )
     }
 
@@ -50,6 +54,11 @@ class WalletChoicesTest {
 
     private val trezor = PUBLIC_JADE_WALLET.copy(id = "hw_1", name = "Trezor", kind = WalletKind.TREZOR_SAFE7)
     private val jade = PUBLIC_JADE_WALLET.copy(id = "hw_2")
+
+    private fun singleSig(id: String, name: String, type: AddressType): SingleSigRecord {
+        val account = PUBLIC_ACCOUNTS.getValue(type)
+        return SingleSigRecord(id, name, type, PUBLIC_FINGERPRINT, account.xpub, account.receive0, network = KeyNetwork.TEST)
+    }
 
     private fun vault(id: String) = CreatedVault(
         id = id,

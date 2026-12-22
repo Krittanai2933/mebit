@@ -8,7 +8,7 @@ import com.mebit.app.Place
 import com.mebit.app.StoreVersion
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
-import com.mebit.app.feature.vault.duplicateLine
+import com.mebit.app.keyName
 import com.mebit.app.walletName
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.KeyNetwork
@@ -30,10 +30,10 @@ enum class SaveState { NotSaved, Staged, Saved }
  * guards outlive it. [newKey] and [restoreKey] make the key, and [forgetScans] drops the core's scan of every wallet, and tests
  * replace them because the host JVM has no native library.
  * [place] is this wallet's place on the phone, read only for its name, because [wallet] is already bound to that place.
- * [onPhone] says whether another wallet on the phone holds a fingerprint. [onTestnet] says whether a testnet wallet of this phone does, asked on mainnet only. [startsLocked] is App Lock as the phone has it when this
- * wallet is added, which its first save carries and [clear] returns to. [others] gives the other wallets' fingerprints, for the clear
+ * [onPhone] says whether another wallet on the phone holds a fingerprint. [onTestnet] says whether a testnet wallet of this phone does, asked on mainnet only. [others] gives the other wallets' fingerprints, for the clear
  * of a damaged guard file, null while a wallet this run could not read may be on the phone. [hardwareWith] names the Jade or Trezor
  * wallet with a fingerprint in an address type, whose addresses a phone wallet of that key and type would share, or gives null.
+ * [heldBack] gives an older guard of a fingerprint that a record which did not install holds and the guard file could not take yet.
  */
 class OnboardingSession(
     private val wallet: SavedWallet? = null,
@@ -45,11 +45,12 @@ class OnboardingSession(
     val place: Place = Place.FIRST,
     private val onPhone: (String) -> Boolean = { false },
     private val onTestnet: (String) -> Boolean = { false },
-    private val startsLocked: Boolean = false,
     private val others: () -> List<String>? = { emptyList() },
     private val hardwareWith: (fingerprint: String, type: AddressType) -> String? = { _, _ -> null },
+    private val heldBack: (String) -> SingleSigWallet.UnconfirmedSend? = { null },
 ) {
     val walletName: String get() = place.walletName
+    val keyName: String get() = place.keyName
 
     var words: List<String> by mutableStateOf(emptyList())
         private set
@@ -69,7 +70,11 @@ class OnboardingSession(
     /** The key came from typed words, so there was no backup step and its App Lock screen has no step count. */
     var imported: Boolean by mutableStateOf(false)
         private set
-    var appLockEnabled: Boolean by mutableStateOf(startsLocked)
+    /**
+     * App Lock was turned on in this key's first setup. The book is App Lock's home and overrides this once it holds a value
+     * ([Wallets.appLockInForce]); the flag keeps App Lock on until the book holds it. A key added later never carries it.
+     */
+    var appLockEnabled: Boolean by mutableStateOf(false)
         private set
 
     /**
@@ -90,8 +95,10 @@ class OnboardingSession(
     val network: KeyNetwork = wallet?.network ?: KeyNetwork.TEST
 
     /**
-     * False from a new key's first save until the user leaves the Address Type step forward ([confirmAddressType]). Saved with the
-     * wallet, so a cold start returns to that screen with [addressType], the user's last tap or the preselected Native SegWit.
+     * False only while the user has not left the Address Type step forward ([confirmAddressType]): a record a build before the key/wallet
+     * split saved mid-setup, or a tap on that step since ([chooseAddressType]). A new key has no step and starts true. Saved with the
+     * wallet, so a cold start returns to that screen with [addressType], the user's last tap or the preselected Native SegWit. Whether
+     * first setup is finished is [Wallets.appLockAnswered]'s, not this.
      */
     var addressTypeConfirmed: Boolean by mutableStateOf(true)
         private set
@@ -267,11 +274,6 @@ class OnboardingSession(
             lastError = ON_PHONE
             return
         }
-        // An import starts at the preselected Native SegWit (applyKey), where a hardware wallet of this key would share every address.
-        hardwareWith(key.masterFingerprint, AddressType.NATIVE_SEGWIT)?.let {
-            lastError = duplicateLine(it)
-            return
-        }
         applyKey(key, passphrase)
         testnetWords = onTestnet(key.masterFingerprint)
         backupConfirmed = true
@@ -352,7 +354,7 @@ class OnboardingSession(
         passphrase = ""
         backupConfirmed = false
         imported = false
-        appLockEnabled = startsLocked
+        appLockEnabled = false
         inFirstSetup = false
         lastError = null
         addressType = AddressType.NATIVE_SEGWIT
@@ -377,9 +379,13 @@ class OnboardingSession(
 
     /**
      * The wallet's payment of unknown outcome ([SingleSigWallet.unconfirmedSend]) as the phone keeps it, so a wallet built after a
-     * restart, or another live instance of it, takes it at its next bind. Null when there is none. Reads the guard file.
+     * restart, or another live instance of it, takes it at its next bind. Null when there is none. Reads the guard file, after a
+     * [heldBack] guard of this key tries its move into it again, and then gives the held-back guard while the file still cannot take it.
      */
-    fun unconfirmedSend(): SingleSigWallet.Unsettled? = recordGuard ?: payments.of(fingerprint)
+    fun unconfirmedSend(): SingleSigWallet.Unsettled? {
+        val held = heldBack(fingerprint)
+        return recordGuard ?: payments.of(fingerprint) ?: held
+    }
 
     /**
      * The wallet is about to post [txid]. Writes its guard to the guard file, with the signed transaction [hex] when there is one,
@@ -387,14 +393,16 @@ class OnboardingSession(
      * has a guard on the phone, which stays.
      */
     fun recordUnconfirmedSend(txid: String, sinceSeconds: Long, hex: String? = null): Claim =
-        recordGuard?.let { Claim.Taken(it) } ?: payments.claim(fingerprint, SingleSigWallet.UnconfirmedSend(txid, sinceSeconds, hex))
+        (recordGuard ?: heldBack(fingerprint))?.let { Claim.Taken(it) } ?: payments.claim(fingerprint, SingleSigWallet.UnconfirmedSend(txid, sinceSeconds, hex))
 
     /**
      * The payment [guard] is out, refused, listed by the explorer, or cleared by the user, so its guard leaves the phone: every copy or
      * none, the record's first and then the file's, its signed bytes with it. False, with every copy kept, when the record could not be
      * saved without it, or while a [repostUnconfirmedSend] of it runs in this process. A damaged guard file stays damaged for [others].
+     * False too for a [heldBack] guard the file still cannot take, which lives on in a record no key opens and comes back at each launch.
      */
     fun clearUnconfirmedSend(guard: SingleSigWallet.Unsettled): Boolean {
+        if (guard is SingleSigWallet.UnconfirmedSend && heldBack(fingerprint)?.txid == guard.txid) return false
         if (guard is SingleSigWallet.UnconfirmedSend && guard.txid == recordGuard?.txid && !persist(dropRecordGuard = true)) return false
         return payments.settle(fingerprint, guard, others())
     }
@@ -562,7 +570,7 @@ class OnboardingSession(
         backupConfirmed = false
         imported = false
         addressType = AddressType.NATIVE_SEGWIT
-        addressTypeConfirmed = false
+        addressTypeConfirmed = true
         held = Held.Nothing
         testnetWords = false
     }

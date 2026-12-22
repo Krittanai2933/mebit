@@ -49,7 +49,8 @@ internal class FakeSecureStore(
     override fun probe(): StoreProbe = probe
 
     override suspend fun read(reason: String): ReadResult {
-        val answer = read ?: held?.let { ReadResult.Bytes(it.copyOf(), copies.current) } ?: ReadResult.NotFound
+        // A scripted answer is served as fresh bytes each time, as a real store does: the reader zeroes what it was given.
+        val answer = read?.let { if (it is ReadResult.Bytes) ReadResult.Bytes(it.bytes.copyOf(), it.version) else it } ?: held?.let { ReadResult.Bytes(it.copyOf(), copies.current) } ?: ReadResult.NotFound
         if (answer is ReadResult.Bytes) served += answer.bytes
         return answer
     }
@@ -73,6 +74,7 @@ internal class FakeSecureStore(
         val scripted = erase
         if (scripted is EraseResult.Failed) return EraseResult.Failed(scripted.why, version)
         held = null
+        read = null // a scripted damaged copy goes with the erase, as the real one does
         probe = StoreProbe.Empty
         return EraseResult.Erased
     }

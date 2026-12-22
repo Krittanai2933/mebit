@@ -23,10 +23,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GUARD_NOT_SAVED
+import com.mebit.app.data.HomeSource
 import com.mebit.app.feature.onboarding.LockWords
 import com.mebit.app.getPlatform
 import com.mebit.app.data.NodeSetting
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.QuoteLoad
 import com.mebit.app.data.Replacement
@@ -213,6 +215,136 @@ fun S5ReviewSignScreen(
         }
         // The guard of this screen's own post has no answer yet, and only a guard of unknown outcome takes a retry, a replacement or a clear.
         if (!attempt.running) UnconfirmedClearControl(wallet, session, draft, quote, repost, scope, confirmRepost, confirmReplacement)
+        RepostedNote(repost, wallet)
+        if (shown != null && shown.totalSats > wallet.spendableSats) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text("ยอดไม่พอ", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+fun S5ReviewSignScreen(
+    wallet: PhoneSingleSigChain,
+    appLockEnabled: Boolean,
+    draft: SendDraft,
+    quotes: QuoteCache,
+    confirm: suspend () -> Boolean,
+    confirmRepost: suspend () -> Boolean,
+    confirmReplacement: suspend (Replacement) -> Boolean,
+    onSigned: () -> Unit,
+    onBack: (() -> Unit)?,
+    onOpenCatalog: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val quote = rememberFiatQuote(quotes)
+    var refused by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var notSigned by remember { mutableStateOf(false) }
+    val attempt = remember { SignAttempt() }
+    val repost = remember { RepostAttempt() }
+    val reposted = repost.running || repost.wentOut
+    val leave = onBack?.let { back -> { if (!attempt.running && !repost.running) back() } }
+    DisposableEffect(wallet) {
+        onDispose {
+            wallet.dropHeldSend()
+            wallet.dropHeldReplacement()
+        }
+    }
+    var retries by remember { mutableIntStateOf(0) }
+    val request = draft.request
+    var load by remember(request) { mutableStateOf<QuoteLoad>(QuoteLoad.Loading) }
+    LaunchedEffect(request, retries) {
+        load = QuoteLoad.Loading
+        load = withContext(Dispatchers.IO) { wallet.quote(request) }
+    }
+    val shown = (load as? QuoteLoad.Quoted)?.quote
+    val question = shown?.let { wallet.heldQuestion(it) }
+
+    fun attemptTo(step: suspend () -> Boolean) {
+        if (!attempt.begin()) return
+        scope.launch {
+            failed = false
+            notSigned = false
+            val out = step()
+            if (out) onSigned()
+            attempt.end(paid = out)
+        }
+    }
+    ReviewPage(
+        tag = "screen_send/s5",
+        onBack = leave,
+        onOpenCatalog = onOpenCatalog,
+        amountSats = shown?.amountSats ?: draft.amountSats,
+        sendAll = draft.isSendAll,
+        estimate = draft.isSendAll && shown == null,
+        destination = draft.destination,
+        from = wallet.wallet.name,
+        fee = when (val state = load) {
+            QuoteLoad.Loading -> "กำลังคำนวณ…"
+            is QuoteLoad.Failed -> "—"
+            is QuoteLoad.Quoted -> realFeeText(state.quote.feeSats, quote)
+        },
+        totalSats = shown?.totalSats,
+        balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown },
+        quote = quote,
+        bottom = {
+            BottomActions(
+                primaryLabel = when {
+                    attempt.running -> "กำลังส่ง…"
+                    appLockEnabled -> LockWords(getPlatform().biometricName).signCta
+                    else -> "เซ็นและส่ง"
+                },
+                primaryTag = "cta_s5_sign",
+                onPrimary = {
+                    shown?.let { quoted ->
+                        attemptTo {
+                            refused = !confirm()
+                            if (refused) return@attemptTo false
+                            val r = quoted.request
+                            notSigned = !wallet.prepare(r.amountSats, r.rateSatVb, r.destination, sendAll = r.sendAll)
+                            if (notSigned) return@attemptTo false
+                            if (wallet.heldQuestion(quoted) != null) return@attemptTo false
+                            if (wallet.heldSend == null) return@attemptTo true
+                            failed = !wallet.post()
+                            !failed
+                        }
+                    }
+                },
+                linkLabel = "ยกเลิก",
+                linkTag = "cta_s5_cancel",
+                onLink = leave,
+                enabled = wallet.keyPresent && shown != null && !attempt.running && wallet.balanceKnown && wallet.unconfirmedSend == null && wallet.heldSend == null && !reposted,
+                linkColor = MbBody,
+            )
+        },
+    ) {
+        question?.let { (held, why) ->
+            HighFeeConfirm(
+                held,
+                why,
+                quote = quote,
+                onConfirm = {
+                    attemptTo {
+                        failed = !wallet.post()
+                        !failed
+                    }
+                },
+                onCancel = {
+                    wallet.dropHeldSend()
+                    retries++
+                },
+            )
+        }
+        reviewIssue(refused, failed && !reposted, wallet.unconfirmedSend != null, wallet.lastError, notSigned && !reposted, (load as? QuoteLoad.Failed)?.line)?.let {
+            Spacer(modifier = Modifier.height(20.dp))
+            IssueBanner(it.title, it.message, it.tag)
+            if (it.retry) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LinkRow("ลองอีกครั้ง", "cta_s5_requote") { retries++ }
+            }
+        }
+        if (!attempt.running) UnconfirmedClearControl(wallet, draft, quote, repost, scope, confirmRepost, confirmReplacement)
         RepostedNote(repost, wallet)
         if (shown != null && shown.totalSats > wallet.spendableSats) {
             Spacer(modifier = Modifier.height(12.dp))
@@ -442,7 +574,7 @@ internal fun ReviewDivider() {
 
 @Composable
 fun S6SentScreen(
-    wallet: SingleSigWallet,
+    wallet: HomeSource,
     draft: SendDraft,
     quotes: QuoteCache,
     walletName: String,

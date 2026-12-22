@@ -42,11 +42,16 @@ class BackStackTest {
     }
 
     @Test
-    fun aFirstSetupBackupGoesOnToAddressType() {
+    fun aFirstSetupBackupGoesToAppLockFromWelcomeAndFinishesKeyAddFromAddKey() {
         val verified = stops(p1, MovieRoute.Welcome, MovieRoute.KeySource, MovieRoute.KeyCreated, MovieRoute.BackupWords, MovieRoute.VerifyWords)
-        assertEquals(verified + Stop(MovieRoute.AddressType, p1), stackAfterBackup(verified, inFirstSetup = true), "verified")
+        assertEquals(verified + Stop(MovieRoute.AppLock, p1), stackAfterBackup(verified, inFirstSetup = true), "verified from Welcome")
         val skipped = verified.dropLast(1)
-        assertEquals(skipped + Stop(MovieRoute.AddressType, p1), stackAfterBackup(skipped, inFirstSetup = true), "skipped")
+        assertEquals(skipped + Stop(MovieRoute.AppLock, p1), stackAfterBackup(skipped, inFirstSetup = true), "skipped from Welcome")
+
+        val fromKeyring = stops(p1, MovieRoute.Keyring, MovieRoute.AddKey) + stops(p2, MovieRoute.KeyCreated, MovieRoute.BackupWords, MovieRoute.VerifyWords)
+        assertEquals(stops(p2, MovieRoute.Keyring), stackAfterBackup(fromKeyring, inFirstSetup = true), "verified from Keyring AddKey")
+        val fromChooseKey = stops(p1, MovieRoute.VaultList, MovieRoute.Policy, MovieRoute.ChooseKey, MovieRoute.AddKey) + stops(p2, MovieRoute.KeyCreated, MovieRoute.BackupWords)
+        assertEquals(stops(p1, MovieRoute.VaultList, MovieRoute.Policy, MovieRoute.ChooseKey), stackAfterBackup(fromChooseKey, inFirstSetup = true), "skipped from ChooseKey AddKey")
     }
 
     @Test
@@ -58,9 +63,9 @@ class BackStackTest {
     }
 
     @Test
-    fun aLaterBackupWithNothingBelowItEndsOnTheWalletList() {
-        assertEquals(stops(p2, MovieRoute.VaultList), stackAfterBackup(stops(p2, MovieRoute.BackupWords), inFirstSetup = false))
-        assertEquals(stops(p1, MovieRoute.VaultList), stackAfterBackup(stops(p1, MovieRoute.VerifyWords), inFirstSetup = false), "the catalog's Verify Words alone")
+    fun aLaterBackupWithNothingBelowItEndsOnTheKeyring() {
+        assertEquals(stops(p2, MovieRoute.Keyring), stackAfterBackup(stops(p2, MovieRoute.BackupWords), inFirstSetup = false))
+        assertEquals(stops(p1, MovieRoute.Keyring), stackAfterBackup(stops(p1, MovieRoute.VerifyWords), inFirstSetup = false), "the catalog's Verify Words alone")
     }
 
     private val wizard = stops(p1, MovieRoute.VaultList, MovieRoute.Policy, MovieRoute.ChooseKeys)
@@ -84,6 +89,17 @@ class BackStackTest {
         for ((case, stack) in adds) {
             assertEquals(wizard, stackAfterAdd(stack, MovieRoute.Keyring), "$case ends on the Keyring's rule")
             assertEquals(wizard, stackAfterAdd(stack, MovieRoute.VaultList), "$case ends on the Wallet list's rule")
+        }
+
+        val singleSigWizard = stops(p1, MovieRoute.VaultList, MovieRoute.Policy, MovieRoute.ChooseKey)
+        val singleSigAdds = listOf(
+            "phone create from ChooseKey" to singleSigWizard + stops(p1, MovieRoute.AddKey) + stops(p2, MovieRoute.KeyCreated),
+            "phone import from ChooseKey" to singleSigWizard + stops(p1, MovieRoute.AddKey) + stops(p2, MovieRoute.ImportSeed),
+            "hardware key from ChooseKey" to singleSigWizard + stops(p1, MovieRoute.AddKey, MovieRoute.HardwareWallet, MovieRoute.VerifyKey),
+        )
+        for ((case, stack) in singleSigAdds) {
+            assertEquals(singleSigWizard, stackAfterAdd(stack, MovieRoute.Keyring), "$case returns to ChooseKey")
+            assertTrue(inCreateFlow(stackAfterAdd(stack, MovieRoute.Keyring)), "$case keeps wizard draft")
         }
     }
 
@@ -261,6 +277,22 @@ class BackStackTest {
             assertEquals(null, stopFor(Stop(MovieRoute.VaultList, p1), route).hardware, "${route.name} from a phone screen")
         }
         assertEquals(p2, stopFor(created, MovieRoute.KeyCreated, p2).place, "a place given wins")
+    }
+
+    @Test
+    fun aSingleSigScreenStaysOnItsWalletAndSwitchesOnlyWithinTheSameWallet() {
+        val created = stackAfterSingleSigCreate(stops(p1, MovieRoute.VaultList, MovieRoute.Policy, MovieRoute.ChooseKey, MovieRoute.SingleSigAddressType), "sig_2")
+        assertEquals(listOf(Stop(MovieRoute.SingleSigCreated, p1, singleSig = "sig_2")), created)
+        assertFalse(inCreateFlow(created))
+        for (route in MovieRoute.entries) {
+            assertEquals(if (route.singleSig) "sig_2" else null, stopFor(created.single(), route).singleSig, route.name)
+            assertEquals(null, stopFor(Stop(MovieRoute.VaultList, p1), route).singleSig, "${route.name} from VaultList")
+        }
+        val home = stackAfterOpen(stops(p1, MovieRoute.VaultList), Stop(MovieRoute.S1HomeSingleSig, p1, singleSig = "sig_1"))
+        val switched = stackAfterOpen(stackAfterOpen(home, Stop(MovieRoute.S3Receive, p1, singleSig = "sig_1")), Stop(MovieRoute.S4Send, p1, singleSig = "sig_1"))
+        assertEquals(home + Stop(MovieRoute.S4Send, p1, singleSig = "sig_1"), switched, "Receive/Send switch replaces within same singleSig wallet")
+        val otherSig = stackAfterOpen(switched, Stop(MovieRoute.S3Receive, p1, singleSig = "sig_2"))
+        assertEquals(switched + Stop(MovieRoute.S3Receive, p1, singleSig = "sig_2"), otherSig, "another singleSig wallet's Receive is a push")
     }
 
     @Test

@@ -69,12 +69,12 @@ class HardwareWalletsTest {
         val jade = fake.scan(WalletKind.JADE).single()
         val native = link.use(jade, oneKeyPath(AddressType.NATIVE_SEGWIT, KeyNetwork.MAIN), expect = null, NO_CODES) { it.key }
         assertEquals("m/84'/0'/0'", native.derivationPath)
-        val wallet = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, native, emptyList())).wallet
+        val wallet = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, native)).wallet
         assertEquals("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu", wallet.address)
         assertFailsWith<BleException.Refused>("the fake device holds no mainnet Taproot key") { link.use(jade, oneKeyPath(AddressType.TAPROOT, KeyNetwork.MAIN), expect = null, NO_CODES) { it.key } }
         assertFailsWith<BleException.Refused>("nor one at coin type 1'") { link.use(jade, oneKeyPath(AddressType.NATIVE_SEGWIT, KeyNetwork.TEST), expect = null, NO_CODES) { it.key } }
         val atTestnet = native.copy(derivationPath = oneKeyPath(AddressType.NATIVE_SEGWIT, KeyNetwork.TEST))
-        assertIs<HardwareAdd.Unreadable>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, atTestnet, emptyList()), "a key read at m/84'/1'/0' is not mainnet's")
+        assertIs<HardwareAdd.Unreadable>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, atTestnet), "a key read at m/84'/1'/0' is not mainnet's")
         assertEquals(listOf(wallet), main.current.hardware)
     }
 
@@ -83,7 +83,7 @@ class HardwareWalletsTest {
     fun theCoreRefusesAMainnetTaprootKey(): Unit = runBlocking {
         val main = SavedVaults(null, KeyNetwork.MAIN, owners = { null })
         val key = HwAccountKey("xpub6BgBgsespWvERF3LHQu6CnqdvfEvtMcQjYrcRzx53QJjSxarj2afYWcLteoGVky7D3UKDP9QyrLprQ3VCECoY49yfdDEHGCtMMj92pReUsQ", PUBLIC_FINGERPRINT, "m/86'/0'/0'")
-        assertIs<HardwareAdd.Unreadable>(HardwareWallets(main).add(WalletKind.JADE, AddressType.TAPROOT, key, emptyList()))
+        assertIs<HardwareAdd.Unreadable>(HardwareWallets(main).add(WalletKind.JADE, AddressType.TAPROOT, key))
         assertEquals(emptyList(), main.current.hardware)
     }
 
@@ -96,9 +96,9 @@ class HardwareWalletsTest {
             WalletShape(1u, emptyList(), PUBLIC_MAIN_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).receive0, 0uL)
         })
         val atTestnet = HwAccountKey("xpub", PUBLIC_FINGERPRINT, oneKeyPath(AddressType.NATIVE_SEGWIT, KeyNetwork.TEST))
-        assertIs<HardwareAdd.Unreadable>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, atTestnet, emptyList()), "m/84'/1'/0' is not mainnet's path")
+        assertIs<HardwareAdd.Unreadable>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, atTestnet), "m/84'/1'/0' is not mainnet's path")
         val atMainnet = HwAccountKey("xpub", PUBLIC_FINGERPRINT, "m/84'/0'/0'")
-        val wallet = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, atMainnet, emptyList())).wallet
+        val wallet = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, atMainnet)).wallet
         assertEquals(KeyNetwork.MAIN, wallet.network)
         assertEquals("m/84'/0'/0'", wallet.path)
         assertEquals(listOf(KeyNetwork.MAIN), described, "the core reads it as mainnet")
@@ -117,7 +117,7 @@ class HardwareWalletsTest {
     @Test
     fun aDeviceKeyIsSavedOnceTheCoreReadsItsDescriptorBack(): Unit = runBlocking {
         val book = SavedVaults.memoryOnly()
-        val added = assertIs<HardwareAdd.Added>(HardwareWallets(book).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT), phones = emptyList()))
+        val added = assertIs<HardwareAdd.Added>(HardwareWallets(book).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT)))
         assertEquals(
             HardwareWallet("hw_1", "กระเป๋า Jade", WalletKind.JADE, AddressType.NATIVE_SEGWIT, PUBLIC_FINGERPRINT, PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).xpub, PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT).receive0, network = KeyNetwork.TEST),
             added.wallet,
@@ -129,7 +129,7 @@ class HardwareWalletsTest {
     fun namesFollowTheKindAndNoNameOrNumberRepeatsASavedOne(): Unit = runBlocking {
         val book = SavedVaults.memoryOnly()
         val hardware = HardwareWallets(book)
-        suspend fun add(kind: WalletKind, type: AddressType) = assertIs<HardwareAdd.Added>(hardware.add(kind, type, key(type), emptyList())).wallet.let { it.id to it.name }
+        suspend fun add(kind: WalletKind, type: AddressType) = assertIs<HardwareAdd.Added>(hardware.add(kind, type, key(type))).wallet.let { it.id to it.name }
 
         assertEquals("hw_1" to "กระเป๋า Jade", add(WalletKind.JADE, AddressType.NATIVE_SEGWIT))
         assertEquals("hw_2" to "กระเป๋า Trezor", add(WalletKind.TREZOR_SAFE7, AddressType.TAPROOT))
@@ -156,32 +156,58 @@ class HardwareWalletsTest {
 
     @Test
     fun theSameAddressesAlreadyOnThePhoneAreRefusedWithTheirWalletsName(): Unit = runBlocking {
-        val book = SavedVaults.memoryOnly()
+        val storage = FakeVaultsStorage()
+        val book = savedBook(storage)
         val hardware = HardwareWallets(book)
-        val jade = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT), emptyList())).wallet
+        val jade = assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT))).wallet
 
-        assertEquals(HardwareAdd.Duplicate(jade.name), hardware.add(WalletKind.TREZOR_SAFE7, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT), emptyList()), "a Safe 7 holding the Jade's phrase")
-        val phone = PhoneWallet("กระเป๋า 2", PUBLIC_FINGERPRINT.uppercase(), AddressType.TAPROOT)
-        assertEquals(HardwareAdd.Duplicate("กระเป๋า 2"), hardware.add(WalletKind.JADE, AddressType.TAPROOT, key(AddressType.TAPROOT), listOf(phone)), "the phone wallet of that phrase and type")
+        assertEquals(HardwareAdd.Duplicate(jade.name), hardware.add(WalletKind.TREZOR_SAFE7, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT)), "a Safe 7 holding the Jade's phrase")
+        val taproot = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT)
+        val singleSig = SingleSigRecord("sig_1", "กระเป๋า 2", AddressType.TAPROOT, PUBLIC_FINGERPRINT, taproot.xpub, taproot.receive0, network = KeyNetwork.TEST)
+        assertTrue(book.editSaved { it.copy(singleSigs = listOf(singleSig)) })
+        assertEquals(
+            HardwareAdd.Duplicate("กระเป๋า 2"),
+            hardware.add(WalletKind.JADE, AddressType.TAPROOT, key(AddressType.TAPROOT).copy(masterFingerprint = PUBLIC_FINGERPRINT.uppercase())),
+            "the saved single-sig wallet of that phrase and type",
+        )
         assertEquals(listOf(jade), book.current.hardware, "neither was saved")
 
-        assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.LEGACY, key(AddressType.LEGACY), listOf(phone)), "the phrase in another address type has other addresses")
+        assertIs<HardwareAdd.Added>(hardware.add(WalletKind.JADE, AddressType.LEGACY, key(AddressType.LEGACY)), "the phrase in another address type has other addresses")
     }
 
     @Test
     fun aKeyTheCoreCannotReadOrABookThatCannotBeSavedSavesNothing(): Unit = runBlocking {
         val book = SavedVaults.memoryOnly()
         val bip48 = HwAccountKey("tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNdUXKJAQN8x4aZ4j6UZqGfnqFrD4NqyaTVGKbvEW54tsvPTK2UoSbCC1PJY8iCNiwTL3RWZEheQ", PUBLIC_FINGERPRINT, "m/48'/1'/0'/2'")
-        assertIs<HardwareAdd.Unreadable>(HardwareWallets(book).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, bip48, emptyList()), "a several-key account is not a BIP-84 one")
+        assertIs<HardwareAdd.Unreadable>(HardwareWallets(book).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, bip48), "a several-key account is not a BIP-84 one")
         assertIs<HardwareAdd.Unreadable>(
-            HardwareWallets(book).add(WalletKind.JADE, AddressType.TAPROOT, key(AddressType.NATIVE_SEGWIT), emptyList()),
+            HardwareWallets(book).add(WalletKind.JADE, AddressType.TAPROOT, key(AddressType.NATIVE_SEGWIT)),
             "the core would read the 84' account under 86', and the device could never sign for that wallet",
         )
         assertEquals(VaultBook(), book.current)
 
+        val taproot = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT)
+        val staleSingleSig = SingleSigRecord("sig_1", "กระเป๋าใช้จ่าย", AddressType.TAPROOT, PUBLIC_FINGERPRINT, taproot.xpub, taproot.receive0, network = KeyNetwork.TEST)
+
         val unread = SavedVaults(FakeVaultsStorage().apply { unreadable = true }, KeyNetwork.TEST, owners = { VaultOwners(listOf(TEST_CHECK), everyPlaceOpened = true) })
-        assertEquals(HardwareAdd.NotSaved, HardwareWallets(unread).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT), emptyList()))
-        assertEquals(VaultBook(), unread.current)
+        unread.edit { it.copy(singleSigs = listOf(staleSingleSig)) }
+        assertEquals(HardwareAdd.NotSaved, HardwareWallets(unread).add(WalletKind.JADE, AddressType.TAPROOT, key(AddressType.TAPROOT)), "unreadable book returns NotSaved even with stale duplicate in memory")
+        assertEquals(HardwareAdd.NotSaved, HardwareWallets(unread).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT)))
+        assertEquals(emptyList(), unread.current.hardware)
+
+        val damaged = savedBook(FakeVaultsStorage("not a book")).apply { edit { it.copy(singleSigs = listOf(staleSingleSig)) } }
+        assertEquals(HardwareAdd.NotSaved, HardwareWallets(damaged).add(WalletKind.JADE, AddressType.TAPROOT, key(AddressType.TAPROOT)), "damaged book returns NotSaved even with stale duplicate in memory")
+        assertEquals(emptyList(), damaged.current.hardware)
+
+        val newer = savedBook(FakeVaultsStorage("MV99\n")).apply { edit { it.copy(singleSigs = listOf(staleSingleSig)) } }
+        assertEquals(HardwareAdd.NotSaved, HardwareWallets(newer).add(WalletKind.JADE, AddressType.TAPROOT, key(AddressType.TAPROOT)), "newer book returns NotSaved even with stale duplicate in memory")
+        assertEquals(emptyList(), newer.current.hardware)
+
+        val failStorage = FakeVaultsStorage()
+        val failBook = savedBook(failStorage)
+        failStorage.failWrite = true
+        assertEquals(HardwareAdd.NotSaved, HardwareWallets(failBook).add(WalletKind.JADE, AddressType.NATIVE_SEGWIT, key(AddressType.NATIVE_SEGWIT)))
+        assertEquals(emptyList(), failBook.current.hardware)
     }
 
     @Test
@@ -230,5 +256,5 @@ class HardwareWalletsTest {
 
     private fun key(type: AddressType) = HwAccountKey(PUBLIC_ACCOUNTS.getValue(type).xpub, PUBLIC_FINGERPRINT, oneKeyPath(type, KeyNetwork.TEST))
 
-    private suspend fun HardwareWallets.added(type: AddressType) = assertIs<HardwareAdd.Added>(add(WalletKind.JADE, type, key(type), emptyList())).wallet
+    private suspend fun HardwareWallets.added(type: AddressType) = assertIs<HardwareAdd.Added>(add(WalletKind.JADE, type, key(type))).wallet
 }

@@ -70,23 +70,37 @@ class OneKeyCreateTest {
     }
 
     @Test
-    fun chooseKeyOffersOnlyConfirmedKeysThatADeviceHolds() {
-        val phone = jadeKey.copy(id = "onboard_x", label = "มือถือ · กระเป๋าใช้จ่าย", source = KeySourceLabel.ThisDevice)
+    fun chooseKeyOffersPhoneKeysAndConfirmedNonMockHardwareKeys() {
+        val phone = jadeKey.copy(id = "onboard_x", label = "มือถือของฉัน", source = KeySourceLabel.ThisDevice, verified = false)
+        val phoneBackedUp = jadeKey.copy(id = "onboard_y", label = "มือถือ 2", source = KeySourceLabel.ThisDevice, verified = true)
         val other = jadeKey.copy(id = "key_3", source = KeySourceLabel.MebitOther)
         val unconfirmed = jadeKey.copy(id = "key_4", verified = false)
         val demo = jadeKey.copy(id = "key_5", label = "Jade · จำลอง", isMock = true)
-        assertEquals(listOf(jadeKey, safe7Key), oneKeyChoices(listOf(phone, other, unconfirmed, demo, jadeKey, safe7Key, jadeKey)))
+        assertEquals(
+            listOf(phone, phoneBackedUp, jadeKey, safe7Key),
+            oneKeyChoices(listOf(phone, phoneBackedUp, other, unconfirmed, demo, jadeKey, safe7Key, jadeKey)),
+        )
     }
 
     @Test
-    fun theDraftsPickIsThisPhoneUntilADevicesKeyIsTappedAndForgetsAKeyGoneSince() {
+    fun aSamplePhoneKeyOfAnOldBookIsNotOfferedForAWallet() {
+        val phone = jadeKey.copy(id = "onboard_x", label = "มือถือของฉัน", source = KeySourceLabel.ThisDevice)
+        val sample = phone.copy(id = "key_1_abcd0123", label = "mebit · จำลอง", fingerprint = "abcd0123", isMock = true)
+        assertEquals(listOf(phone), oneKeyChoices(listOf(sample, phone)), "no key on this phone signs for a sample")
+        assertNull(CreateWalletDraft().device(listOf(sample)), "and the wizard never picks one by itself")
+    }
+
+    @Test
+    fun theDraftsPickAutoSelectsFirstChoiceRemembersExplicitPickAndFallsBackWhenGone() {
         val draft = CreateWalletDraft()
-        val keys = listOf(jadeKey, safe7Key)
-        assertNull(draft.device(keys), "3.2.1: this phone first")
-        assertEquals(AddressType.NATIVE_SEGWIT, draft.addressType, "3.3.2: Native SegWit until another is tapped")
+        val phone = jadeKey.copy(id = "onboard_x", label = "มือถือของฉัน", source = KeySourceLabel.ThisDevice)
+        val keys = listOf(phone, jadeKey, safe7Key)
+        assertEquals(phone, draft.device(keys), "defaults to first available choice")
+        assertNull(draft.device(emptyList()), "null when no eligible key exists")
+        assertEquals(AddressType.NATIVE_SEGWIT, draft.addressType, "Native SegWit until another is tapped")
         draft.deviceKey = safe7Key.id
         assertEquals(safe7Key, draft.device(keys))
-        assertNull(draft.device(listOf(jadeKey)), "the key left the Keyring")
+        assertEquals(jadeKey, draft.device(listOf(jadeKey)), "falls back to first remaining choice when picked key left the Keyring")
     }
 
     @Test

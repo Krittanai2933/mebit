@@ -81,6 +81,10 @@ private class KeystoreVaults(path: File, private val alias: String) : VaultsStor
         !fileExists()
     }
 
+    override fun probe(): VaultsProbe = synchronized(vaultsFileLock) {
+        if (fileExists()) VaultsProbe.Present else VaultsProbe.Empty
+    }
+
     private fun fileExists(): Boolean = file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()
 }
 

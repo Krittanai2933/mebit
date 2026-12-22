@@ -26,7 +26,7 @@ class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
         leftAt = clock.markNow()
     }
 
-    /** [enabled] is whether the user turned the lock on. */
+    /** [enabled] is whether App Lock is in force ([Wallets.appLockInForce]). */
     fun onForeground(enabled: Boolean) {
         val left = leftAt
         leftAt = null
@@ -38,14 +38,18 @@ class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
     }
 
     /**
-     * Asks for the owner before spending when the user turned the lock on. A phone whose own lock is gone is asked even with it off,
+     * Asks for the owner before spending while App Lock is in force. A phone whose own lock is gone is asked even with it off,
      * and its check answers Unavailable, so it signs nothing. Fails closed, so anything but a match refuses.
      */
     suspend fun confirm(biometrics: Biometrics, enabled: Boolean, reason: String): Boolean =
         (!enabled && biometrics.available()) || biometrics.authenticate(reason, allowPasscode = true) == BiometricResult.Success
 
-    /** Whether the 24 words may open once onboarding is over: only while the phone has its own lock. */
-    fun canShowWords(biometrics: Biometrics): Boolean = biometrics.available()
+    /**
+     * Asks for the owner before the 24 words open once first setup is over, with App Lock on or off. A phone whose own lock is gone
+     * is not asked and shows no words. Fails closed, so anything but a match keeps them shut.
+     */
+    suspend fun confirmWords(biometrics: Biometrics): Boolean =
+        biometrics.available() && biometrics.authenticate("ยืนยันตัวตนเพื่อดู 24 คำ", allowPasscode = true) == BiometricResult.Success
 
     private companion object {
         val GRACE = 60.seconds

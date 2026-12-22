@@ -98,7 +98,18 @@ private class SetupPhone(anyTime: Boolean) {
 
     private fun book(wallets: Wallets) = SavedVaults(store, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = { _, _ -> "addr" })
 
-    /** Welcome, two hardware keys and a 2-of-2 with no phone wallet yet, then Add Key, This device. NavGraph syncs on each new owner. */
+    /** A phone key created first so the book is owned by [FIRST_KEY], then keys and a vault are saved into it. */
+    fun phoneKeyOwnedBook(): Pair<OpenWallet, SavedVaults> {
+        store.delete()
+        val wallets = launch()
+        val w = assertNotNull(wallets.beginAdd())
+        w.session.generateThisDevice()
+        val vaults = book(wallets).apply { sync() }
+        vaults.edit { BOOK }
+        return w to vaults
+    }
+
+    /** Welcome, two hardware keys and a 2-of-2 with no phone key yet (saved under DEVICE_BOOK_OWNER), then Add Key, This device. */
     fun firstPhoneWallet(): Pair<OpenWallet, SavedVaults> {
         store.delete() // WalletGate deletes the book of a phone that holds no wallet
         val wallets = launch()
@@ -161,9 +172,21 @@ class PassphraseBookTest {
     }
 
     @Test
-    fun aPassphraseWhoseSaveFailedLeavesTheBookWithTheKeyThePhoneStillHolds(): Unit = runBlocking {
+    fun aBookMadeBeforeAnyPhoneKeyStaysDeviceOwnedAcrossPassphraseChanges(): Unit = runBlocking {
         for (phone in phones()) {
             val (w, vaults) = phone.firstPhoneWallet()
+            assertEquals(DEVICE_BOOK_OWNER, phone.store.owner(), "${phone.store.name}: book saved before any phone key is device-owned")
+            w.session.changeNewKeyPassphrase("a passphrase")
+            vaults.sync()
+            assertEquals(DEVICE_BOOK_OWNER, phone.store.owner(), "${phone.store.name}: remains device-owned")
+            assertEquals(listOf(PASSPHRASE_KEY) to BOOK, phone.nextLaunch(), phone.store.name)
+        }
+    }
+
+    @Test
+    fun aPassphraseWhoseSaveFailedLeavesTheBookWithTheKeyThePhoneStillHolds(): Unit = runBlocking {
+        for (phone in phones()) {
+            val (w, vaults) = phone.phoneKeyOwnedBook()
             phone.shelf.places.getValue(Place.FIRST).write = WriteResult.Unavailable(Why.Other)
             w.session.changeNewKeyPassphrase("a passphrase")
             assertTrue(w.session.lastSaveFailed, "the Replace failed, so the phone still holds the first key")
@@ -178,7 +201,7 @@ class PassphraseBookTest {
     @Test
     fun aBookWriteThatFailsAfterThePassphraseKeepsTheBookForTheNextLaunch(): Unit = runBlocking {
         for (phone in phones()) {
-            val (w, vaults) = phone.firstPhoneWallet()
+            val (w, vaults) = phone.phoneKeyOwnedBook()
             w.session.changeNewKeyPassphrase("a passphrase")
             phone.store.failWrites = 1
             vaults.sync() // NavGraph's, and no later step of setup changes the owners, so it is the last one
@@ -195,7 +218,7 @@ class PassphraseBookTest {
     @Test
     fun aBookThatFollowedNeitherOfTwoPassphrasesIsKeptForTheLastKey(): Unit = runBlocking {
         for (phone in phones()) {
-            val (w, vaults) = phone.firstPhoneWallet()
+            val (w, vaults) = phone.phoneKeyOwnedBook()
             phone.store.failWrites = 2
             w.session.changeNewKeyPassphrase("a passphrase")
             vaults.sync()

@@ -497,6 +497,21 @@ internal fun vaultKey(vault: CreatedVault, i: Int, xpub: String?, keyring: List<
     return vault.keyIds.getOrNull(i)?.let { id -> keyring.find { it.id == id && it.holdsIt() } } ?: keyring.find { it.holdsIt() }
 }
 
+/**
+ * The indices of [vault]'s keys that were in the keyring when the wallet was created or imported ([CreatedVault.keyIds]) and are in none of
+ * [wholeKeyring] now, so deleted from this phone. Read from the keyring each time, so a key that comes back leaves the set. Empty while
+ * [wholeKeyring] is null ([Wallets.wholeKeyring]), and never holds a key that was not here, one of a wallet saved before MV2, or one whose
+ * xpub cannot be read. It says nothing of who can sign, which [keySigners] decides.
+ */
+internal fun deletedKeys(vault: CreatedVault, wholeKeyring: List<SavedKey>?): Set<Int> {
+    if (wholeKeyring == null) return emptySet()
+    val xpubs = xpubsIn(vault.bsms)
+    return vault.keyIds.indices.filter { i ->
+        val xpub = xpubs.getOrNull(i)
+        vault.keyIds[i].isNotEmpty() && xpub != null && vaultKey(vault, i, xpub, wholeKeyring) == null
+    }.toSet()
+}
+
 internal const val KEY_ON_ANOTHER_PHONE = "กุญแจนี้อยู่บนมือถืออีกเครื่อง"
 internal const val STAND_IN_KEY = "กุญแจจำลอง เซ็นไม่ได้"
 internal const val KEY_NOT_HERE = "ไม่พบกุญแจนี้ในเครื่อง"
