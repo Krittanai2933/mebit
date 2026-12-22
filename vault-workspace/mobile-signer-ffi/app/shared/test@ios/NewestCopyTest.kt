@@ -168,23 +168,28 @@ private abstract class FakePhone(private val notes: Boolean) : TwoSlotPhone {
 private class FakeWallet(notes: Boolean) : FakePhone(notes) {
     private var saved = false
 
+    /** What the shelf's `lastKnown` holds. A new process knows none. */
+    private var known: Slot? = null
+
     override fun launchAndRead(): Int? {
+        known = null
         val reads = Slot.entries.associateWith { slot -> held[slot]?.let { ReadResult.Bytes(byteArrayOf(it.first.toByte()), StoreVersion(0)) } ?: ReadResult.NotFound }
-        val read = slotsOutcome(reads) { newest().also { delete(it.other) } }
+        val read = slotsOutcome(reads) {
+            newest().also {
+                known = it
+                delete(it.other)
+            }
+        }
         return (read as? ReadResult.Bytes)?.bytes?.single()?.toInt().also { saved = it != null }
     }
 
     override fun save(text: Int, at: Int): Boolean {
-        val status = if (saved) replace(text, at) else createInBothSlots({ add(it, text, at) }, { delete(it) })
+        val status = if (saved) {
+            replaceInFreeSlot(known, add = { add(it, text, at) }, delete = ::delete, added = { known = it }, note = ::note)
+        } else {
+            createInBothSlots({ add(it, text, at) }, { delete(it) }).also { if (it == errSecSuccess) known = Slot.A }
+        }
         return (status == errSecSuccess).also { if (it) saved = true }
-    }
-
-    private fun replace(text: Int, at: Int, taken: Set<Slot> = emptySet()): Int {
-        val slot = slotToAdd(taken) ?: return errSecDuplicateItem
-        val added = add(slot, text, at)
-        if (added == errSecDuplicateItem) return replace(text, at, taken + slot)
-        if (added != errSecSuccess) return added
-        return if (settledOn(slot, ::note, ::delete)) errSecSuccess else errSecNotAvailable
     }
 
     override fun erase(): Boolean = Slot.entries.map { delete(it) }.all { it == errSecSuccess || it == errSecItemNotFound }.also { if (it) saved = false }
@@ -260,6 +265,58 @@ class NewestCopyTest {
                 assertEquals(noted || left != errSecNotAvailable, settledOn(Slot.B, { noted }, { left }), "noted $noted, delete $left")
             }
         }
+    }
+
+    /** Saves 1 under [faults] and then 2 to 4 under none, in one process, and answers what the next launch opens. */
+    private fun savesAfter(phone: TwoSlotPhone, held: Slot?, faults: List<Fault>, firstWorks: Boolean, clock: (Int) -> Int): Int? {
+        phone.reset(Seed(held, null), FaultScript(faults))
+        phone.launchAndRead()
+        assertEquals(firstWorks, phone.save(1, clock(0)), "save 1")
+        (2..4).forEach { assertTrue(phone.save(it, clock(it - 1)), "save $it after $faults") }
+        return phone.launchAndRead()
+    }
+
+    @Test
+    fun aSaveWorksAgainAfterOneWhoseDeleteFailed() = clocks.forEach { clock ->
+        for (phone in listOf(FakeWallet(notes = true), FakeBook(notes = true))) {
+            val delete = listOf(Fault.None, Fault.Refused) // the add, then the delete of the old copy
+            assertEquals(4, savesAfter(phone, Slot.B, delete, firstWorks = true, clock))
+            assertEquals(4, savesAfter(phone, Slot.B, delete + Fault.Refused, firstWorks = false, clock), "the note was refused too")
+        }
+    }
+
+    @Test
+    fun aSaveWorksAfterACreateThatLeftBothItsCopies() = clocks.forEach { clock ->
+        assertEquals(4, savesAfter(FakeWallet(notes = true), held = null, listOf(Fault.None, Fault.None, Fault.Refused), firstWorks = true, clock))
+    }
+
+    @Test
+    fun aReplaceThatFindsBothSlotsTakenFreesOnlyTheOlderCopy() {
+        for (known in listOf(null, Slot.A, Slot.B)) {
+            val held = mutableSetOf(Slot.A, Slot.B)
+            val status = replaceInFreeSlot(
+                known,
+                add = { if (it in held) errSecDuplicateItem else errSecNotAvailable },
+                delete = { if (held.remove(it)) errSecSuccess else errSecItemNotFound },
+                added = { fail("no add worked") },
+                note = { fail("no copy to note") },
+            )
+            assertEquals(if (known == null) errSecDuplicateItem else errSecNotAvailable, status, "known $known")
+            assertEquals(if (known == null) setOf(Slot.A, Slot.B) else setOf(known), held.toSet(), "known $known")
+        }
+    }
+
+    @Test
+    fun aReplaceGivesUpWhileTheOlderCopyCannotBeDeleted() {
+        var adds = 0
+        val status = replaceInFreeSlot(
+            Slot.B,
+            add = { errSecDuplicateItem.also { if (++adds > 10) fail("it never gives up") } },
+            delete = { errSecNotAvailable },
+            added = { fail("no add worked") },
+            note = { fail("no copy to note") },
+        )
+        assertEquals(errSecDuplicateItem, status)
     }
 
     private val folder = (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String) + "/mebit"
