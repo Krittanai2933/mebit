@@ -210,7 +210,9 @@ private class FakeBook(notes: Boolean) : FakePhone(notes) {
             delete(slot)
             added = add(slot, text, at)
         }
-        return (added == errSecSuccess && settledOn(slot, ::note, ::delete)).also { if (it) current = slot }
+        if (added != errSecSuccess) return false
+        current = slot
+        return settledOn(slot, ::note, ::delete)
     }
 
     override fun erase(): Boolean = Slot.entries.map { delete(it) }.all { it == errSecSuccess || it == errSecItemNotFound }.also { current = null }
@@ -224,21 +226,23 @@ private class FakeBook(notes: Boolean) : FakePhone(notes) {
 class NewestCopyTest {
     private val clocks = listOf({ i: Int -> 2_000 + i }, { i: Int -> 500 - i }) // forward from the seed's copy, and moved back before each save
 
-    private fun assertOpensTheLastWritten(phone: TwoSlotPhone, vararg kinds: Fault) = clocks.forEach { clock ->
+    private fun assertOpensTheLastWritten(phone: TwoSlotPhone, length: Int, most: Int, vararg kinds: Fault) = clocks.forEach { clock ->
         SEEDS.forEach { seed ->
-            actsUpTo(3).forEach { acts -> everyOrder(phone, seed, acts, most = 2, kinds.toList(), clock) { fail("$it") } }
+            actsUpTo(length).forEach { acts -> everyOrder(phone, seed, acts, most, kinds.toList(), clock) { fail("$it") } }
         }
     }
 
     @Test
-    fun aLaunchOpensTheLastWrittenKeyInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeWallet(notes = true), Fault.Refused, Fault.Killed)
+    fun aLaunchOpensTheLastWrittenKeyInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeWallet(notes = true), length = 3, most = 2, Fault.Refused, Fault.Killed)
 
     @Test
-    fun aLaunchOpensTheLastWrittenBookInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeBook(notes = true), Fault.Refused, Fault.Killed)
+    fun aLaunchOpensTheLastWrittenBookInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeBook(notes = true), length = 3, most = 2, Fault.Refused, Fault.Killed)
 
+    /** Three faults, because a book lost its only copy at the third: a delete that worked and answered a failure, a refused note, and a refused add in the next save. */
     @Test
-    fun aDeleteThatWorkedAndAnsweredAFailureNeverCostsBothCopies() =
-        listOf(FakeWallet(notes = true), FakeBook(notes = true)).forEach { assertOpensTheLastWritten(it, Fault.Refused, Fault.WrongAnswer, Fault.Killed) }
+    fun aDeleteThatWorkedAndAnsweredAFailureNeverCostsBothCopies() = listOf(FakeWallet(notes = true), FakeBook(notes = true)).forEach {
+        assertOpensTheLastWritten(it, length = 2, most = 3, Fault.Refused, Fault.WrongAnswer, Fault.Killed)
+    }
 
     @Test
     fun withoutTheNoteTheseRunsFindTheBug() = listOf(FakeWallet(notes = false), FakeBook(notes = false)).forEach { phone ->
@@ -250,7 +254,7 @@ class NewestCopyTest {
     }
 
     @Test
-    fun aWriteIsDoneOnlyWhenItsCopyIsNotedOrAlone() {
+    fun aWriteIsDoneOnlyWhenItsCopyIsAloneOrNoted() {
         for (noted in listOf(true, false)) {
             for (left in listOf(errSecSuccess, errSecItemNotFound, errSecNotAvailable)) {
                 assertEquals(noted || left != errSecNotAvailable, settledOn(Slot.B, { noted }, { left }), "noted $noted, delete $left")
