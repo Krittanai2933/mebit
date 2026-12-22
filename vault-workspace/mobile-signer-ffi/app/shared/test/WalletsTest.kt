@@ -121,6 +121,9 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
     /** The book's Jade and Trezor wallets. */
     var bookHardware: List<HardwareWallet> = emptyList()
 
+    /** Whether the book holds an answer to App Lock. */
+    var bookAnswersAppLock = false
+
     /** What the saved book store holds, learned without prompting. */
     var probeBook: () -> VaultsProbe = { VaultsProbe.Empty }
 
@@ -179,6 +182,7 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
         },
         bookGuardKeys = { bookKeys },
         bookHardware = { bookHardware },
+        bookAnswersAppLock = { bookAnswersAppLock },
         probeBook = { probeBook() },
         bookOwnerCheck = { bookOwnerCheck(it) },
     )
@@ -599,7 +603,7 @@ class WalletsTest {
     fun theGateOpensAtTheResumeWalletsRoute(): Unit = runBlocking {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, recordOf(2, backupConfirmed = false))
         phone.last.text = "2"
-        phone.probeBook = { VaultsProbe.Present } // first setup answered App Lock, which wrote the book
+        phone.bookAnswersAppLock = true // first setup is over
         val wallets = phone.launch()
         val gate = WalletGateState(wallets)
         assertEquals(Boot.Locked, gate.boot)

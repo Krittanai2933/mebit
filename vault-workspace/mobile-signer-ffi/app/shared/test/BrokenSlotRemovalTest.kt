@@ -63,22 +63,27 @@ class BrokenSlotRemovalTest {
             return this
         }
 
-        fun launch() = Wallets(
-            shelf,
-            payments = PendingPayments(guards),
-            restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, checkOf(w), "tpub-${checkOf(w)}", "m/48'/1'/0'/2'") },
-            probeBook = storage::probe,
-        )
+        fun launch(): Wallets {
+            lateinit var wallets: Wallets
+            wallets = Wallets(
+                shelf,
+                payments = PendingPayments(guards),
+                restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, checkOf(w), "tpub-${checkOf(w)}", "m/48'/1'/0'/2'") },
+                bookAnswersAppLock = { book(wallets).answersAppLock() },
+                probeBook = storage::probe,
+            )
+            return wallets
+        }
 
         fun book(wallets: Wallets) = SavedVaults(storage, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = { _, _ -> "addr" })
 
-        /** The book as the phone saved it while its first key still opened: a several-key wallet and a one-key wallet, owned by that key. */
+        /** The book as the phone saved it while its first key still opened: a several-key wallet, a one-key wallet and App Lock answered off, owned by that key. */
         suspend fun seededBook(ownerKey: Int = 1): VaultBook {
             val wallets = launch().also { assertIs<Every.Open>(it.unlockEvery("test")) }
             val account = PUBLIC_ACCOUNTS.getValue(AddressType.NATIVE_SEGWIT)
             val sig = SingleSigRecord("sig_1", "กระเป๋าใช้จ่าย", AddressType.NATIVE_SEGWIT, checkOf(wordsOf(ownerKey)), account.xpub, account.receive0, network = KeyNetwork.TEST)
             val vault = CreatedVault("v1", "Vault 1", 1, 1, CustodyPolicy.PersonalCustody, "addr", "x\nwsh(sortedmulti(1,tpub))", listOf("aaaa0000"), hasMockKey = true)
-            val book = book(wallets).apply { sync(); edit { it.copy(vaults = listOf(vault), singleSigs = listOf(sig), lastSingleSigNumber = 1) } }
+            val book = book(wallets).apply { sync(); edit { it.copy(vaults = listOf(vault), singleSigs = listOf(sig), lastSingleSigNumber = 1, appLock = false) } }
             assertEquals(checkOf(wordsOf(ownerKey)), storedOwner(storage))
             return book.current
         }

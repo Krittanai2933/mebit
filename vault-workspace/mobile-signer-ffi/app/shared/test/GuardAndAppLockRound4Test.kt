@@ -72,6 +72,7 @@ class GuardAndAppLockRound4Test {
             },
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
+            bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
         )
         book = SavedVaults(storage, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = { _, _ -> "addr" }, afterSync = { wallets.moveAppLockInto(book) })

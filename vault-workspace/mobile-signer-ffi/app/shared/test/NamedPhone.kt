@@ -86,6 +86,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         bookGuardKeys = { book.guardKeys() },
         bookHardware = { book.current.hardware },
         bookKeyName = { book.current.phoneKeyNames[it] },
+        bookAnswersAppLock = { book.answersAppLock() },
         probeBook = phone.book::probe,
     )
     val book: SavedVaults = SavedVaults(phone.book, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = ::fakeMultisigAddress, describe = ::fakeDescribe)
