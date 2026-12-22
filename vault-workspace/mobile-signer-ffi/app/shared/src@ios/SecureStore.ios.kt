@@ -161,6 +161,9 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
 
     private val newest: Map<Place, NewestCopy> = Place.all.associateWith { NewestCopy(network, "wallet-copy-${it.number}") }
 
+    /** The slot this process last knew to hold each place's newest copy, so a Replace that finds both taken knows which one to free. Guarded by [lock]. */
+    private val lastKnown = mutableMapOf<Place, Slot>()
+
     /** Application Support/mebit/wallet-marker (testnet) or mebit/main/wallet-marker. Application Support is in backups, which the reinstall rule needs. */
     private val markerFile =
         (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String) + "/mebit/" + markerName(network)
@@ -225,7 +228,10 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
             // Two copies mean a write's delete did not happen, so the older copy is deleted here, best effort. The counter does not
             // advance: both copies are this process's own writer's, and advancing would give that writer a false Conflict.
             val slot = newest.getValue(place).slot() ?: pickNewest(Slot.entries.associateWith { creationDate(service, place.account(it), context) })
-            slot.also { delete(service, place.account(it.other)) }
+            slot.also {
+                lastKnown[place] = it
+                delete(service, place.account(it.other))
+            }
         }
         reads.values.forEach { if (it !== result) (it as? ReadResult.Bytes)?.bytes?.fill(0) }
         return result
@@ -249,8 +255,15 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
             copy.refuse(mode)?.let { return@locked it } // a stale Replace makes no Keychain call
             val status = if (mode == WriteMode.Create) {
                 createInBothSlots({ add(service, place.account(it), bytes) }, { delete(service, place.account(it)) })
+                    .also { if (it == errSecSuccess) lastKnown[place] = Slot.A }
             } else {
-                replaceInFreeSlot(service, place, bytes, newest.getValue(place))
+                replaceInFreeSlot(
+                    lastKnown[place],
+                    add = { add(service, place.account(it), bytes) },
+                    delete = { delete(service, place.account(it)) },
+                    added = { lastKnown[place] = it },
+                    note = newest.getValue(place)::note,
+                )
             }
             // An add that succeeded advances even if its delete of the other slot failed, because the phone did change.
             writeRefusal(status, mode, passcodeSet()) ?: WriteResult.Written(copy.advance())
@@ -344,19 +357,6 @@ private fun creationDate(service: String, account: String, context: LAContext): 
     )
     val item = owned(out.value)?.reinterpret<__CFDictionary>() ?: return@memScoped null
     CFDictionaryGetValue(item, kSecAttrCreationDate)?.let { (CFBridgingRelease(CFRetain(it)) as? NSDate)?.timeIntervalSinceReferenceDate }
-}
-
-/**
- * A Replace: adds [bytes] to the slot [slotToAdd] names, moving on while an add answers duplicate, and returns the last add's status,
- * then deletes the other slot, which held the copy this one replaces ([settledOn]). Never SecItemUpdate, which may prompt
- * for an item with this access control.
- */
-private tailrec fun replaceInFreeSlot(service: String, place: Place, bytes: ByteArray, newest: NewestCopy, taken: Set<Slot> = emptySet()): Int {
-    val slot = slotToAdd(taken) ?: return errSecDuplicateItem
-    val added = add(service, place.account(slot), bytes)
-    if (added == errSecDuplicateItem) return replaceInFreeSlot(service, place, bytes, newest, taken + slot)
-    if (added != errSecSuccess) return added
-    return if (settledOn(slot, newest::note) { delete(service, place.account(it)) }) errSecSuccess else errSecNotAvailable
 }
 
 /** Adds [bytes] as [account] under the access control, without copying them: the caller zeroes its array afterwards. */
@@ -524,6 +524,30 @@ internal fun settledOn(slot: Slot, note: (Slot) -> Boolean, delete: (Slot) -> In
     return left == errSecSuccess || left == errSecItemNotFound || note(slot)
 }
 
+/**
+ * A Replace: [add]s to the slot [slotToAdd] names, moving on while an add answers duplicate, and returns the last add's status, then
+ * [delete]s the other slot, which held the copy this one replaces ([settledOn]). Both slots are taken when an earlier delete failed. Then
+ * the older copy, the one beside [newest], goes first, so one failed delete does not refuse every later Replace. [added] hears the slot of
+ * an add that worked, even if the Replace then answers a failure. Never SecItemUpdate, which may prompt for an item with this access control.
+ */
+internal tailrec fun replaceInFreeSlot(
+    newest: Slot?,
+    add: (Slot) -> Int,
+    delete: (Slot) -> Int,
+    added: (Slot) -> Unit,
+    note: (Slot) -> Boolean,
+    taken: Set<Slot> = emptySet(),
+): Int {
+    val free = slotToAdd(taken)
+    val slot = free ?: newest?.other ?: return errSecDuplicateItem
+    if (free == null) delete(slot)
+    val status = add(slot)
+    if (status == errSecDuplicateItem && free != null) return replaceInFreeSlot(newest, add, delete, added, note, taken + slot)
+    if (status != errSecSuccess) return status
+    added(slot)
+    return if (settledOn(slot, note, delete)) errSecSuccess else errSecNotAvailable
+}
+
 /** The slot a Replace adds to, given the slots whose add answered duplicate: the first not taken, or null when there is none. */
 internal fun slotToAdd(taken: Set<Slot>): Slot? = Slot.entries.firstOrNull { it !in taken }
 
@@ -544,8 +568,8 @@ internal fun slotsOutcome(reads: Map<Slot, ReadResult>, newest: () -> Slot): Rea
 
 /**
  * The slot whose copy was added last, from each slot's creation date in seconds. A date that could not be read loses to any
- * that could, and a tie goes to A, so two copies always settle to one. Only for copies no [NewestCopy] speaks for, which a build before
- * it left or a write that never answered: a clock moved back between the two adds makes the pick wrong, and the copies may differ in the
+ * that could, and a tie goes to A, so two copies always settle to one. Only while there is no [NewestCopy] note, for copies that a build
+ * before it left, or a write that never answered or answered a failure: a clock moved back between the two adds makes the pick wrong, and the copies may differ in the
  * passphrase, so in the key.
  */
 internal fun pickNewest(dates: Map<Slot, Double?>): Slot =
