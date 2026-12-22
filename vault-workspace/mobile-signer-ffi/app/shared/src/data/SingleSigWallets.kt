@@ -158,10 +158,7 @@ class SingleSigWallets internal constructor(
         } catch (e: Exception) {
             return@withContext SingleSigAdd.Unreadable(e.message ?: e.toString())
         }
-        // vaultsOwner is the key the phone's copy holds, still the earlier one after a failed passphrase change.
-        (keyLink(wallet) as? PhoneKeyLink.Present)?.key?.session?.let {
-            if (it.vaultsOwner() != it.fingerprint) return@withContext SingleSigAdd.KeyNotSaved
-        }
+        if ((keyLink(wallet) as? PhoneKeyLink.Present)?.key?.session?.keptOnPhone() == false) return@withContext SingleSigAdd.KeyNotSaved
         var outcome: SingleSigAdd = SingleSigAdd.NotSaved
         val saved = book.editSaved { b ->
             val (next, added) = b.withSingleSig(wallet)

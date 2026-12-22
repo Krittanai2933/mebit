@@ -615,6 +615,10 @@ class Wallets internal constructor(
     /** Every phone key, in place order. */
     fun ownKeys(): List<SavedKey> = listed.mapNotNull { it.session.ownKey() }
 
+    /** The first phone key among [keys] that the phone does not hold ([OnboardingSession.keptOnPhone]), or null. A device's key of the same words is not one. */
+    fun notKept(keys: List<SavedKey>): OpenWallet? =
+        listed.firstOrNull { w -> keys.any { it.id == w.session.ownKey()?.id } && !w.session.keptOnPhone() }
+
     /**
      * Every phone key and every key [book] saves, or null while one could be missing: [book] cannot be judged, or a place did not open.
      * Unlike [KeyringStore.keys] it keeps a phone key whose fingerprint a saved key shares, because that one may be at another account.

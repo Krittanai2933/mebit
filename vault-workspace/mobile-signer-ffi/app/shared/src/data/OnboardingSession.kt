@@ -205,7 +205,8 @@ class OnboardingSession(
      * Penpot 1.4.2: re-derives the key just created from the same words with [passphrase], during first setup only, and
      * replaces the saved copy through the single write point. An empty passphrase gives the original key back. The words
      * do not change, but the new key has not been checked, so Verify Words runs again, and its address type waits for the
-     * user's confirm again. A failed Replace leaves the earlier copy on the phone, which [proveSavedCopy] catches at App Lock.
+     * user's confirm again. A failed Replace leaves the earlier copy on the phone, which [proveSavedCopy] catches at the first key's App Lock
+     * and [keptOnPhone] before any wallet is made from the key.
      */
     fun changeNewKeyPassphrase(passphrase: String) {
         lastError = null
@@ -542,6 +543,15 @@ class OnboardingSession(
     /** Tries a save that failed again, for example when the app comes back to the foreground. Does nothing unless one is pending. */
     fun flushPendingSave() {
         if (pendingSave) persist()
+    }
+
+    /**
+     * Whether the copy on the phone holds this key, after one more try of a save that failed. It does not when the key's first save
+     * failed, nor after a failed passphrase Replace. A wallet made from such a key would outlive it, so none is made.
+     */
+    internal fun keptOnPhone(): Boolean {
+        flushPendingSave()
+        return vaultsOwner() == fingerprint
     }
 
     /**

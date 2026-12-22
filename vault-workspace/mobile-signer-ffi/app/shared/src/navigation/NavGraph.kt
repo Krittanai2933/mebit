@@ -84,6 +84,7 @@ import com.mebit.app.data.Replacement
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.StartNotice
+import com.mebit.app.data.VaultCreate
 import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultRemoval
 import com.mebit.app.data.VaultSend
@@ -255,7 +256,7 @@ internal fun MebitNavHost(
     val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, wallets::guardKeys, openLink = openLink, scan = scan) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
-    val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults) }
+    val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults, notKept = wallets::notKept) }
     // The key or wallet the rename sheet is open for.
     var naming by remember { mutableStateOf<NameTarget?>(null) }
     val quotes = remember { liveQuoteCache() }
@@ -900,12 +901,17 @@ internal fun MebitNavHost(
                         draft = createDraft,
                         keys = keyring.keys,
                         onCreate = { plan ->
-                            val made = createDraft.create(plan)
-                            if (made == null) {
-                                navigate(MovieRoute.T18BackendError)
-                            } else {
-                                vaultDraft.noteCreated(made)
-                                land(stackAfterCreate(backStack))
+                            when (val made = createDraft.create(plan)) {
+                                is VaultCreate.Made -> {
+                                    vaultDraft.noteCreated(made.vault)
+                                    land(stackAfterCreate(backStack))
+                                    null
+                                }
+                                is VaultCreate.KeyNotSaved -> notSavedText(made.key.session.notSavedBecause)
+                                VaultCreate.Refused -> {
+                                    navigate(MovieRoute.T18BackendError)
+                                    null
+                                }
                             }
                         },
                         onBack = onBack,
