@@ -13,6 +13,7 @@ import com.mebit.app.navigation.WalletGateState
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
+import com.mebit.ffi.signer.MobileSignerException
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.WalletKind
 import kotlinx.coroutines.runBlocking
@@ -56,7 +57,16 @@ class ForgetKeepsOldGuardTest {
         override fun toString() = name
     }
 
+    private fun File.text() = FakePlainFile().also(mark).text
+
     private val line = "$fp $SIGNED_TXID 900\n"
+
+    /** A fee bump and a cancel of the record's payment in the file. */
+    private val chains = listOf("", "* damaged\n", "* damaged\n$fp cleared\n").flatMap { head ->
+        listOf("bump" to "", "cancel" to " cancel").map { (name, mark) ->
+            File("${head.replace('\n', ' ')}$name", stopsTheKey = true) { it.text = "$head$fp $OTHER_SIGNED_TXID 950 $OTHER_SIGNED_HEX $SIGNED_TXID$mark\n" }
+        }
+    }
 
     /** The files the strict move refuses, each of which kept a user on the recovery screen. */
     private val damagedFiles = listOf(
@@ -236,6 +246,174 @@ class ForgetKeepsOldGuardTest {
             assertEquals(1, run.posts.size, story)
             run.launch()
             assertNull(if (jadeClears) run.jadeChain().unconfirmedSend else run.phoneChain().unconfirmedSend, "a restart brings nothing back, $story")
+        }
+    }
+
+    // One damage is one question and one payment is one question, for whichever wallet of the words asks first and wherever the app dies.
+    @Test
+    fun aForgetOverADamagedFileAsksOnceAboutTheDamageAndOnceAboutThePayment(): Unit = runBlocking {
+        val files = damagedFiles.filter { it.named } + filesThatTakeIt.filter { it.text().orEmpty().startsWith("* damaged") && fp !in it.text().orEmpty() }
+        for (jadeAsks in listOf(false, true)) for (restarts in 0 until 32) eachWay(files) { name, way, _, run ->
+            val story = "$name, jadeAsks=$jadeAsks, restarts=${restarts.toString(2)}"
+            suspend fun between(step: Int) { if (restarts shr step and 1 == 1) run.launch() }
+            suspend fun asks(): GuardExits = if (jadeAsks) run.jadeChain() else run.phoneChain()
+            assertTrue(run.erase(way), story)
+            between(0)
+            run.wordsBack()
+            between(1)
+            assertEquals(DamagedGuard, asks().unconfirmedSend, story)
+            assertTrue(asks().clearUnconfirmedSend(DamagedGuard), story)
+            between(2)
+            run.assertNothingGoes(story)
+            val older = assertIs<UnconfirmedSend>(asks().unconfirmedSend, story)
+            assertEquals(SIGNED_TXID, older.txid, story)
+            assertTrue(asks().clearUnconfirmedSend(older), story)
+            between(3)
+            assertNull(asks().unconfirmedSend, "no third question, $story")
+            between(4)
+            val (phoneWallet, jadeWallet) = run.app.singleSigs.all.single { it.fingerprint == fp } to run.app.hardware.all.single()
+            assertFalse(if (jadeAsks) run.app.pay(phoneWallet) else run.app.pay(jadeWallet), "the other wallet of the words has its own damage to clear, $story")
+            assertFalse(run.app.pay(run.app.singleSigs.all.single { it.fingerprint == otherFp }), "the other key, $story")
+            assertTrue(if (jadeAsks) run.app.pay(jadeWallet) else run.app.pay(phoneWallet), story)
+            assertEquals(listOf<String?>(null), clearAll(if (jadeAsks) run.phoneChain() else run.jadeChain(), story), "the other wallet's one question, $story")
+        }
+    }
+
+    @Test
+    fun theDamageDoesNotComeBackWhenTheHistorySettlesTheOlderPayment(): Unit = runBlocking {
+        for (jadeAsks in listOf(false, true)) eachWay(damagedFiles.filter { it.named }) { name, way, _, run ->
+            val story = "$name, jadeAsks=$jadeAsks"
+            suspend fun asks(): GuardExits = if (jadeAsks) run.jadeChain() else run.phoneChain()
+            assertTrue(run.erase(way), story)
+            run.wordsBack()
+            assertTrue(asks().clearUnconfirmedSend(DamagedGuard), story)
+            run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 0u, null))
+            assertNull(asks().unconfirmedSend, story)
+            run.launch()
+            assertNull(asks().unconfirmedSend, "after a restart, $story")
+        }
+    }
+
+    // A tap that lands late, from a screen that still shows the damage, answers that question and no other.
+    @Test
+    fun aLateOrRepeatedClearOfTheDamageDropsNoPaymentAndFreesNoOtherWallet(): Unit = runBlocking {
+        eachWay(damagedFiles.filter { it.named }) { story, way, _, run ->
+            assertTrue(run.erase(way), story)
+            run.wordsBack()
+            val late = run.phoneChain()
+            assertTrue(run.phoneChain().clearUnconfirmedSend(DamagedGuard), story)
+            val text = run.phone.guards.text
+            repeat(3) { assertTrue(late.clearUnconfirmedSend(DamagedGuard), story) }
+            assertEquals(text, run.phone.guards.text, "a repeat changes nothing, $story")
+            assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(late.unconfirmedSend, story).txid, story)
+            run.assertNothingGoes(story)
+            assertEquals(listOf<String?>(SIGNED_TXID), clearAll(late, story), story)
+
+            run.app.next = SIGNED_TXID to SIGNED_HEX
+            run.app.post = { throw MobileSignerException.BroadcastUnknown("timeout") }
+            assertFalse(run.app.pay(run.app.singleSigs.all.single { it.fingerprint == fp }), story)
+            assertTrue(late.clearUnconfirmedSend(DamagedGuard), story)
+            assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(run.phoneChain().unconfirmedSend, "the wallet's own payment after it, $story").txid, story)
+            assertEquals(DamagedGuard, run.jadeChain().unconfirmedSend, story)
+            assertEquals(DamagedGuard, run.phoneChain(otherFp).unconfirmedSend, story)
+        }
+    }
+
+    // The clear is two writes, the wallet's line and its key's, so the app can die or the disk fill between them.
+    @Test
+    fun aClearCutShortBetweenItsTwoWritesKeepsTheOlderPayment(): Unit = runBlocking {
+        for (restarts in listOf(false, true)) eachWay(damagedFiles.filter { it.named }) { name, way, _, run ->
+            val story = "$name, restarts=$restarts"
+            assertTrue(run.erase(way), story)
+            run.wordsBack()
+            val wallet = run.phoneChain()
+            val writes = run.phone.guards.writes
+            run.phone.guards.onRead = { run.phone.guards.failWrite = run.phone.guards.writes > writes }
+            assertFalse(wallet.clearUnconfirmedSend(DamagedGuard), "it could not finish, $story")
+            assertEquals(writes + 2, run.phone.guards.writes, story)
+            run.phone.guards.onRead = {}
+            run.phone.guards.failWrite = false
+            if (restarts) run.launch()
+            run.assertNothingGoes(story)
+            assertTrue(SIGNED_TXID in clearAll(run.phoneChain(), story), story)
+            assertTrue(run.app.pay(run.app.singleSigs.all.single { it.fingerprint == fp }), story)
+        }
+    }
+
+    // A fee bump or a cancel names the payment it replaces, so its line stops all the record's payment would.
+    @Test
+    fun aChainThatReplacedTheRecordsPaymentCountsAsHoldingIt(): Unit = runBlocking {
+        for (restarts in listOf(false, true)) eachWay(chains) { name, way, file, run ->
+            val story = "$name, restarts=$restarts"
+            val before = run.phone.guards.text
+            assertTrue(run.erase(way), story)
+            assertEquals(before, run.phone.guards.text, "the chain is not rewritten, $story")
+            if (restarts) run.launch()
+            run.wordsBack()
+            run.assertNothingGoes(story)
+            for (wallet in listOf(run.phoneChain(), run.jadeChain())) {
+                if (wallet.unconfirmedSend == DamagedGuard) assertTrue(wallet.clearUnconfirmedSend(DamagedGuard), story)
+                val held = assertIs<UnconfirmedSend>(wallet.unconfirmedSend, story)
+                assertEquals(OTHER_SIGNED_TXID to listOf(SIGNED_TXID), held.txid to held.replaces, story)
+                assertEquals("cancel" in file.name, held.holdsCancel, story)
+            }
+            run.assertNothingGoes(story)
+            val wasDamaged = before!!.startsWith("*")
+            assertEquals(listOf<String?>(OTHER_SIGNED_TXID), clearAll(run.jadeChain(), story), story)
+            if (wasDamaged) run.launch()
+            assertNull(run.phoneChain().unconfirmedSend, "one clear settles the whole chain, $story")
+        }
+    }
+
+    // Only a block settles a chain that holds a cancel, so the payment it cancels must not settle it from the mempool either.
+    @Test
+    fun aHistoryThatListsTheRecordsPaymentSettlesABumpAtOnceAndACancelOnlyInABlock(): Unit = runBlocking {
+        eachWay(chains.filterNot { it.text()!!.startsWith("*") }) { story, way, file, run ->
+            assertTrue(run.erase(way), story)
+            run.wordsBack()
+            run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 0u, null))
+            assertEquals("cancel" in file.name, run.phoneChain().unconfirmedSend != null, story)
+            run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 1u, 1_000uL))
+            assertNull(run.phoneChain().unconfirmedSend, story)
+        }
+    }
+
+    // The strict move drops the record's copy, so a launch may count the chain and then the chain alone must carry the stop.
+    @Test
+    fun aLaunchAndAnImportTakeAChainAsTheRecordsPayment(): Unit = runBlocking {
+        for (way in listOf(Way.BrokenKey, Way.OpenKey)) for (file in chains) {
+            val story = "$way, $file"
+            val run = ready(way, file)
+            val before = run.phone.guards.text
+            if (way == Way.BrokenKey) run.app.importKey(1) // refused while the record holds a payment the file does not
+            assertTrue(run.app.wallets.listed.any { it.session.fingerprint == fp }, "the key is in, $story")
+            run.app.addSingleSig(fp)
+            run.app.addHardware(WalletKind.JADE, fp, AddressType.TAPROOT)
+            if (way == Way.OpenKey) assertFalse(SIGNED_TXID in run.phone.shelf.places.getValue(Place.parse(3)!!).writes.last().bytes.decodeToString(), "the record is saved without its copy, $story")
+            repeat(2) {
+                run.assertNothingGoes(story)
+                assertEquals(before, run.phone.guards.text, story)
+                run.launch()
+            }
+            assertTrue(OTHER_SIGNED_TXID in clearAll(run.phoneChain(), story), story)
+        }
+    }
+
+    // The other way round says nothing about the record's payment, which may be a later one, so the record stays.
+    @Test
+    fun aRecordWhosePaymentIsTheNewerOneIsNotErased(): Unit = runBlocking {
+        for (head in listOf("", "* damaged\n", "* damaged\n$fp cleared\n")) for (broken in listOf(false, true)) {
+            val story = "${head.trim()} broken=$broken"
+            val run = Run()
+            run.launch()
+            run.app.importKey(9)
+            run.record(place = 3, words = if (broken) 5 else 1, claims = 1, txid = OTHER_SIGNED_TXID)
+            run.phone.guards.text = "$head$fp $SIGNED_TXID 900 $SIGNED_HEX\n"
+            val before = run.phone.guards.text
+            run.launch()
+            assertFalse(run.erase(if (broken) Way.BrokenKey else Way.OpenKey), story)
+            assertTrue(run.held(3), story)
+            assertEquals(before, run.phone.guards.text, story)
         }
     }
 
