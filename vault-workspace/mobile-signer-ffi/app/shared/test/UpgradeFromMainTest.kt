@@ -109,6 +109,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
         val singleSigs = SingleSigWallets(
             book,
             phoneKeys = { wallets.listed },
+            notKept = wallets::notKept,
             payments = wallets.payments,
             guardKeys = wallets::guardKeys,
             core = DescribedCore(

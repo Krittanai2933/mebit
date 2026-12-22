@@ -240,7 +240,7 @@ class UnsavedKeyWalletTest {
     private fun Rig.returns(how: LockSetAgain) {
         if (how == LockSetAgain.Seen) app.wallets.lockRead(lockPresent = false) else phone.shelf.probe = StoreProbe.KeyGone
         app.wallets.lockRead(lockPresent = true)
-        phone.shelf.probe = null // the first try made the store's new key, so the probe finds nothing wrong from here on
+        phone.shelf.probe = null // the first try made the store's new key, so the probe finds nothing wrong from here on, though the copy is dead
     }
 
     /** The store works again: the next save lands, and that copy opens. */
@@ -318,13 +318,13 @@ class UnsavedKeyWalletTest {
 
         rig.refuse()
         rig.returns(LockSetAgain.Seen)
-        assertFalse(rig.key.session.keptOnPhone())
+        assertFalse(rig.key.session.keptOnPhone)
         rig.refuse(null)
         rig.key.session.markAppLockEnabled()
         rig.refuse()
         rig.key.session.markBackupConfirmed()
         assertTrue(rig.key.session.lastSaveFailed, "an ordinary save is owed again")
-        assertTrue(rig.key.session.keptOnPhone(), "but the copy of the save before it opens")
+        assertTrue(rig.key.session.keptOnPhone, "but the copy of the save before it opens")
     }
 
     @Test
@@ -361,8 +361,8 @@ class UnsavedKeyWalletTest {
         val session = OnboardingSession(newKey = { _, _, _ -> SoftwareAccountKey(wordsOfKey(7), JADE_KEY, "tpub-memory", TESTNET_MULTISIG_ACCOUNT) })
         session.generateThisDevice()
         assertTrue(session.fingerprint.isNotEmpty())
-        assertFalse(session.keptOnPhone())
-        assertFalse(OnboardingSession().keptOnPhone(), "nor one with no key at all")
+        assertFalse(session.keptOnPhone)
+        assertFalse(OnboardingSession().keptOnPhone, "nor one with no key at all")
     }
 
     /** An older build kept the pay-twice guard in the key's record, and the guard file cannot take it, so no save of the record may land. */
@@ -419,7 +419,7 @@ class UnsavedKeyWalletTest {
         // The key can stop being kept between two taps, here because another instance of the app forgot it. The wallet is there by then.
         rig.stored.erase()
         rig.key.session.markAppLockEnabled()
-        assertFalse(rig.key.session.keptOnPhone())
+        assertFalse(rig.key.session.keptOnPhone)
         assertEquals(first, draft.create(plan), "a wallet already made stays made")
         assertEquals(after, rig.book(), "the later taps wrote nothing")
         assertEquals("vault_1", assertIs<VaultCreate.Made>(first).vault.id, "the refused taps used up no number")

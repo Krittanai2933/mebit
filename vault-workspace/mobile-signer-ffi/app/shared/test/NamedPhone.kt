@@ -1,6 +1,7 @@
 package com.mebit.app.data
 
 import com.mebit.app.Place
+import com.mebit.app.SecureShelf
 import com.mebit.app.feature.send.WalletChoice
 import com.mebit.app.feature.send.walletChoices
 import com.mebit.app.navigation.Boot
@@ -43,8 +44,11 @@ private fun fakeReview(psbt: String) = SpendReview(psbt, "d".repeat(64), listOf(
  * A phone whose secret store, saved book, guard files and pairings outlive the process. [open] starts the app on them, past the owner
  * check when it asks for one, wired as WalletGate and NavGraph wire it. The derivation and the core are fakes, so any made-up key works.
  */
-internal class NamedPhone {
+internal class NamedPhone(over: (FakeShelf) -> SecureShelf = { it }) {
     val shelf = FakeShelf()
+
+    /** The store the app sees: [shelf], or a phone's own rules over it. */
+    val store: SecureShelf = over(shelf)
     val book = FakeVaultsStorage()
     val guards = FakePlainFile()
     val vaultGuards = FakePlainFile()
@@ -79,7 +83,7 @@ internal class NamedApp(private val phone: NamedPhone) {
     )
 
     val wallets: Wallets = Wallets(
-        phone.shelf,
+        phone.store,
         payments = PendingPayments(phone.guards),
         vaultPayments = PendingPayments(phone.vaultGuards),
         forgetBook = { phone.book.delete() },
@@ -97,6 +101,7 @@ internal class NamedApp(private val phone: NamedPhone) {
     val singleSigs = SingleSigWallets(
         book,
         phoneKeys = { wallets.listed },
+        notKept = wallets::notKept,
         payments = wallets.payments,
         guardKeys = wallets::guardKeys,
         describe = ::fakeDescribe,

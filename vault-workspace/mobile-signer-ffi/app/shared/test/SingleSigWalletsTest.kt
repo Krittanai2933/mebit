@@ -82,6 +82,7 @@ class SingleSigWalletsTest {
         val singleSigs = SingleSigWallets(
             book = book,
             phoneKeys = { wallets.listed },
+            notKept = wallets::notKept,
             payments = wallets.payments,
             guardKeys = wallets::guardKeys,
             core = core,
@@ -220,7 +221,7 @@ class SingleSigWalletsTest {
         val unreadStorage = FakeVaultsStorage().apply { unreadable = true }
         val unreadBook = SavedVaults(unreadStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) })
         unreadBook.edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET)) }
-        val unreadSingleSigs = SingleSigWallets(unreadBook, phoneKeys = { emptyList() })
+        val unreadSingleSigs = SingleSigWallets(unreadBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT)
         assertEquals(
             SingleSigAdd.NotSaved,
             unreadSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT)),
@@ -239,7 +240,7 @@ class SingleSigWalletsTest {
                 sync()
                 edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET)) }
             }
-            val badSingleSigs = SingleSigWallets(badBook, phoneKeys = { emptyList() })
+            val badSingleSigs = SingleSigWallets(badBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT)
             assertEquals(SingleSigAdd.NotSaved, badSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT)), "$label: stale duplicate")
             assertEquals(SingleSigAdd.NotSaved, badSingleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)), "$label: valid key")
             assertEquals(emptyList(), badBook.current.singleSigs, label)
@@ -251,7 +252,7 @@ class SingleSigWalletsTest {
         failStorage.failWrite = true
         assertEquals(
             SingleSigAdd.NotSaved,
-            SingleSigWallets(failBook, phoneKeys = { emptyList() }).add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)),
+            SingleSigWallets(failBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT).add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)),
         )
         assertEquals(emptyList(), failBook.current.singleSigs)
 
@@ -262,7 +263,7 @@ class SingleSigWalletsTest {
 
         val unsyncedBook = SavedVaults(sharedStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) })
         assertEquals(emptyList(), unsyncedBook.current.hardware, "memory has not synced yet")
-        val unsyncedSingleSigs = SingleSigWallets(unsyncedBook, phoneKeys = { emptyList() })
+        val unsyncedSingleSigs = SingleSigWallets(unsyncedBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT)
         assertEquals(
             SingleSigAdd.Duplicate(hw.name),
             unsyncedSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT, PUBLIC_FINGERPRINT.uppercase())),

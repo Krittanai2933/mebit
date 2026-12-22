@@ -645,7 +645,7 @@ class NavHostIosTest {
             screen.tap("cta_create_vault")
             screen.settle()
             assertTrue("screen_vault/review" in screen.tags(), "Review stays open: ${screen.tags()}")
-            assertEquals("ยังไม่ได้สร้างกระเป๋า · บันทึกกุญแจ “มือถือของฉัน” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่", screen.text("error"))
+            assertEquals("ยังสร้างไม่ได้ · บันทึกกุญแจ “มือถือของฉัน” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่", screen.text("error"))
             assertEquals(emptyList(), phone.book.current.vaults)
         }
 
@@ -692,15 +692,17 @@ class NavHostIosTest {
         val store = phone.shelf.places.getValue(Place.FIRST)
         store.write = WriteResult.Unavailable(Why.TryLater)
         phone.wallets.lockRead(lockPresent = false)
-        val screen = Screen(phone, Stop(MovieRoute.ChooseKey, Place.FIRST))
+        val screen = Screen(phone, Stop(MovieRoute.ChooseKey, Place.FIRST), height = 640)
         screen.tap("cta_choose_key_next")
         screen.tap("cta_single_sig_create")
         screen.until("error")
-        assertEquals("ยังไม่ได้สร้างกระเป๋า · บันทึกกุญแจ “มือถือของฉัน” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่", screen.text("error"))
+        assertEquals("ยังสร้างไม่ได้ · บันทึกกุญแจ “มือถือของฉัน” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่", screen.text("error"))
         assertEquals(emptyList(), phone.book.current.singleSigs)
+        screen.settle()
+        for (tag in listOf("error", "cta_single_sig_create")) assertTrue(screen.inView(tag), "$tag is in view on a small screen")
+        assertTrue(screen.top("error") < screen.top("cta_single_sig_create"), "the line is over the button")
 
         store.write = null
-        screen.settle()
         screen.tap("cta_single_sig_create")
         screen.until("screen_vault/single-sig-created")
         screen.close()
