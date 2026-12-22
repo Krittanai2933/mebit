@@ -76,7 +76,7 @@ internal fun vaultsService(network: KeyNetwork): String = network.alias(SERVICE)
 private val Slot.book: String get() = if (this == Slot.A) "book.a" else "book.b"
 
 /** The saved vaults in the Keychain, kept as the wallet is: add then delete across two named accounts, never SecItemUpdate and never a listing, for the reasons in `KeychainShelf`. */
-internal class KeychainVaults(private val service: String) : VaultsStorage {
+internal class KeychainVaults(private val service: String, private val newest: NewestCopy) : VaultsStorage {
     private val lock = NSLock()
 
     /** The context the wallet's owner check just passed, which is what lets a read show no second sheet. */
@@ -102,7 +102,7 @@ internal class KeychainVaults(private val service: String) : VaultsStorage {
         current = when (held.size) {
             0 -> null
             1 -> held.keys.single()
-            else -> pickNewest(Slot.entries.associateWith { creationDate(service, it, context) }).also { delete(service, it.other) }
+            else -> (newest.slot() ?: pickNewest(Slot.entries.associateWith { creationDate(service, it, context) })).also { delete(service, it.other) }
         }
         current?.let { held.getValue(it) }.orEmpty()
     }
@@ -115,12 +115,12 @@ internal class KeychainVaults(private val service: String) : VaultsStorage {
             delete(service, slot)
             added = add(service, slot, bytes)
         }
-        if (added == errSecSuccess) {
-            delete(service, slot.other)
+        val saved = added == errSecSuccess && settledOn(slot, newest::note) { delete(service, it) }
+        if (saved) {
             current = slot
             emptied = false
         }
-        added == errSecSuccess
+        saved
     }
 
     override fun delete(): Boolean = locked {
@@ -154,7 +154,7 @@ internal class KeychainVaults(private val service: String) : VaultsStorage {
 }
 
 /** One per network and process, so every caller of a network shares its lock. The wallet shelf hands its owner check to its own network's book. */
-internal val keychainVaults: Map<KeyNetwork, KeychainVaults> = listOf(KeyNetwork.TEST, KeyNetwork.MAIN).associateWith { KeychainVaults(vaultsService(it)) }
+internal val keychainVaults: Map<KeyNetwork, KeychainVaults> = listOf(KeyNetwork.TEST, KeyNetwork.MAIN).associateWith { KeychainVaults(vaultsService(it), NewestCopy(it, "book-copy")) }
 
 /** The Keychain store of [network]'s saved vaults. */
 @Composable

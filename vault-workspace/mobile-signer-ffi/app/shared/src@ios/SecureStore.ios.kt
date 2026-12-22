@@ -159,6 +159,8 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
 
     private val stores: Map<Place, SecureStore> = Place.all.associateWith { KeychainPlace(it) }
 
+    private val newest: Map<Place, NewestCopy> = Place.all.associateWith { NewestCopy(network, "wallet-copy-${it.number}") }
+
     /** Application Support/mebit/wallet-marker (testnet) or mebit/main/wallet-marker. Application Support is in backups, which the reinstall rule needs. */
     private val markerFile =
         (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String) + "/mebit/" + markerName(network)
@@ -222,7 +224,8 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
         val result = slotsOutcome(reads) {
             // Two copies mean a write's delete did not happen, so the older copy is deleted here, best effort. The counter does not
             // advance: both copies are this process's own writer's, and advancing would give that writer a false Conflict.
-            pickNewest(Slot.entries.associateWith { creationDate(service, place.account(it), context) }).also { delete(service, place.account(it.other)) }
+            val slot = newest.getValue(place).slot() ?: pickNewest(Slot.entries.associateWith { creationDate(service, place.account(it), context) })
+            slot.also { delete(service, place.account(it.other)) }
         }
         reads.values.forEach { if (it !== result) (it as? ReadResult.Bytes)?.bytes?.fill(0) }
         return result
@@ -247,7 +250,7 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
             val status = if (mode == WriteMode.Create) {
                 createInBothSlots({ add(service, place.account(it), bytes) }, { delete(service, place.account(it)) })
             } else {
-                replaceInFreeSlot(service, place, bytes)
+                replaceInFreeSlot(service, place, bytes, newest.getValue(place))
             }
             // An add that succeeded advances even if its delete of the other slot failed, because the phone did change.
             writeRefusal(status, mode, passcodeSet()) ?: WriteResult.Written(copy.advance())
@@ -345,15 +348,15 @@ private fun creationDate(service: String, account: String, context: LAContext): 
 
 /**
  * A Replace: adds [bytes] to the slot [slotToAdd] names, moving on while an add answers duplicate, and returns the last add's status,
- * then deletes the other slot, which held the copy this one replaces, best effort. Never SecItemUpdate, which may prompt
+ * then deletes the other slot, which held the copy this one replaces ([settledOn]). Never SecItemUpdate, which may prompt
  * for an item with this access control.
  */
-private tailrec fun replaceInFreeSlot(service: String, place: Place, bytes: ByteArray, taken: Set<Slot> = emptySet()): Int {
+private tailrec fun replaceInFreeSlot(service: String, place: Place, bytes: ByteArray, newest: NewestCopy, taken: Set<Slot> = emptySet()): Int {
     val slot = slotToAdd(taken) ?: return errSecDuplicateItem
     val added = add(service, place.account(slot), bytes)
-    if (added == errSecDuplicateItem) return replaceInFreeSlot(service, place, bytes, taken + slot)
-    if (added == errSecSuccess) delete(service, place.account(slot.other))
-    return added
+    if (added == errSecDuplicateItem) return replaceInFreeSlot(service, place, bytes, newest, taken + slot)
+    if (added != errSecSuccess) return added
+    return if (settledOn(slot, newest::note) { delete(service, place.account(it)) }) errSecSuccess else errSecNotAvailable
 }
 
 /** Adds [bytes] as [account] under the access control, without copying them: the caller zeroes its array afterwards. */
@@ -495,12 +498,40 @@ internal fun createInBothSlots(add: (Slot) -> Int, delete: (Slot) -> Unit): Int 
     return errSecSuccess
 }
 
+/**
+ * Which of two slots took the last write that finished, kept in a plain file because the Keychain orders its items by the phone clock only
+ * and the user can move that. The file holds the slot's name, no secret. Read only while both slots hold a copy.
+ */
+internal class NewestCopy(network: KeyNetwork, name: String) {
+    private val path = (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String) + "/mebit/" + network.folder(name)
+    private val file = plainFile(path)
+
+    fun note(slot: Slot): Boolean =
+        NSFileManager.defaultManager.createDirectoryAtPath(path.substringBeforeLast('/'), withIntermediateDirectories = true, attributes = null, error = null) && file.write(slot.name)
+
+    /** Null when nothing was noted, or it cannot be read. */
+    fun slot(): Slot? = Slot.entries.firstOrNull { it.name == file.read() }
+}
+
+/**
+ * Ends a write that added its copy to [slot]: [note]s that slot as the newest, then [delete]s the older copy. True when the next launch is
+ * sure to read the new copy, because it is noted or alone. Else the new copy goes again, best effort, and the write must answer that it
+ * failed. A crash before the note leaves two copies and a write that never answered, so either copy is right then.
+ */
+internal fun settledOn(slot: Slot, note: (Slot) -> Boolean, delete: (Slot) -> Int): Boolean {
+    val noted = note(slot)
+    val left = delete(slot.other)
+    if (noted || left == errSecSuccess || left == errSecItemNotFound) return true
+    delete(slot)
+    return false
+}
+
 /** The slot a Replace adds to, given the slots whose add answered duplicate: the first not taken, or null when there is none. */
 internal fun slotToAdd(taken: Set<Slot>): Slot? = Slot.entries.firstOrNull { it !in taken }
 
 /**
  * What a read of both slots answers. One slot with bytes holds the wallet. Two (a write's add whose delete did not happen) go
- * to [newest], which reads the creation dates, so that read happens on this rare path only. With none it is NotFound when
+ * to [newest], which may read the creation dates, so that read happens on this rare path only. With none it is NotFound when
  * both slots found nothing, else the first slot's other answer, so a refusal is never taken for a missing wallet.
  */
 internal fun slotsOutcome(reads: Map<Slot, ReadResult>, newest: () -> Slot): ReadResult {
@@ -515,8 +546,9 @@ internal fun slotsOutcome(reads: Map<Slot, ReadResult>, newest: () -> Slot): Rea
 
 /**
  * The slot whose copy was added last, from each slot's creation date in seconds. A date that could not be read loses to any
- * that could, and a tie goes to A, so two copies always settle to one. Both copies are the same wallet and differ at most in
- * its flags and its payment of unknown outcome, so a wrong pick (a clock moved back between the two adds) loses only those.
+ * that could, and a tie goes to A, so two copies always settle to one. Only for copies no [NewestCopy] speaks for, which a build before
+ * it left or a write that never answered: a clock moved back between the two adds makes the pick wrong, and the copies may differ in the
+ * passphrase, so in the key.
  */
 internal fun pickNewest(dates: Map<Slot, Double?>): Slot =
     Slot.entries.filter { it in dates }.maxBy { dates[it] ?: Double.NEGATIVE_INFINITY }
