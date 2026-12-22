@@ -35,6 +35,7 @@ import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
+import com.mebit.ffi.signer.generateSoftwareMultisigKey
 import com.mebit.ffi.signer.hotAccountXpub
 import com.mebit.ffi.signer.hotReceiveAddress
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -605,6 +606,75 @@ class NavHostIosTest {
         // The tab bar belongs to the wallet screens and is hidden inside a create step, so only what the step itself shows is compared.
         suspend fun step(route: MovieRoute) = shows(phone, route).filterNot { it.startsWith("tab_") }
         assertEquals(step(MovieRoute.HardwareHome), step(MovieRoute.HardwareReadKey), "there is no device to read")
+    }
+
+    /** The create wizard from its first screen to Review, with the 2-of-3 of the phone key and [others] picked. */
+    private suspend fun review(phone: Phone, others: List<SavedKey>): Screen {
+        phone.book.edit { it.copy(keys = others) }
+        val own = assertNotNull(phone.wallets.at(Place.FIRST).session.ownKey())
+        return Screen(phone, Stop(MovieRoute.Policy, Place.FIRST)).apply {
+            tap("cta_policy_next")
+            (listOf(own) + others).forEach { tap("pick_${it.id}") }
+            tap("cta_choose_next")
+            tap("cta_script_next")
+            until("screen_vault/review")
+            settle()
+        }
+    }
+
+    // Issue #29: a wallet of a key this phone holds in memory only would outlive the key.
+    @Test
+    fun reviewStaysOpenAndSaysSoForAKeyThePhoneDidNotSaveAndTheNextTapMakesTheWallet(): Unit = runBlocking {
+        val phone = Phone()
+        val store = phone.shelf.places.getValue(Place.FIRST)
+        store.write = WriteResult.Unavailable(Why.Other)
+        val session = phone.wallets.at(Place.FIRST).session
+        session.restoreFromWords(PUBLIC_WORDS_12)
+        session.endFirstSetup()
+        assertEquals(SaveState.NotSaved, session.saved)
+        phone.book.sync()
+
+        val screen = review(phone, otherPhones())
+        assertFalse("error" in screen.tags(), "no line before a tap")
+        repeat(2) {
+            screen.tap("cta_create_vault")
+            screen.settle()
+            assertTrue("screen_vault/review" in screen.tags(), "Review stays open: ${screen.tags()}")
+            assertEquals("บันทึกกุญแจไว้ในเครื่องไม่สำเร็จ · จด 24 คำไว้ให้ดี", screen.text("error"))
+            assertEquals(emptyList(), phone.book.current.vaults)
+        }
+
+        // The line names the reason of the last try, which can change between taps.
+        store.write = WriteResult.Unavailable(Why.NoScreenLock)
+        screen.tap("cta_create_vault")
+        screen.settle()
+        assertEquals("ยังไม่ได้บันทึกกุญแจไว้ในเครื่อง · ตั้งรหัสล็อกหน้าจอ แล้วเปิดแอปอีกครั้ง", screen.text("error"))
+
+        store.write = null
+        screen.doubleTap("cta_create_vault")
+        screen.until("cta_open_vaults")
+        screen.close()
+        val made = phone.book.current.vaults.single()
+        val (_, later) = phone.relaunch()
+        later.book.sync()
+        assertEquals(listOf(made), later.book.current.vaults)
+        assertEquals(listOf(PUBLIC_FINGERPRINT), later.wallets.listed.map { it.session.fingerprint }, "with its key")
+    }
+
+    @Test
+    fun reviewOpensTheErrorScreenForKeysTheCoreRefuses(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        val screen = review(phone, listOf(otherPhones().first(), JADE)) // JADE's xpub is made up
+        screen.tap("cta_create_vault")
+        screen.until("screen_critical/t18")
+        screen.close()
+        assertEquals(emptyList(), phone.book.current.vaults)
+    }
+
+    /** Two keys of other phones, real ones, because this host reads them with the real core. */
+    private fun otherPhones(): List<SavedKey> = (1..2).map { n ->
+        val key = generateSoftwareMultisigKey("", KeyNetwork.TEST, n.toUInt())
+        SavedKey("key_${n}_${key.masterFingerprint}", "Phone $n", key.masterFingerprint, key.xpub, key.derivationPath, KeySourceLabel.MebitOther, verified = true)
     }
 }
 

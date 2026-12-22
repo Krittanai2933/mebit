@@ -155,13 +155,18 @@ internal class NamedApp(private val phone: NamedPhone) {
     fun accountKey(fingerprint: String, type: AddressType) = HwAccountKey("tpub-$fingerprint-${type.name}", fingerprint, oneKeyPath(type, KeyNetwork.TEST))
 
     /** The create wizard over [book], as NavGraph makes one for each run of it. */
-    fun wizard() = CreateWalletDraft(book, ::fakeMultisigAddress, ::fakeDescribe)
+    fun wizard() = CreateWalletDraft(book, ::fakeMultisigAddress, ::fakeDescribe, notKept = wallets::notKept)
+
+    /** The 2-of-3 of [keys] on Review, picked in [draft]. */
+    fun planOf(keys: List<SavedKey>, draft: CreateWalletDraft): ReadyPlan {
+        keys.forEach { draft.toggle(it.id, keys) }
+        return assertNotNull(draft.ready(keys), "three confirmed keys")
+    }
 
     /** A 2-of-3 of [keys], made by the create wizard. */
     fun addVault(keys: List<SavedKey> = keyring.keys.filter { it.verified }.take(3)): CreatedVault {
         val draft = wizard()
-        keys.forEach { draft.toggle(it.id, keys) }
-        return assertNotNull(draft.create(assertNotNull(draft.ready(keys), "three confirmed keys"))).also { vaults.noteCreated(it) }
+        return assertIs<VaultCreate.Made>(draft.create(planOf(keys, draft))).vault.also { vaults.noteCreated(it) }
     }
 
     fun fingerprintAt(key: NameTarget.PhoneKey): String = wallets.at(key.place).session.fingerprint
