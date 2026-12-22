@@ -112,6 +112,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
             core = DescribedCore(
                 snapshot = { _, n -> HotWalletSnapshot("tb1qreceive", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
+                detail = { _, _, _ -> null },
                 postHex = { _, _, _ ->
                     posts++
                     HotSendResult(SIGNED_TXID)

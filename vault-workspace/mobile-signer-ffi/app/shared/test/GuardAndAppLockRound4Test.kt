@@ -111,6 +111,7 @@ class GuardAndAppLockRound4Test {
         val core = DescribedCore(
             snapshot = { _, net -> HotWalletSnapshot("tb1q", 80_000uL, 75_000uL, net, HotScan.COMPLETE) },
             history = { _, _ -> emptyList() },
+            detail = { _, _, _ -> null },
             lastReceive = { _, _ -> "tb1q" },
             postHex = { _, hex, txid -> posts += hex; HotSendResult(txid) },
         )
