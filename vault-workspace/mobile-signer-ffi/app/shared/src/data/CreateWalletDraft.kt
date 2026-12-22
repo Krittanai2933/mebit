@@ -86,12 +86,12 @@ data class SamePhrase(val picked: SavedKey, val blocked: SavedKey) {
  * [preset] and [picks] are kept while [signing] is single-sig, so a switch back loses nothing.
  */
 class CreateWalletDraft(
+    /** [Wallets.notKept]. No default, because a caller that left it out would make wallets that outlive their key. */
+    private val notKept: (List<SavedKey>) -> OpenWallet?,
     private val book: SavedVaults = SavedVaults.memoryOnly(),
     // Injected so logic tests need no core.
     private val derive: (List<String>, UByte) -> String = { xpubs, m -> computeVaultAddressMultisig(xpubs, m) },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
-    /** [Wallets.notKept]. */
-    private val notKept: (List<SavedKey>) -> OpenWallet? = { null },
 ) {
     /** The network of the book this wallet is saved in, which its keys, descriptor and address are read on. */
     val network: KeyNetwork get() = book.network

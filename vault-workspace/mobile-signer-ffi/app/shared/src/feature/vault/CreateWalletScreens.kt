@@ -445,6 +445,11 @@ fun ReviewScreen(
         onOpenCatalog = onOpenCatalog,
         tag = "screen_vault/review",
         bottom = {
+            // Over the button, because a small screen has the page's end below the fold.
+            line?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.testTag("error"))
+                Spacer(modifier = Modifier.height(12.dp))
+            }
             PrimaryCta("สร้าง Wallet", "cta_create_vault", { ready?.let { line = onCreate(it) } }, enabled = ready != null)
             Spacer(modifier = Modifier.height(17.dp))
             Box(
@@ -465,10 +470,6 @@ fun ReviewScreen(
             if (ready != null) DescriptorBox(descriptor)
         } else {
             address?.let { FirstAddressCard(it) }
-        }
-        line?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.testTag("error"))
         }
     }
 }

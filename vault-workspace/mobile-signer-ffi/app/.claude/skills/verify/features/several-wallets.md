@@ -51,7 +51,7 @@ Preconditions:
 
 - A relaunch opens the Wallet list whether or not a wallet is backed up, so the Home check taps the wallet's card.
 - Taps on a simulator below y 800 are lost. Scroll first, let the scroll settle, then tap. The debug link floats over the bottom centre, so tap a wide button at its left end.
-- A key that the phone has not saved cannot be deleted (ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง), and no one-key wallet can be made from it. The Address Type step then shows the not-saved line in `id:error` and writes nothing.
+- A key that the phone has not saved cannot be deleted (ลบไม่ได้ · กุญแจนี้ยังไม่ได้บันทึกในเครื่อง), and no wallet can be made from it, one-key or several-key. The Address Type step or Review then shows why in `id:error`, over Review's button, and writes nothing.
 - A phone upgraded from a build where the key was the wallet keeps its keys and makes no wallet: the Wallet list is empty until the user makes one from a key. App Lock stays on, from the book. Only unit tests cover it so far.
 - The sheets are their own windows. `idb ui describe-all` lists their tags, `verify.sh ios-see "id:screen_*"` does not apply to them.
 - On Android a ⋯ menu is its own window too, where tags are not resource ids, so tap ลบ Wallet and ลบกุญแจ by their text, and the sheets' buttons too. On iOS the 17 Dec run tapped ลบ Wallet by its text and the sheet's buttons by id.

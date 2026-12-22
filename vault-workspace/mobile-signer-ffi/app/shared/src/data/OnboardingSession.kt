@@ -184,6 +184,9 @@ class OnboardingSession(
     /** A save that failed and has not been repeated yet. [flushPendingSave] and the next write point repeat it. State, so the gate sees it. */
     private var pendingSave by mutableStateOf(false)
 
+    /** The screen lock went away since the last write ([saveAgainLater]), so the copy on the phone may be sealed to a key that is gone. */
+    private var copyMayNotOpen = false
+
     /** Whether a save waits for [flushPendingSave]. */
     internal val savePending: Boolean get() = pendingSave
 
@@ -374,6 +377,7 @@ class OnboardingSession(
         notSavedBecause = null
         lastSaveFailed = false
         pendingSave = false
+        copyMayNotOpen = false
     }
 
     fun markBackupConfirmed() {
@@ -510,6 +514,7 @@ class OnboardingSession(
                 notSavedBecause = null
                 lastSaveFailed = false
                 pendingSave = false
+                copyMayNotOpen = false
                 return@synchronized true
             }
             SaveResult.Conflict -> {
@@ -546,12 +551,13 @@ class OnboardingSession(
     }
 
     /**
-     * Whether the copy on the phone holds this key, after one more try of a save that failed. It does not when the key's first save
-     * failed, nor after a failed passphrase Replace. A wallet made from such a key would outlive it, so none is made.
+     * Whether the copy on the phone holds this key and can still open, after one more try of a save that failed. It does not when the
+     * key's first save failed, nor after a failed passphrase Replace, nor while the save that a removed screen lock owes has not worked.
+     * A wallet made from such a key would outlive it, so none is made.
      */
     internal fun keptOnPhone(): Boolean {
         flushPendingSave()
-        return vaultsOwner() == fingerprint
+        return vaultsOwner() == fingerprint && !copyMayNotOpen
     }
 
     /**
@@ -560,7 +566,9 @@ class OnboardingSession(
      * nothing to save again.
      */
     internal fun saveAgainLater() {
-        if (held is Held.Copy) pendingSave = true
+        if (held !is Held.Copy) return
+        copyMayNotOpen = true
+        pendingSave = true
     }
 
     /** Create and Import never drop a key the user may have written down. Only a Staged import, which nothing has shown as final yet, gives way. */

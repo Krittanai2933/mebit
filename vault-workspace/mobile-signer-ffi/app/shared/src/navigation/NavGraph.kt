@@ -121,7 +121,7 @@ import com.mebit.app.feature.onboarding.KeySourceScreen
 import com.mebit.app.feature.onboarding.LockMode
 import com.mebit.app.feature.onboarding.VerifyWordsScreen
 import com.mebit.app.feature.onboarding.WelcomeScreen
-import com.mebit.app.feature.onboarding.notSavedText
+import com.mebit.app.feature.onboarding.keyNotKeptText
 import com.mebit.app.feature.onboarding.saveNoticeText
 import com.mebit.app.feature.vault.CREATE_FAILED_LINE
 import com.mebit.app.feature.vault.ChooseKeyScreen
@@ -256,7 +256,7 @@ internal fun MebitNavHost(
     val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, wallets::guardKeys, openLink = openLink, scan = scan) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
-    val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults, notKept = wallets::notKept) }
+    val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(wallets::notKept, vaults) }
     // The key or wallet the rename sheet is open for.
     var naming by remember { mutableStateOf<NameTarget?>(null) }
     val quotes = remember { liveQuoteCache() }
@@ -451,7 +451,7 @@ internal fun MebitNavHost(
                 null
             }
             is SingleSigAdd.Duplicate -> duplicateLine(added.name)
-            SingleSigAdd.KeyNotSaved -> notSavedText(phone.session.notSavedBecause)
+            SingleSigAdd.KeyNotSaved -> phone.session.run { keyNotKeptText(keyName, notSavedBecause) }
             is SingleSigAdd.Unreadable, SingleSigAdd.NotSaved -> CREATE_FAILED_LINE
         }
     }
@@ -907,7 +907,7 @@ internal fun MebitNavHost(
                                     land(stackAfterCreate(backStack))
                                     null
                                 }
-                                is VaultCreate.KeyNotSaved -> notSavedText(made.key.session.notSavedBecause)
+                                is VaultCreate.KeyNotSaved -> made.key.session.run { keyNotKeptText(keyName, notSavedBecause) }
                                 VaultCreate.Refused -> {
                                     navigate(MovieRoute.T18BackendError)
                                     null
