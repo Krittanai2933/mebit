@@ -52,7 +52,6 @@ class DeleteAuthTest {
             forgetScans = {},
             newKey = { passphrase, _, _ -> keyForWords(PUBLIC_WORDS_12, passphrase) },
             restoreKey = { words, passphrase, _, _ -> keyForWords(words, passphrase) },
-            bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             probeBook = storage::probe,
         )
@@ -71,7 +70,6 @@ class DeleteAuthTest {
             book = book,
             pairings = pairings,
             payments = wallets.payments,
-            guardKeys = wallets::guardKeys,
             describe = { descriptor, _ -> WalletShape(1u, emptyList(), firstAddressFor(descriptor), 0uL) },
         )
 
@@ -79,7 +77,6 @@ class DeleteAuthTest {
             book = book,
             phoneKeys = { wallets.listed },
             payments = wallets.payments,
-            guardKeys = wallets::guardKeys,
             describe = { descriptor, _ -> WalletShape(1u, emptyList(), firstAddressFor(descriptor), 0uL) },
         )
 

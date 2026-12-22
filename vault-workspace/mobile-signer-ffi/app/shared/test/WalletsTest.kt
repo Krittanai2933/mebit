@@ -115,9 +115,6 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
     /** Runs inside each history read, so a test can erase the phone while one is out. */
     var duringHistoryRead: () -> Unit = {}
 
-    /** The book's wallets' guard keys, null for a book that cannot be judged. */
-    var bookKeys: List<String>? = emptyList()
-
     /** The book's Jade and Trezor wallets. */
     var bookHardware: List<HardwareWallet> = emptyList()
 
@@ -180,7 +177,6 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
             onWalletsNow()
             nowSeconds
         },
-        bookGuardKeys = { bookKeys },
         bookHardware = { bookHardware },
         bookAnswersAppLock = { bookAnswersAppLock },
         probeBook = { probeBook() },
@@ -1023,45 +1019,33 @@ class WalletsTest {
         assertEquals(Claim.Damaged, b.recordUnconfirmedSend("b".repeat(64), SENT_AT))
         assertTrue(b.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 2's own clear")
         assertNull(b.unconfirmedSend())
-        assertNull(phone.guards.text, "the last line's clear deletes the file")
+        assertNull(phone.unlocked().at(P1).session.unconfirmedSend(), "after a restart too")
+        assertEquals(SingleSigWallet.DamagedGuard, phone.guards.guardOf(check(words(3))), "the lost guard may be of a wallet that left the phone, so the last clear frees no other")
     }
 
     @Test
     fun aPhoneWalletsClearOfADamagedGuardFileKeepsItDamagedForTheBooksWallets(): Unit = runBlocking {
         val hardware = PUBLIC_JADE_WALLET.guardKey
         val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        phone.bookKeys = listOf(hardware)
         val wallets = phone.unlocked()
-        assertEquals(listOf(check(words(1)), check(words(2)), hardware), wallets.guardKeys())
         phone.guards.text = "garbage\n"
         assertTrue(wallets.at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 1's clear")
         assertEquals(SingleSigWallet.DamagedGuard, PendingPayments(phone.guards).of(hardware), "the hardware wallet's payment may be out")
         assertEquals(SingleSigWallet.DamagedGuard, wallets.at(P2).session.unconfirmedSend())
-
-        phone.guards.text = "garbage\n"
-        phone.bookKeys = null
-        assertNull(wallets.guardKeys())
-        assertFalse(wallets.at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "a book that cannot be judged may hold a wallet whose guard this would drop")
-        assertEquals("garbage\n", phone.guards.text)
     }
 
     @Test
-    fun aDamagedGuardFileIsNotClearedWhileAWalletThatMayOpenLaterIsUnread(): Unit = runBlocking {
+    fun aClearWhileAnotherWalletIsUnreadStillStopsThatWalletOnceItOpens(): Unit = runBlocking {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
         phone.guards.text = "garbage\n"
         phone.place(P2).read = ReadResult.Cancelled
-        assertFalse(phone.unlocked().at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 2 is unread, so no line can keep its guard")
-        assertEquals("garbage\n", phone.guards.text)
+        assertTrue(phone.unlocked().at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 1's clear needs no list of the others")
 
         phone.place(P2).read = null
         val wallets = phone.unlocked()
-        assertTrue(wallets.at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard))
+        assertNull(wallets.at(P1).session.unconfirmedSend(), "wallet 1 pays")
         assertEquals(SingleSigWallet.DamagedGuard, wallets.at(P2).session.unconfirmedSend())
-
-        val broken = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        broken.guards.text = "garbage\n"
-        broken.place(P2).read = ReadResult.KeyGone
-        assertTrue(broken.unlocked().at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "a place that can never open holds nothing back")
+        assertEquals(Claim.Damaged, wallets.at(P2).session.recordUnconfirmedSend(TEST_TXID, SENT_AT))
     }
 
     @Test

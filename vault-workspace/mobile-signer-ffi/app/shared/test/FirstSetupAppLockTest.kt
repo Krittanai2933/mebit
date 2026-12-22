@@ -408,7 +408,6 @@ private class Launch(phone: Phone) {
         phone.shelf,
         forgetBook = { phone.storage.delete() },
         forgetScans = {},
-        bookGuardKeys = { book.guardKeys() },
         bookHardware = { book.current.hardware },
         bookKeyName = { book.current.phoneKeyNames[it] },
         bookAnswersAppLock = { book.answersAppLock() },

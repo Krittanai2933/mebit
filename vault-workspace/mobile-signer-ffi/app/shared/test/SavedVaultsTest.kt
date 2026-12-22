@@ -526,16 +526,6 @@ class SavedVaultsTest {
     }
 
     @Test
-    fun theBookNamesItsWalletsGuardsOnlyWhileItCanBeJudged() {
-        assertEquals(listOf(PUBLIC_JADE_WALLET.guardKey), opened(FakeVaultsStorage(GOLDEN_HW)).guardKeys())
-        assertEquals(listOf(PUBLIC_SINGLE_SIG.guardKey), opened(FakeVaultsStorage(GOLDEN_SIG_MV3)).guardKeys())
-        assertEquals(emptyList(), opened(FakeVaultsStorage(GOLDEN)).guardKeys())
-        assertNull(opened(FakeVaultsStorage("not a book")).guardKeys(), "damaged")
-        assertNull(opened(FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV5"))).guardKeys(), "newer")
-        assertNull(SavedVaults(FakeVaultsStorage(GOLDEN_HW).apply { unreadable = true }, KeyNetwork.TEST, owners = one { TEST_CHECK }).apply { sync() }.guardKeys(), "not read yet")
-    }
-
-    @Test
     fun aSingleSigWalletWhoseKeyDoesNotDeriveItsAddressDamagesTheBook() {
         val storage = FakeVaultsStorage()
         opened(storage).edit { it.copy(singleSigs = listOf(PUBLIC_SINGLE_SIG.copy(address = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0))) }
