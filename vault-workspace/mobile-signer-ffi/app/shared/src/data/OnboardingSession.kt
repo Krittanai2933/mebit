@@ -429,7 +429,7 @@ class OnboardingSession(
      */
     fun forgetSavedWallet(oldGuard: Pair<String, SingleSigWallet.UnconfirmedSend>? = null): Boolean {
         val (heldFor, guard) = oldGuard ?: (fingerprint to recordGuard)
-        if (guard != null && !payments.moved(heldFor, guard)) return false
+        if (guard != null && !payments.keptForErase(heldFor, guard)) return false
         return when (val r = wallet?.forget() ?: EraseResult.Erased) {
             EraseResult.Erased -> {
                 forgetScans()

@@ -89,6 +89,22 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     }
 
     /**
+     * [moved] for a record the user is about to erase, which must not wait for a damage that no screen left can clear. A damaged file
+     * gives way to one that still stops every wallet and also names [send], as [settle] replaces one but with no wallet cleared. A
+     * "fingerprint damaged" line already stops every wallet of the key until its user clears it, so it counts as kept.
+     * False only when the file cannot take the guard, or holds another payment of that key.
+     */
+    fun keptForErase(fingerprint: String, send: UnconfirmedSend): Boolean = synchronized(guardLock) {
+        val f = file ?: return@synchronized false
+        val guards = f.guards() ?: Guards(cleared = emptySet())
+        when (val held = guards.lines[fingerprint]) {
+            null -> f.add(guards, fingerprint, send)
+            is UnconfirmedSend -> held.txid == send.txid
+            DamagedGuard -> true
+        }
+    }
+
+    /**
      * Writes [next] as the guard of [fingerprint] in place of [earlier], while the wallet's line still names [earlier]'s txid, and
      * otherwise writes nothing and says what the file holds. [next] must keep its signed transaction, name the whole chain it
      * replaces, [earlier]'s and [earlier] itself, and keep a cancel mark the chain holds, because any payment of the chain may be the
