@@ -100,8 +100,8 @@ internal sealed interface Every {
     /** The owner check refused, or nothing could be read this moment. Nothing is installed. */
     class Refused(val result: UnlockResult) : Every
 
-    /** At least one wallet is in memory. [resume] is the one to open. [appLockAnswered] is false while first setup never answered App Lock ([Wallets.appLockAnswered]). */
-    class Open(val resume: OpenWallet, val appLockAnswered: Boolean) : Every
+    /** At least one wallet is in memory. [resume] is the one to open. */
+    class Open(val resume: OpenWallet) : Every
 
     /** No wallet opened, none ever will, and no saved book is left to open. Only Forget helps. */
     class Broken(val cause: Cause) : Every
@@ -137,6 +137,8 @@ class Wallets internal constructor(
     private val bookHardware: () -> List<HardwareWallet> = { emptyList() },
     /** The name the book holds for the phone key at a place ([VaultBook.phoneKeyNames]). */
     private val bookKeyName: (Place) -> PhoneKeyName? = { null },
+    /** Whether the book holds an answer to App Lock ([SavedVaults.answersAppLock]). */
+    private val bookAnswersAppLock: () -> Boolean = { false },
     /** Testnet's fingerprints, one a line, in the app folder both networks can reach ([noteTestnetKeys]). Null where the phone has no such folder. */
     private val testnetKeys: PlainFile? = null,
     /** Null when passed, else why not. */
@@ -345,12 +347,14 @@ class Wallets internal constructor(
     }
 
     /**
-     * Pure. Whether this phone's first setup got past App Lock, its last step. The answer is kept in the book, which first setup writes at
-     * App Lock and at no step before it, and in the record of a key whose App Lock was turned on there, as every build before the book held
-     * it wrote. Neither means the app stopped before App Lock, for example killed between Key Created and App Lock, so it opens there.
+     * Whether this phone's first setup got past App Lock, its last step, asked once an unlock installed the keys. The answer is kept in the
+     * book, and in the record of a key whose App Lock was turned on there, as every build before the book held it wrote. A saved book alone
+     * proves nothing, because naming the key on Key Created saves one before App Lock shows. Neither holding an answer means the app stopped
+     * before App Lock, for example killed on Key Created, so it opens there. A phone with no key to set up is past it.
      */
-    internal fun appLockAnswered(installed: List<OpenWallet>, book: VaultsProbe): Boolean =
-        book != VaultsProbe.Empty || installed.any { it.session.appLockEnabled }
+    internal suspend fun appLockAnswered(): Boolean = withContext(Dispatchers.Default) {
+        listed.isEmpty() || listed.any { it.session.appLockEnabled } || bookAnswersAppLock()
+    }
 
     /** Pure. An unfinished wallet opens at Address Type before anything else, then the last used, then the lowest place. */
     internal fun resumeAt(installed: List<OpenWallet>, last: Place?): OpenWallet =
@@ -364,10 +368,10 @@ class Wallets internal constructor(
      * recovery screen. [unlockEvery] has run the book's owner check by then.
      */
     internal fun afterEveryRead(installed: List<OpenWallet>, left: Map<Place, UnlockResult>, book: VaultsProbe = probeBook()): Every = when {
-        installed.isNotEmpty() -> Every.Open(resumeAt(installed, lastUsedPlace()), appLockAnswered(installed, book))
+        installed.isNotEmpty() -> Every.Open(resumeAt(installed, lastUsedPlace()))
         left.values.any { it !is UnlockResult.Broken } -> Every.Refused(left.values.first { it !is UnlockResult.Broken })
         else -> when (book) {
-            VaultsProbe.Present -> Every.Open(emptyEntry(left.keys), appLockAnswered = true)
+            VaultsProbe.Present -> Every.Open(emptyEntry(left.keys))
             is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(book.why))
             VaultsProbe.Empty -> Every.Broken((left.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: Cause.Missing)
         }

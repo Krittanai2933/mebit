@@ -139,6 +139,7 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             bookKeyName = { book.current.phoneKeyNames[it] },
+            bookAnswersAppLock = { book.answersAppLock() },
             testnetKeys = appDir?.let { plainFile("$it/testnet-keys") },
             probeBook = storage::probe,
             bookOwnerCheck = { reason ->

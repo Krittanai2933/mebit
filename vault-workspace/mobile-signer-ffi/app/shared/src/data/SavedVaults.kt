@@ -190,6 +190,15 @@ class SavedVaults internal constructor(
     }
 
     /**
+     * Whether the book holds the user's answer to App Lock, on or off. Reads the stored book first, so ask only after the owner check. True
+     * while the book cannot be [judged], because it may hold an answer this run cannot see, and App Lock is in force then anyway.
+     */
+    internal fun answersAppLock(): Boolean {
+        sync()
+        return !judged || current.appLock != null
+    }
+
+    /**
      * Whether the stored book is current and names a key this phone holds or [DEVICE_BOOK_OWNER], so erasing a record no key opens, which
      * may be the owner it named, cannot make the book look left behind at the next read. True with no store, where nothing is stored.
      */
