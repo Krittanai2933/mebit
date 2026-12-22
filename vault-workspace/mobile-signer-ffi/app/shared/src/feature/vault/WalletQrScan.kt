@@ -81,7 +81,11 @@ import org.jetbrains.compose.resources.painterResource
 @Composable
 internal fun WalletQrScanSheet(network: KeyNetwork, onWallet: (WalletImport) -> Unit, onClose: () -> Unit) {
     var reader by remember { mutableStateOf(QrPartsReader()) }
-    DisposableEffect(reader) { onDispose { reader.close() } }
+    // Held in a val, because onDispose runs after สแกนใหม่ has set the new reader and would close that one through the state.
+    DisposableEffect(reader) {
+        val owned = reader
+        onDispose { owned.close() }
+    }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var problem by remember { mutableStateOf<ImportProblem?>(null) }
     var denied by remember { mutableStateOf(false) }

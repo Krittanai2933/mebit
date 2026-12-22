@@ -3,6 +3,7 @@ package com.mebit.app
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
 import kotlin.test.assertTrue
 
 class OpenSheetTest {
@@ -31,6 +32,19 @@ class OpenSheetTest {
         slot.cover { closed += it }
         assertEquals(emptyList(), closed)
         assertEquals(emptyList(), heard)
+    }
+
+    /** As on iOS, where each callback brings a new wrapper of the same controller. */
+    @Test
+    fun anEqualSheetInAnotherInstanceIsTheOpenOne() {
+        data class Wrapper(val controller: String)
+        val presented = Wrapper("picker")
+        val fromCallback = Wrapper("picker")
+        assertNotSame(presented, fromCallback)
+        val wrappers = OpenSheet<Wrapper>()
+        wrappers.opened(presented) { heard += "cancel" }
+        assertTrue(wrappers.answered(fromCallback), "the user's answer was dropped")
+        assertFalse(wrappers.answered(fromCallback))
     }
 
     @Test
