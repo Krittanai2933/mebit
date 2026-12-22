@@ -32,10 +32,13 @@ internal class OneKeyGuard(
 
     fun ofKey(): Unsettled? = keys.of(fingerprint)
 
-    /** What a wallet that shows [shown] must show now: [shown] while the phone still keeps it, on this wallet's line or the key's, else what it keeps instead. */
+    /**
+     * What a wallet that shows [shown] must show now: [shown] while the phone still keeps it, on this wallet's line or the key's, else what
+     * it keeps instead. Damage does not say that a payment is gone, so the wallet goes on showing the txid its user must look up.
+     */
     fun heldAfter(shown: Unsettled?): Unsettled? {
         val kept = listOfNotNull(payments.of(guardKey), ofKey())
-        val still = kept.any { it == shown || it is UnconfirmedSend && it.txid == (shown as? UnconfirmedSend)?.txid }
+        val still = shown != null && kept.any { it == DamagedGuard || it == shown || it is UnconfirmedSend && it.txid == (shown as? UnconfirmedSend)?.txid }
         return if (still) shown else kept.firstOrNull()
     }
 
