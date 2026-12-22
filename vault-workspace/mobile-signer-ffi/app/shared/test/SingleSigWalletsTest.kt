@@ -74,7 +74,7 @@ class SingleSigWalletsTest {
             onSaved = { shelf.store(Place.FIRST).writeMarker(Marker.Kept) },
         )
         val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() }, pairings = pairings)
-        val hardware = HardwareWallets(book, pairings, wallets.payments, core = core)
+        val hardware = HardwareWallets(book, pairings, wallets.payments, core = core, keyGuards = wallets.keyGuards)
         var quoteCalls = 0
         var prepareCalls = 0
         var bumpCalls = 0

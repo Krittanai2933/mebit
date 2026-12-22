@@ -71,6 +71,7 @@ class DeleteAuthTest {
             pairings = pairings,
             payments = wallets.payments,
             describe = { descriptor, _ -> WalletShape(1u, emptyList(), firstAddressFor(descriptor), 0uL) },
+            keyGuards = wallets.keyGuards,
         )
 
         val singleSigs = SingleSigWallets(
