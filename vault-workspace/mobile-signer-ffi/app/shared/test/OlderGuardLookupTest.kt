@@ -431,6 +431,131 @@ class OlderGuardLookupTest {
         }
     }
 
+    /** The three ways the guard file stops saying what a wallet has out. In the last one another wallet's user cleared the damage. */
+    private enum class Damage { Garbage, Unreadable, ClearedByAnother }
+
+    private fun Run.damages(how: Damage) {
+        when (how) {
+            Damage.Garbage -> phone.guards.text = "garbage\n"
+            Damage.Unreadable -> phone.guards.unreadable = true
+            Damage.ClearedByAnother -> {
+                phone.guards.text = "garbage\n"
+                assertTrue(PendingPayments(phone.guards).settle("0badf00d", DamagedGuard))
+            }
+        }
+    }
+
+    /** Key 1's phone with a payment on screen: the key's [older] one, or with [own] the wallet's own, whose answer was lost. */
+    private suspend fun showingAPayment(on: On, own: Boolean): Pair<Run, UnconfirmedSend> {
+        val run = phoneOfKey1(on, payerStays = false).first
+        if (own) {
+            run.app.next = OTHER_SIGNED_TXID to OTHER_SIGNED_HEX
+            run.node = { throw MobileSignerException.BroadcastUnknown("answer lost") }
+            assertFalse(run.pay())
+            run.app.next = NEW_TXID to NEW_HEX
+            run.node = { HotSendResult(it) }
+        } else {
+            run.keeps(line(older))
+        }
+        return run to assertIs<UnconfirmedSend>(run.shown().unconfirmedSend)
+    }
+
+    /** Clears [guard] on the wallet's screen, as its user does. */
+    private suspend fun Run.clears(guard: SingleSigWallet.Unsettled, story: String) {
+        val exits = shown()
+        assertEquals(guard, exits.unconfirmedSend, story)
+        assertTrue(exits.clearUnconfirmedSend(guard), story)
+    }
+
+    // The txid on screen is what the user looks up before the clear. The payment and the damage are two questions, so each takes its own clear.
+    @Test
+    fun aPaymentOnScreenStaysWhileTheFileIsDamagedAndTheDamageIsAskedAboutAfterIt(): Unit = runBlocking {
+        for (on in On.entries) for (own in listOf(false, true)) for (how in Damage.entries) {
+            val story = "$on, own=$own, $how"
+            val (run, payment) = showingAPayment(on, own)
+            run.damages(how)
+            repeat(2) {
+                run.assertStopped(payment, story)
+                assertFalse(run.shown().unconfirmedClearOffered(), "the damage does not bring the clear forward, $story")
+            }
+            assertEquals(payment, run.shown().unconfirmedSend, "with its bytes, $story")
+            val before = run.posts.size
+            run.clears(payment, story)
+            assertFalse(run.pay(), "the damage still stops it, $story")
+            run.clears(DamagedGuard, story)
+            assertEquals(before, run.posts.size, story)
+            assertNull(run.shown().unconfirmedSend, story)
+            assertTrue(run.pay(), story)
+        }
+    }
+
+    @Test
+    fun aFileThatReadsAgainDecidesWhatTheWalletThatKeptItsPaymentShows(): Unit = runBlocking {
+        val next = replacement(cancel = false)
+        for (on in On.entries) for ((name, now) in mapOf("still there" to older, "replaced" to next, "gone" to null)) {
+            val story = "$on, $name"
+            val (run, payment) = showingAPayment(on, own = false)
+            run.damages(Damage.Unreadable)
+            run.assertStopped(payment, story)
+            run.phone.guards.text = now?.let(::line)
+            run.phone.guards.unreadable = false
+            assertEquals(now, run.shown().unconfirmedSend, story)
+            if (now != null) run.lists(now.txid, 1)
+            run.assertFree(story)
+        }
+    }
+
+    @Test
+    fun aWalletThatShowsNothingWhenTheFileGoesBadShowsTheDamage(): Unit = runBlocking {
+        for (on in On.entries) for (how in Damage.entries) {
+            val (run, _) = phoneOfKey1(on)
+            assertNull(run.shown().unconfirmedSend, "$on, $how")
+            run.damages(how)
+            assertEquals(DamagedGuard, run.shown().unconfirmedSend, "$on, $how")
+            assertFalse(run.pay(), "$on, $how")
+            assertEquals(emptyList(), run.posts, "$on, $how")
+        }
+    }
+
+    // An older payment moves from a record into a file that was damaged while a wallet shows the damage. The clear of the damage does not speak for it.
+    @Test
+    fun aPaymentThatArrivesWhileAWalletShowsTheDamageStopsItAfterTheDamageIsCleared(): Unit = runBlocking {
+        for (on in On.entries) {
+            val (run, _) = phoneOfKey1(on)
+            run.damages(Damage.ClearedByAnother)
+            assertEquals(DamagedGuard, run.shown().unconfirmedSend, "$on")
+            assertTrue(PendingPayments(run.phone.guards).moved(fp, older), "$on")
+            run.clears(DamagedGuard, "$on")
+            run.assertStopped(older, "$on")
+            run.lists(SIGNED_TXID, 1)
+            run.shown()
+            assertTrue((run.shown().unconfirmedSend as? UnconfirmedSend) == null, "a block settles it, $on")
+        }
+    }
+
+    // A damaged file cannot say that the older payment is the key's, so no look settles it. The wallet's own list still settles its own payment.
+    @Test
+    fun aPaymentThatIsOutWhileTheFileIsDamagedLeavesTheScreenByTheWalletsListOrByItsUser(): Unit = runBlocking {
+        for (on in On.entries) for (how in Damage.entries) {
+            val (own, payment) = showingAPayment(on, own = true)
+            own.damages(how)
+            own.lists(payment.txid, 0, by = own.descriptor)
+            assertEquals(DamagedGuard, own.shown().unconfirmedSend, "its own list settles it, $on, $how")
+
+            val old = older.copy(sinceSeconds = 800L)
+            val (run, _) = phoneOfKey1(on, payerStays = false)
+            run.keeps(line(old))
+            assertEquals(old, run.shown().unconfirmedSend, "$on, $how")
+            run.damages(how)
+            run.lists(SIGNED_TXID, 3)
+            run.assertStopped(old, "$on, $how")
+            assertTrue(run.shown().unconfirmedClearOffered(), "its user has a way out, $on, $how")
+            run.clears(old, "$on, $how")
+            run.clears(DamagedGuard, "$on, $how")
+            assertTrue(run.pay(), "$on, $how")
+        }
+    }
+
     // The refresh has read the payment and has not shown it yet when the user's clear drops it. The cleared payment does not come back.
     @Test
     fun aClearThatLandsWhileARefreshReadsThePhoneIsNotUndone(): Unit = runBlocking {
