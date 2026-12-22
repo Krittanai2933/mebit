@@ -1,5 +1,7 @@
 package com.mebit.app.feature.send
 
+import com.mebit.app.data.CannotSend
+import com.mebit.app.data.cannotSend
 import com.mebit.app.data.amountText
 import com.mebit.app.data.LocalBtcUnit
 import androidx.compose.foundation.background
@@ -137,7 +139,7 @@ fun S4SendScreen(
         onBack = onBack,
         onOpenCatalog = onOpenCatalog,
         tag = "screen_send/s4",
-        keyMissing = !wallet.keyPresent,
+        cannotSend = wallet.link.cannotSend(),
         unconfirmed = { quote -> UnconfirmedClearControl(wallet, draft, quote, repost, scope, confirmRepost, confirmReplacement) },
         reposted = { RepostedNote(repost, wallet) },
     )
@@ -197,7 +199,7 @@ private fun SendForm(
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
     tag: String,
-    keyMissing: Boolean = false,
+    cannotSend: CannotSend? = null,
     unconfirmed: @Composable (FiatQuote?) -> Unit,
     reposted: @Composable () -> Unit,
 ) {
@@ -232,17 +234,17 @@ private fun SendForm(
             tag = tag,
             bottom = {
                 Spacer(modifier = Modifier.height(12.dp))
-                PrimaryCta("ตรวจสอบ", "cta_s4_review", onContinue, enabled = !keyMissing && addressOk == true && draft.amountSats > 0 && issue == null)
+                PrimaryCta("ตรวจสอบ", "cta_s4_review", onContinue, enabled = cannotSend == null && addressOk == true && draft.amountSats > 0 && issue == null)
                 // The boards put a link under this button. Keep its room so the button sits where they put it.
                 Spacer(modifier = Modifier.height(38.dp))
             },
         ) {
             ReceiveSendSwitch(sendSelected = true, onReceive = repost.unlessRunning(onReceive), onSend = {})
             Spacer(modifier = Modifier.height(20.dp))
-            if (keyMissing) {
+            cannotSend?.let {
                 IssueBanner(
-                    title = "ไม่พบกุญแจนี้ในเครื่อง",
-                    message = "กระเป๋านี้ดูยอดและรับเงินได้เท่านั้น · นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน",
+                    title = it.why,
+                    message = "${it.still} · ${it.fix}",
                     tag = "missing_key_banner",
                 )
                 Spacer(modifier = Modifier.height(16.dp))

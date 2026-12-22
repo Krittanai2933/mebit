@@ -93,6 +93,7 @@ import com.mebit.app.data.vaultGuardKey
 import com.mebit.app.data.Wallets
 import com.mebit.app.data.addRefusalLine
 import com.mebit.app.data.ownKey
+import com.mebit.app.data.keyLine
 import com.mebit.app.data.unopenedNotice
 import com.mebit.app.data.ffiImportSeedDraft
 import com.mebit.app.data.liveQuoteCache
@@ -251,7 +252,7 @@ internal fun MebitNavHost(
         KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = pairings, openLink = openLink)
     }
     val singleSigs = remember(vaults, wallets) {
-        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, guardKeys = wallets::guardKeys)
+        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, unopened = { wallets.unopened }, guardKeys = wallets::guardKeys)
     }
     val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, wallets::guardKeys, openLink = openLink, scan = scan) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
@@ -380,7 +381,7 @@ internal fun MebitNavHost(
             } else {
                 land(stackAfterOpen(backStack, Stop(MovieRoute.S2ReceiveBackupGate, link.key.place, singleSig = choice.wallet.id)))
             }
-            PhoneKeyLink.Missing -> openSingleSig(choice.wallet.id, MovieRoute.S3Receive)
+            PhoneKeyLink.Missing, is PhoneKeyLink.Unopened -> openSingleSig(choice.wallet.id, MovieRoute.S3Receive)
         }
         // A device wallet has no words on this phone, so no backup gate.
         is WalletChoice.Hardware -> openHardware(choice.wallet.id, MovieRoute.HardwareReceive)
@@ -429,6 +430,9 @@ internal fun MebitNavHost(
     }
 
     // Receive's import link for a wallet whose key is gone. A refused add opens Add Key, whose import tap shows why, since Receive has no line for it.
+    /** Whether importing the 24 words again can bring [link]'s key back now. Not while a key may still open later, because an add is refused then. */
+    fun canImportFor(link: PhoneKeyLink): Boolean = link is PhoneKeyLink.Missing || (link is PhoneKeyLink.Unopened && !link.mayOpenLater)
+
     fun importPhoneKey() = if (wallets.addRefusal() == null) addKey(import = true) else navigate(MovieRoute.AddKey)
 
     fun takenSingleSigName(fingerprint: String, type: AddressType): String? =
@@ -937,13 +941,11 @@ internal fun MebitNavHost(
                             spending = singleSigs.all.map { w ->
                                 val chain = singleSigs.chain(w)
                                 val link = singleSigs.keyLink(w)
-                                val keyDetail = when (link) {
-                                    is PhoneKeyLink.Present -> link.key.session.keyName
-                                    PhoneKeyLink.Missing -> "ไม่มีกุญแจในเครื่อง"
-                                }
+                                val keyDetail = link.keyLine()
                                 val badge = when (link) {
                                     is PhoneKeyLink.Present -> if (link.key.session.backupConfirmed) null else "ยังไม่ได้สำรอง"
                                     PhoneKeyLink.Missing -> "ไม่มีกุญแจ"
+                                    is PhoneKeyLink.Unopened -> null // the notice over the list names the keys that did not open
                                 }
                                 SpendingCard(
                                     id = w.id,
@@ -952,7 +954,7 @@ internal fun MebitNavHost(
                                     sats = chain.balanceSats,
                                     known = chain.balanceKnown,
                                     badge = badge,
-                                    keyMissing = link is PhoneKeyLink.Missing,
+                                    keyMissing = link !is PhoneKeyLink.Present,
                                     delete = singleSigDeleteItem(vaults.saving),
                                 )
                             },
@@ -1150,24 +1152,27 @@ internal fun MebitNavHost(
                                 onBack = onBack,
                                 onOpenCatalog = openCatalog,
                             )
-                            PhoneKeyLink.Missing -> S3ReceiveScreen(
+                            PhoneKeyLink.Missing, is PhoneKeyLink.Unopened -> S3ReceiveScreen(
                                 wallet = singleSigs.chain(w),
                                 walletName = w.name,
                                 onSend = { openSend(WalletChoice.SingleSig(w)) },
                                 onBack = onBack,
                                 onOpenCatalog = openCatalog,
-                                onImportKey = ::importPhoneKey,
+                                onImportKey = if (canImportFor(link)) ::importPhoneKey else null,
+                                keyUnopened = link is PhoneKeyLink.Unopened,
                             )
                         }
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S3Receive -> shownSingleSig?.let { w ->
+                        val link = singleSigs.keyLink(w)
                         S3ReceiveScreen(
                             wallet = singleSigs.chain(w),
                             walletName = w.name,
                             onSend = { openSend(WalletChoice.SingleSig(w)) },
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
-                            onImportKey = if (singleSigs.keyLink(w) is PhoneKeyLink.Missing) ::importPhoneKey else null,
+                            onImportKey = if (canImportFor(link)) ::importPhoneKey else null,
+                            keyUnopened = link is PhoneKeyLink.Unopened,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S4Send -> shownSingleSig?.let { w ->
@@ -1344,10 +1349,7 @@ internal fun MebitNavHost(
                                 when (choice) {
                                     is WalletChoice.SingleSig -> {
                                         val chain = singleSigs.chain(choice.wallet)
-                                        val keyDetail = when (val link = singleSigs.keyLink(choice.wallet)) {
-                                            is PhoneKeyLink.Present -> link.key.session.keyName
-                                            PhoneKeyLink.Missing -> "ไม่มีกุญแจในเครื่อง"
-                                        }
+                                        val keyDetail = singleSigs.keyLink(choice.wallet).keyLine()
                                         ChoiceCard(choice.wallet.name, "กุญแจเดียว · $keyDetail", cardBalanceText(chain.balanceSats, chain.balanceKnown, unitSettings.current))
                                     }
                                     is WalletChoice.Hardware -> {

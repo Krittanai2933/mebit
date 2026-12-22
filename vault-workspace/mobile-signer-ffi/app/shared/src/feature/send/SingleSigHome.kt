@@ -131,16 +131,17 @@ internal fun PhoneSingleSigHome(
             )
             NotSavedNotice(s, Modifier.padding(top = 12.dp))
         }
-        PhoneKeyLink.Missing -> {
-            Box(modifier = Modifier.testTag("missing_key_policy")) {
+        PhoneKeyLink.Missing, is PhoneKeyLink.Unopened -> {
+            val unopened = link is PhoneKeyLink.Unopened
+            Box(modifier = Modifier.testTag(if (unopened) "unopened_key_policy" else "missing_key_policy")) {
                 PolicyCard(
                     board = WalletBoard.Home,
                     dot = MbBtcOrange,
-                    summary = "ไม่พบกุญแจนี้ในเครื่อง · ดูยอดและรับเงินได้เท่านั้น",
+                    summary = if (unopened) "เปิดกุญแจไม่ได้ · ดูยอดได้ แต่ส่งเงินไม่ได้" else "ไม่พบกุญแจนี้ในเครื่อง · ดูยอดและรับเงินได้เท่านั้น",
                     keys = listOf(
                         KeyRowText(
-                            "ไม่พบกุญแจ",
-                            "ไม่มีในคลังกุญแจ · ${fingerprintGroups(wallet.wallet.fingerprint)}",
+                            if (unopened) "เปิดกุญแจไม่ได้" else "ไม่พบกุญแจ",
+                            (if (unopened) "" else "ไม่มีในคลังกุญแจ · ") + fingerprintGroups(wallet.wallet.fingerprint),
                             "key_fingerprint",
                         ),
                     ),

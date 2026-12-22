@@ -186,6 +186,7 @@ fun S3ReceiveScreen(
     tag: String = "screen_send/s3",
     // Set only when the wallet's phone key is gone: the page then warns that money received cannot be spent and offers the import.
     onImportKey: (() -> Unit)? = null,
+    keyUnopened: Boolean = false,
 ) = ReceiveLayout(
     eyebrow = "RECEIVE · $walletName",
     tag = tag,
@@ -196,6 +197,7 @@ fun S3ReceiveScreen(
     onBack = onBack,
     onOpenCatalog = onOpenCatalog,
     onImportKey = onImportKey,
+    keyUnopened = keyUnopened,
 )
 
 /**
@@ -241,6 +243,7 @@ private fun ReceiveLayout(
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
     onImportKey: (() -> Unit)? = null,
+    keyUnopened: Boolean = false,
 ) {
     val sharer = rememberSharer()
     val scope = rememberCoroutineScope()
@@ -300,8 +303,8 @@ private fun ReceiveLayout(
     ) {
         ReceiveSendSwitch(sendSelected = false, onReceive = {}, onSend = onSend)
         Spacer(modifier = Modifier.height(12.dp))
-        if (onImportKey != null) {
-            NoKeyBanner(onImportKey)
+        if (onImportKey != null || keyUnopened) {
+            NoKeyBanner(keyUnopened, onImportKey)
             Spacer(modifier = Modifier.height(12.dp))
         }
         if (addressIsReal) {
@@ -350,11 +353,15 @@ private fun ReceiveLayout(
     }
 }
 
-/** Receive for a wallet whose phone key was deleted: the address still takes money, but nothing on this phone can spend it. */
+/**
+ * Receive for a wallet whose phone key was deleted, or may be one this run could not open ([unopened]): the address still takes money, but
+ * nothing on this phone can spend it now. The backup gate cannot speak for a key that did not open, so the line does. No link while the
+ * key may open at the next launch, because an import is refused until then.
+ */
 @Composable
-private fun NoKeyBanner(onImportKey: () -> Unit) {
+private fun NoKeyBanner(unopened: Boolean, onImportKey: (() -> Unit)?) {
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NoKeyTint).padding(start = 16.dp, end = 16.dp, top = 14.dp).testTag("receive_no_key"),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(NoKeyTint).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = if (onImportKey == null) 14.dp else 0.dp).testTag(if (unopened) "receive_unopened_key" else "receive_no_key"),
     ) {
         Image(
             painterResource(Res.drawable.ic_triangle_alert),
@@ -364,8 +371,17 @@ private fun NoKeyBanner(onImportKey: () -> Unit) {
         )
         Spacer(modifier = Modifier.width(14.dp))
         Column {
-            Text("ไม่มีกุญแจของ Wallet นี้ในเครื่องแล้ว", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
-            Box(
+            Text(if (unopened) "เปิดกุญแจของกระเป๋านี้ไม่ได้" else "ไม่มีกุญแจของ Wallet นี้ในเครื่องแล้ว", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
+            if (unopened) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    if (onImportKey == null) "ปิดแอปแล้วเปิดใหม่ก่อนรับเงิน · ถ้ายังไม่ได้จด 24 คำ อย่าเพิ่งรับเงิน" else "ถ้าไม่ได้จด 24 คำไว้ อย่ารับเงินเข้ากระเป๋านี้",
+                    color = NoKeyInk,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            if (onImportKey != null) Box(
                 modifier = Modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onImportKey).testTag("cta_receive_import_key"),
                 contentAlignment = Alignment.CenterStart,
             ) {

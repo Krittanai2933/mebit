@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import com.mebit.app.Place
 import com.mebit.app.data.SingleSigWallet.DamagedGuard
 import com.mebit.app.data.SingleSigWallet.HeldReplacement
 import com.mebit.app.data.SingleSigWallet.HeldSend
@@ -34,7 +35,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
-internal const val MISSING_KEY_SEND_LINE = "ไม่พบกุญแจนี้ในเครื่อง · นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน"
 
 data class SingleSigRecord(
     val id: String,
@@ -83,6 +83,31 @@ sealed interface PhoneKeyLink {
     data class Present(val key: OpenWallet) : PhoneKeyLink
 
     data object Missing : PhoneKeyLink
+
+    /**
+     * No open key is this wallet's, but this run could not open every key on the phone, so its key may be one of those. A key that did not
+     * open has no known fingerprint, so the app cannot say more. [mayOpenLater] while one of them may still open at the next launch.
+     */
+    data class Unopened(val mayOpenLater: Boolean) : PhoneKeyLink
+}
+
+/** The key line of a wallet's card. A draft: no board draws the unopened one. */
+internal fun PhoneKeyLink.keyLine(): String = when (this) {
+    is PhoneKeyLink.Present -> key.session.keyName
+    PhoneKeyLink.Missing -> "ไม่มีกุญแจในเครื่อง"
+    is PhoneKeyLink.Unopened -> "เปิดกุญแจไม่ได้"
+}
+
+/** Pure. Why this wallet cannot send and what to do about it, or null when its key is open. */
+internal fun PhoneKeyLink.cannotSend(): CannotSend? = when (this) {
+    is PhoneKeyLink.Present -> null
+    PhoneKeyLink.Missing -> CannotSend("ไม่พบกุญแจนี้ในเครื่อง", "กระเป๋านี้ดูยอดและรับเงินได้เท่านั้น", "นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน")
+    is PhoneKeyLink.Unopened -> CannotSend("เปิดกุญแจของกระเป๋านี้ไม่ได้", "ดูยอดได้ แต่ส่งเงินไม่ได้", if (mayOpenLater) "ปิดแอปแล้วเปิดใหม่เพื่อลองอีกครั้ง" else "นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน")
+}
+
+/** [still] is what the wallet can do without its key, for the Send screen's banner. */
+internal data class CannotSend(val why: String, val still: String, val fix: String) {
+    val line: String get() = "$why · $fix"
 }
 
 sealed interface SingleSigAdd {
@@ -110,6 +135,8 @@ class SingleSigWallets internal constructor(
     /** [Wallets.notKept]. No default, as in [CreateWalletDraft]. */
     private val notKept: (List<SavedKey>) -> OpenWallet?,
     private val payments: PendingPayments = PendingPayments(null),
+    /** [Wallets.unopened]. */
+    private val unopened: () -> Map<Place, UnlockResult> = { emptyMap() },
     private val guardKeys: () -> List<String>? = { emptyList() },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     private val core: DescribedCore = DescribedCore(),
@@ -131,6 +158,7 @@ class SingleSigWallets internal constructor(
     fun keyLink(wallet: SingleSigRecord): PhoneKeyLink =
         phoneKeys().firstOrNull { it.session.fingerprint.equals(wallet.fingerprint, ignoreCase = true) }
             ?.let { PhoneKeyLink.Present(it) }
+            ?: unopened().values.takeIf { it.isNotEmpty() }?.let { left -> PhoneKeyLink.Unopened(mayOpenLater = left.any { it !is UnlockResult.Broken }) }
             ?: PhoneKeyLink.Missing
 
     fun chain(wallet: SingleSigRecord): PhoneSingleSigChain = chains.getOrPut(wallet.descriptor) {
@@ -331,7 +359,7 @@ class PhoneSingleSigChain internal constructor(
     suspend fun quote(request: SendRequest): QuoteLoad.Done = withContext(io) {
         if (unconfirmedSend != null) return@withContext QuoteLoad.Failed(EARLIER_UNSETTLED)
         if (!balanceKnown) return@withContext QuoteLoad.Failed(BALANCE_UNKNOWN)
-        val k = keySession ?: return@withContext QuoteLoad.Failed(MISSING_KEY_SEND_LINE)
+        val k = keySession ?: return@withContext QuoteLoad.Failed(link.cannotSend()?.line.orEmpty())
         try {
             val amountSats = request.amountSats.toULong().takeUnless { request.sendAll }
             val quoted = quoteSend(k.words, k.passphrase, network, wallet.addressType, request.destination, amountSats, request.rateSatVb.toULong())
@@ -361,7 +389,7 @@ class PhoneSingleSigChain internal constructor(
             return@withContext false
         }
         val k = keySession ?: run {
-            lastError = MISSING_KEY_SEND_LINE
+            lastError = link.cannotSend()?.line
             return@withContext false
         }
         val prepared = try {
@@ -397,7 +425,7 @@ class PhoneSingleSigChain internal constructor(
         }
         if (keySession == null) {
             heldSend = null
-            lastError = MISSING_KEY_SEND_LINE
+            lastError = link.cannotSend()?.line
             return@withContext false
         }
         val (prepared, net) = heldSend ?: return@withContext false
@@ -456,7 +484,7 @@ class PhoneSingleSigChain internal constructor(
             return@withContext false
         }
         val k = keySession ?: run {
-            lastError = MISSING_KEY_SEND_LINE
+            lastError = link.cannotSend()?.line
             return@withContext false
         }
         val sign = when (kind) {
@@ -485,7 +513,7 @@ class PhoneSingleSigChain internal constructor(
         val held = heldReplacement ?: return@withContext Repost.Failed
         heldReplacement = null
         if (keySession == null) {
-            lastError = MISSING_KEY_SEND_LINE
+            lastError = link.cannotSend()?.line
             return@withContext Repost.Failed
         }
         val earlier = held.replaces
