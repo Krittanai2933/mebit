@@ -655,13 +655,13 @@ class WalletsTest {
         phone.place(P1).write(oldRecordBytesFor(a, pendingA), WriteMode.Create)
         phone.place(P2).write(oldRecordBytesFor(b, pendingB), WriteMode.Create)
         val wallets = phone.launch()
-        phone.guards.text = "garbage\n" // a guard file that cannot take them
+        phone.guards.failWrite = true // a guard file that cannot take them
         val gate = WalletGateState(wallets)
         gate.forget("test")
         assertEquals(Boot.Locked, gate.boot, "a forget that cannot move the older guards")
         assertEquals(0, phone.place(P1).erases + phone.place(P2).erases, "nothing is erased")
 
-        phone.guards.delete()
+        phone.guards.failWrite = false
         gate.forget("test")
         assertEquals(Boot.Onboarding, gate.boot)
         assertEquals(pendingA, phone.guards.guardOf(a.fingerprint))
@@ -1192,13 +1192,13 @@ class WalletsTest {
         val phone = ShelfPhone().saved(P1, 1)
         phone.place(P2).write(oldRecordBytesFor(a, pending), WriteMode.Create)
         phone.place(P2).writes.clear()
-        phone.guards.unreadable = true // at the unlock the guard file cannot take it, so the record keeps it
+        phone.guards.failWrite = true // at the unlock the guard file cannot take it, so the record keeps it
         val wallets = phone.unlocked()
         val book = book(FakeVaultsStorage(), wallets).apply { sync() }
         assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P2), book, "test") { error("not gone") }, "while the guard file cannot take it")
         assertEquals(0, phone.place(P2).erases)
 
-        phone.guards.unreadable = false
+        phone.guards.failWrite = false
         assertEquals(WalletRemoval.Removed, wallets.remove(wallets.at(P2), book, "test") {})
         assertEquals(pending, phone.guards.guardOf(a.fingerprint), "the guard outlives the wallet, so the same words refuse until it settles")
         assertEquals(1, phone.place(P2).erases)

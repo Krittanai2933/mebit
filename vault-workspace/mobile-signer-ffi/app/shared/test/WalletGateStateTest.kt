@@ -344,7 +344,6 @@ class WalletGateStateTest {
     fun aForgetThatCannotMoveAnOlderRecordsGuardErasesNothingAndSaysItFailed(): Unit = runBlocking {
         val pending = UnconfirmedSend(TEST_TXID, SENT_AT)
         val cannotMove = listOf(
-            "a damaged guard file" to { FakePlainFile().apply { text = "garbage\n" } },
             "a guard file that cannot be written" to { FakePlainFile().apply { failWrite = true } },
             "another payment's guard in the file" to {
                 FakePlainFile().also { assertEquals(Claim.Written, PendingPayments(it).claim(TEST_CHECK, UnconfirmedSend("f".repeat(64), SENT_AT))) }
@@ -365,15 +364,16 @@ class WalletGateStateTest {
                 assertEquals(text, app.guards.text, "the guard file, $case")
             }
         }
-        for (recovery in listOf(false, true)) {
-            val app = OlderRecordLaunch(pending, FakePlainFile(), derivesTo = if (recovery) OTHER_CHECK else TEST_CHECK)
+        // A damaged file takes the guard too, because no screen left could clear the damage first (issue #126).
+        for (recovery in listOf(false, true)) for (text in listOf(null, "garbage\n")) {
+            val app = OlderRecordLaunch(pending, FakePlainFile().also { it.text = text }, derivesTo = if (recovery) OTHER_CHECK else TEST_CHECK)
             if (recovery) {
                 app.gate.unlock("test")
                 assertEquals(Cause.Corrupt, assertIs<Boot.Broken>(app.gate.boot, "a record whose key derives to another wallet").cause)
             }
             app.gate.forget("test")
-            assertEquals(Boot.Onboarding, app.gate.boot, "a forget whose guard moved, recovery $recovery")
-            assertEquals(pending, app.guards.guardOf(TEST_CHECK), "the guard under the record's fingerprint, recovery $recovery")
+            assertEquals(Boot.Onboarding, app.gate.boot, "a forget whose guard moved, recovery $recovery, $text")
+            assertEquals(pending, app.guards.guardOf(TEST_CHECK), "the guard under the record's fingerprint, recovery $recovery, $text")
         }
     }
 
