@@ -124,7 +124,7 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
     val pairings = rememberPairings(network)
     val biometrics = rememberBiometrics()
     // The pay-twice guard files, one-key and several-key, and the last-used wallet sit beside the scan files. Built together, because
-    // each asks the other: the book is saved for the wallets' keys, and a wallet's clear of a damaged guard file names the book's wallets.
+    // each asks the other: the book is saved for the wallets' keys, and the wallets read key names and App Lock from the book.
     val (wallets, vaults) = remember(shelf, scanDir, storage, pairings, biometrics) {
         lateinit var book: SavedVaults
         val wallets = Wallets(
