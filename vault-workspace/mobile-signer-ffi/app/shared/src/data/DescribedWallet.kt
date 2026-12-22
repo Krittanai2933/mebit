@@ -115,14 +115,12 @@ sealed interface DevicePayment {
 /**
  * The chain side of a one-key hardware wallet: what [SingleSigWallet] is to a phone wallet, with the device signing in place of the
  * phone's key, and no fee bump or cancel. Every call that reaches Rust or the network suspends and runs on [io], off the main thread.
- * The pay-twice guard is the phone's one guard file, under [HardwareWallet.guardKey]. [others] gives every other wallet's guard key,
- * for a clear of a damaged guard file, null while one could go unnamed.
+ * The pay-twice guard is the phone's one guard file, under [HardwareWallet.guardKey].
  */
 class DescribedWallet internal constructor(
     wallet: HardwareWallet,
     private val payments: PendingPayments,
     private val link: HardwareLink,
-    private val others: () -> List<String>?,
     private val core: DescribedCore = DescribedCore(),
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     private val io: CoroutineDispatcher = Dispatchers.Default,
@@ -359,7 +357,7 @@ class DescribedWallet internal constructor(
         val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
         val outcome = payments.repost(wallet.guardKey, pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
         if (outcome == Repost.Out && !pending.holdsCancel) {
-            payments.settle(wallet.guardKey, pending, others())
+            payments.settle(wallet.guardKey, pending)
             if (unconfirmedSend == pending) unconfirmedSend = null
         }
         outcome
@@ -370,7 +368,7 @@ class DescribedWallet internal constructor(
      * the phone, and only that one. False, with it kept, when the phone could not drop it.
      */
     override fun clearUnconfirmedSend(guard: Unsettled): Boolean {
-        if (!payments.settle(wallet.guardKey, guard, others())) return false
+        if (!payments.settle(wallet.guardKey, guard)) return false
         if (unconfirmedSend == guard) unconfirmedSend = null
         return true
     }

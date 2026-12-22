@@ -136,7 +136,6 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
                 pairings.deleteAll()
             },
             vaultPayments = PendingPayments(scanDir?.let { plainFile("$it/pending-vault-payment") }),
-            bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             bookKeyName = { book.current.phoneKeyNames[it] },
             bookAnswersAppLock = { book.answersAppLock() },

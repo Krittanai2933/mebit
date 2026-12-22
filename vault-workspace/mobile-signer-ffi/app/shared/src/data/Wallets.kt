@@ -110,7 +110,7 @@ internal sealed interface Every {
 /**
  * Every wallet this phone holds, in memory. The store is the truth about what exists. This list is derived from it at the unlock and
  * kept in step by [beginAdd] and [remove], its only writers. Sessions write their own records and never see this list, except through
- * the read-only `onPhone` and `others` checks, so two wallets never coordinate a write.
+ * the read-only `onPhone` check, so two wallets never coordinate a write.
  *
  * Holds at least one entry at all times: an empty wallet at place 1 until the unlock or the first create, because the nav host needs a session for Welcome.
  * At most one entry with no key can take one, because [beginAdd] reuses it. An empty entry at a place a record that never opens holds
@@ -131,8 +131,6 @@ class Wallets internal constructor(
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     /** The several-key wallets' pay-twice guards, keyed by [vaultGuardKey], in a file apart from [payments], whose format a vault line would break. */
     internal val vaultPayments: PendingPayments = PendingPayments(null),
-    /** The guard keys of the book's Jade and Trezor wallets ([SavedVaults.guardKeys]), null while the book cannot be judged. */
-    private val bookGuardKeys: () -> List<String>? = { emptyList() },
     /** The book's Jade and Trezor wallets, whose key and address type no phone wallet may take. */
     private val bookHardware: () -> List<HardwareWallet> = { emptyList() },
     /** The name the book holds for the phone key at a place ([VaultBook.phoneKeyNames]). */
@@ -164,25 +162,11 @@ class Wallets internal constructor(
             onTestnet = { fingerprint -> onTestnet(fingerprint) },
             onPhone = { fingerprint -> all.any { it.place != place && it.session.fingerprint.equals(fingerprint, ignoreCase = true) } || heldBackGuard(fingerprint) != null },
             heldBack = ::heldBackGuard,
-            others = { guardKeysBut(place) },
             hardwareWith = { fingerprint, type -> bookHardware().firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name },
             givenName = { bookKeyName(place) },
         ),
         newChain(),
     )
-
-    /**
-     * Every pay-twice guard key on this phone: each listed wallet's fingerprint, then the book's wallets' keys, so a damaged guard file
-     * that one wallet's user clears leaves a line for each of the others. Null while one could go unnamed: a place that did not open but
-     * may at the next launch, or a book that cannot be judged.
-     */
-    fun guardKeys(): List<String>? = guardKeysBut(null)
-
-    private fun guardKeysBut(place: Place?): List<String>? {
-        if (unreadMayOpen) return null
-        val book = bookGuardKeys() ?: return null
-        return (listed.filter { it.place != place }.map { it.session.fingerprint } + book).distinct()
-    }
 
     var all: List<OpenWallet> by mutableStateOf(listOf(empty(Place.FIRST)))
         private set
