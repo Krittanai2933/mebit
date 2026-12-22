@@ -137,7 +137,7 @@ internal fun PhoneSingleSigHome(
                 PolicyCard(
                     board = WalletBoard.Home,
                     dot = MbBtcOrange,
-                    summary = if (unopened) "เปิดกุญแจไม่ได้ · ดูยอดได้ แต่ส่งเงินไม่ได้" else "ไม่พบกุญแจนี้ในเครื่อง · ดูยอดและรับเงินได้เท่านั้น",
+                    summary = if (unopened) "เปิดกุญแจไม่ได้ · ยังส่งเงินไม่ได้" else "ไม่พบกุญแจนี้ในเครื่อง · ดูยอดและรับเงินได้เท่านั้น",
                     keys = listOf(
                         KeyRowText(
                             if (unopened) "เปิดกุญแจไม่ได้" else "ไม่พบกุญแจ",

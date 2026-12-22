@@ -244,7 +244,7 @@ private fun SendForm(
             cannotSend?.let {
                 IssueBanner(
                     title = it.why,
-                    message = "${it.still} · ${it.fix}",
+                    message = it.message,
                     tag = "missing_key_banner",
                 )
                 Spacer(modifier = Modifier.height(16.dp))

@@ -101,13 +101,14 @@ internal fun PhoneKeyLink.keyLine(): String = when (this) {
 /** Pure. Why this wallet cannot send and what to do about it, or null when its key is open. */
 internal fun PhoneKeyLink.cannotSend(): CannotSend? = when (this) {
     is PhoneKeyLink.Present -> null
-    PhoneKeyLink.Missing -> CannotSend("ไม่พบกุญแจนี้ในเครื่อง", "กระเป๋านี้ดูยอดและรับเงินได้เท่านั้น", "นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน")
-    is PhoneKeyLink.Unopened -> CannotSend("เปิดกุญแจของกระเป๋านี้ไม่ได้", "ดูยอดได้ แต่ส่งเงินไม่ได้", if (mayOpenLater) "ปิดแอปแล้วเปิดใหม่เพื่อลองอีกครั้ง" else "นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน")
+    PhoneKeyLink.Missing -> CannotSend("ไม่พบกุญแจนี้ในเครื่อง", "นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน", still = "กระเป๋านี้ดูยอดและรับเงินได้เท่านั้น")
+    is PhoneKeyLink.Unopened -> CannotSend("เปิดกุญแจไม่ได้", if (mayOpenLater) "ปิดแล้วเปิดแอปใหม่ก่อนส่งเงิน" else "นำเข้า 24 คำเดิมเพื่อส่งเงิน")
 }
 
 /** [still] is what the wallet can do without its key, for the Send screen's banner. */
-internal data class CannotSend(val why: String, val still: String, val fix: String) {
+internal data class CannotSend(val why: String, val fix: String, val still: String? = null) {
     val line: String get() = "$why · $fix"
+    val message: String get() = listOfNotNull(still, fix).joinToString(" · ")
 }
 
 sealed interface SingleSigAdd {

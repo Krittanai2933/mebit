@@ -371,11 +371,11 @@ private fun NoKeyBanner(unopened: Boolean, onImportKey: (() -> Unit)?) {
         )
         Spacer(modifier = Modifier.width(14.dp))
         Column {
-            Text(if (unopened) "เปิดกุญแจของกระเป๋านี้ไม่ได้" else "ไม่มีกุญแจของ Wallet นี้ในเครื่องแล้ว", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
+            Text(if (unopened) "เปิดกุญแจไม่ได้" else "ไม่มีกุญแจของ Wallet นี้ในเครื่องแล้ว", color = NoKeyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
             if (unopened) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    if (onImportKey == null) "ปิดแอปแล้วเปิดใหม่ก่อนรับเงิน · ถ้ายังไม่ได้จด 24 คำ อย่าเพิ่งรับเงิน" else "ถ้าไม่ได้จด 24 คำไว้ อย่ารับเงินเข้ากระเป๋านี้",
+                    if (onImportKey == null) "ปิดแล้วเปิดแอปใหม่ก่อนรับเงิน" else "ถ้าไม่มี 24 คำ อย่ารับเงิน",
                     color = NoKeyInk,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
