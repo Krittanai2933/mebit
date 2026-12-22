@@ -217,7 +217,7 @@ class OnboardingSession(
         if (!inFirstSetup || imported || words.isEmpty() || held == Held.Staged) return
         if (passphrase == this.passphrase) return
         if (held == Held.Stale) {
-            lastError = PASSPHRASE_NOT_SAVED
+            lastError = PASSPHRASE_STALE
             return
         }
         val kept = held
@@ -243,7 +243,7 @@ class OnboardingSession(
         addressType = type
         backupConfirmed = backupBefore
         addressTypeConfirmed = confirmedBefore
-        lastError = PASSPHRASE_NOT_SAVED
+        lastError = if (held == Held.Stale) PASSPHRASE_STALE else PASSPHRASE_NOT_SAVED
     }
 
     /**
@@ -276,9 +276,10 @@ class OnboardingSession(
         persist()
     }
 
-    /** The Wallet list has shown the wallet, so its key and its address type are final. */
+    /** The Wallet list has shown the wallet, so its key and its address type are final, and an error of its setup says nothing any more. */
     fun endFirstSetup() {
         inFirstSetup = false
+        lastError = null
     }
 
     /**
@@ -625,6 +626,9 @@ class OnboardingSession(
         const val ON_PHONE = "กระเป๋านี้อยู่ในเครื่องนี้แล้ว"
 
         /** The refusal when the phone did not save a passphrase change, so the key shown is the one from before it. */
-        const val PASSPHRASE_NOT_SAVED = "ยังไม่ได้เปลี่ยน passphrase · บันทึกลงเครื่องไม่สำเร็จ ลองตั้งอีกครั้ง หรือปิดแอปแล้วเปิดใหม่"
+        const val PASSPHRASE_NOT_SAVED = "ยังไม่ได้เปลี่ยน passphrase · บันทึกลงเครื่องไม่สำเร็จ ลองตั้งอีกครั้ง"
+
+        /** The same refusal once another instance changed the copy on the phone, when no save of this run can work. */
+        const val PASSPHRASE_STALE = "ยังไม่ได้เปลี่ยน passphrase · กุญแจในเครื่องถูกแก้จากที่อื่นแล้ว ปิดแอปแล้วเปิดใหม่"
     }
 }
