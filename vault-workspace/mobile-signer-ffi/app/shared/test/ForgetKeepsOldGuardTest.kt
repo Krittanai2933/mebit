@@ -289,7 +289,7 @@ class ForgetKeepsOldGuardTest {
 
     // Only an erase or a user's clear may replace a damaged file, because one that cannot be read now may be read later.
     @Test
-    fun aLaunchAndAPaymentLeaveADamagedFileAsItIs(): Unit = runBlocking {
+    fun aLaunchAPaymentAndAnImportLeaveADamagedFileAsItIs(): Unit = runBlocking {
         for (way in listOf(Way.BrokenKey, Way.OpenKey)) for (file in damagedFiles) {
             val story = "$way, $file"
             val run = ready(way, file)
@@ -298,6 +298,10 @@ class ForgetKeepsOldGuardTest {
             repeat(2) {
                 assertFalse(run.app.pay(run.app.hardware.all.single()), story)
                 run.app.wallets.all.forEach { it.session.flushPendingSave() }
+                if (way == Way.BrokenKey) {
+                    assertNotNull(run.app.wallets.beginAdd()).session.restoreFromWords(wordsOfKey(1), "", accepted = true)
+                    assertFalse(run.app.wallets.listed.any { it.session.fingerprint == fp }, "the key stays out while its record holds the older payment, $story")
+                }
                 run.launch()
             }
             assertEquals(0, run.phone.guards.writes, story)
