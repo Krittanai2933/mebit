@@ -41,5 +41,9 @@ internal class OneKeyGuard(
         if ((payments.of(fingerprint) as? UnconfirmedSend)?.txid == guard.txid) fingerprint else guardKey
 
     /** Drops [guard] from this wallet's line and from the key's, whichever holds it. A settle of a line that does not hold it changes nothing. */
-    fun settle(guard: Unsettled): Boolean = payments.settle(guardKey, guard) && keys.settle(fingerprint, guard)
+    fun settle(guard: Unsettled): Boolean = payments.settle(guardKey, guard) && when (guard) {
+        is UnconfirmedSend -> keys.settle(fingerprint, guard)
+        // The damage is the file's, not a key's. A session that a key delete empties now would write a line with no name, which damages the file again.
+        DamagedGuard -> payments.settle(fingerprint, guard)
+    }
 }
