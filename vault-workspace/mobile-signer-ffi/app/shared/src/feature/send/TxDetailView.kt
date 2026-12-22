@@ -118,7 +118,7 @@ internal fun txDetailView(row: HotTx, load: TxDetailLoad, quote: FiatQuote?, net
             TxDetailLoad.Loading -> TxNote("กำลังโหลดรายละเอียด…", "tx_loading", retry = false)
             TxDetailLoad.NotFound -> TxNote("ไม่พบธุรกรรมนี้ใน explorer ตอนนี้", "tx_not_found", retry = true)
             is TxDetailLoad.Failed -> TxNote(readErrorThai(load.rustText), "tx_failed", retry = true)
-            is TxDetailLoad.Loaded, TxDetailLoad.RowOnly -> null
+            is TxDetailLoad.Loaded -> null
         },
         debugText = (load as? TxDetailLoad.Failed)?.rustText,
     )

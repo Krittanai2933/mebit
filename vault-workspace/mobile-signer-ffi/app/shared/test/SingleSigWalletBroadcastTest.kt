@@ -75,7 +75,7 @@ private data class Seen(val returned: Boolean, val txid: String, val error: Stri
 
 private fun SingleSigWallet.seen(returned: Boolean) = Seen(returned, lastTxid, lastError, balanceSats, receiveAddress)
 
-/** Prepare, then post with no question between, as the Review screen does when the fee needs none ([feeQuestion]). The demo mock holds nothing to post. */
+/** Prepare, then post with no question between, as the Review screen does when the fee needs none ([feeQuestion]). */
 internal fun SingleSigWallet.broadcast(session: OnboardingSession, amountSats: Long, feeRateSatVb: Long, destination: String, sendAll: Boolean = false): Boolean =
     prepare(session, amountSats, feeRateSatVb, destination, sendAll = sendAll) && (heldSend == null || post(session))
 
@@ -189,27 +189,14 @@ private fun restart(store: FakeSecureStore, guards: FakePlainFile): OnboardingSe
     return session
 }
 
-private fun walletThatMustNotCallHot(nowSeconds: () -> Long = { 0L }) = SingleSigWallet(
+private fun walletThatMustNotCallHot() = SingleSigWallet(
     prepareAtRate = { _, _, _, _, _, _, _ -> fail("prepare ran") },
     prepareAll = { _, _, _, _, _, _ -> fail("prepareAll ran") },
     postHex = { _, _, _ -> fail("post ran") },
     snapshot = { _, _, _, _ -> fail("snapshot ran") },
     fetchHistory = { _, _, _, _ -> fail("history ran") },
-    nowSeconds = nowSeconds,
     quoteSend = { _, _, _, _, _, _, _ -> fail("quote ran") },
 )
-
-/** The demo fixture holds 1,250,000 sats: a payment above that is refused, one within it is deducted with its fee under a mock txid. */
-private fun assertMockPayments(wallet: SingleSigWallet, session: OnboardingSession) {
-    assertFalse(wallet.broadcast(session, 1_250_000, 8, DESTINATION))
-    assertEquals("ยอดไม่พอ", wallet.lastError)
-    assertEquals(1_250_000L, wallet.balanceSats)
-    assertTrue(wallet.broadcast(session, 100_000, 8, DESTINATION))
-    assertNull(wallet.lastError)
-    assertEquals(1_148_872L, wallet.balanceSats)
-    assertEquals(1_148_872L, wallet.spendableSats)
-    assertTrue(wallet.lastTxid.startsWith("mocktxid_"), wallet.lastTxid)
-}
 
 class SingleSigWalletBroadcastTest {
     @Test
@@ -254,12 +241,14 @@ class SingleSigWalletBroadcastTest {
     }
 
     @Test
-    fun withoutASeedThePaymentIsMockedAndNoHotCallRuns() {
+    fun aSessionWithoutASeedIsRefusedAndNoPaymentIsFakedAndNoHotCallRuns() {
         val wallet = walletThatMustNotCallHot()
         val session = OnboardingSession()
-        wallet.bindSession(session)
-        assertFalse(wallet.live)
-        assertMockPayments(wallet, session)
+        assertFalse(wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertEquals(NOT_LIVE, wallet.lastError)
+        assertEquals("", wallet.lastTxid, "no mock txid")
+        assertEquals(0L, wallet.lastSentAtSeconds)
+        assertEquals(QuoteLoad.Failed(NOT_LIVE), wallet.quote(session, SendRequest(DESTINATION, 100_000, 8, sendAll = false)), "no quote without a seed")
     }
 
     @Test
@@ -323,27 +312,6 @@ class SingleSigWalletBroadcastTest {
     }
 
     @Test
-    fun aMockPaymentRecordsTheClockAndARefusedOneDoesNot() {
-        val wallet = walletThatMustNotCallHot { SENT_AT }
-        val session = OnboardingSession()
-        wallet.bindSession(session)
-        assertFalse(wallet.broadcast(session, 1_250_000, 8, DESTINATION))
-        assertEquals(0L, wallet.lastSentAtSeconds)
-        assertTrue(wallet.broadcast(session, 100_000, 8, DESTINATION))
-        assertEquals(SENT_AT, wallet.lastSentAtSeconds)
-    }
-
-    @Test
-    fun theDemoFixtureForgetsTheSendTime() {
-        val hot = FakeHot()
-        val session = hot.goLive()
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
-        assertEquals(SENT_AT, hot.wallet.lastSentAtSeconds)
-        hot.wallet.useDemoFixture()
-        assertEquals(0L, hot.wallet.lastSentAtSeconds)
-    }
-
-    @Test
     fun aRealKeyOnAnUnavailableWalletIsRefusedAndNoPaymentIsFaked() {
         val hot = FakeHot()
         hot.snapshotResult = { throw IllegalStateException("esplora unreachable") }
@@ -356,14 +324,12 @@ class SingleSigWalletBroadcastTest {
     }
 
     @Test
-    fun aRealKeyWhoseFirstBindHasNotEndedIsRefusedEvenWhileTheDemoBalanceShows() {
+    fun aRealKeyWhoseFirstBindHasNotEndedIsRefused() {
         val hot = FakeHot()
         val session = sessionWithWords(WORDS, PASSPHRASE)
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "a wallet never bound")
-        assertEquals(NOT_LIVE, hot.wallet.lastError)
-        hot.wallet.bindSession(OnboardingSession())
         val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
-        assertEquals(Seen(false, "", NOT_LIVE, 1_250_000L, "tb1qmebitdemosinglesig0000000000000000recv"), hot.wallet.seen(returned), "the demo's balance pays for nothing")
+        assertFalse(returned, "a wallet never bound")
+        assertEquals(Seen(false, "", NOT_LIVE, 0L, ""), hot.wallet.seen(returned), "no balance is read before the first bind")
         assertEquals(0L, hot.wallet.lastSentAtSeconds)
         assertEquals(emptyList<PrepareCall>(), hot.prepares)
     }
@@ -560,13 +526,14 @@ class SingleSigWalletBroadcastTest {
         assertTrue(offersUnconfirmedClear(SENT_AT, SENT_AT + 120), "at 120 s")
         assertTrue(offersUnconfirmedClear(SENT_AT, SENT_AT - 1), "with the clock moved back")
         val hot = FakeHot()
-        hot.unknownSend()
+        val session = hot.unknownSend()
         hot.clock = SENT_AT + 119
         assertFalse(hot.wallet.unconfirmedClearOffered(), "the wallet at 119 s")
         hot.clock = SENT_AT + 120
         assertTrue(hot.wallet.unconfirmedClearOffered(), "the wallet at 120 s")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the offer cleared the guard")
-        hot.wallet.useDemoFixture()
+        hot.wallet.clearUnconfirmedSend(session, UnconfirmedSend(TXID, SENT_AT))
+        assertNull(hot.wallet.unconfirmedSend, "the guard the user cleared")
         assertFalse(hot.wallet.unconfirmedClearOffered(), "without a guard")
     }
 
@@ -584,14 +551,6 @@ class SingleSigWalletBroadcastTest {
         assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "the phone after the clear")
         assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a new payment after the clear")
         assertEquals(2, hot.posts.size)
-    }
-
-    @Test
-    fun theDemoFixtureForgetsAnUnknownBroadcast() {
-        val hot = FakeHot()
-        hot.unknownSend()
-        hot.wallet.useDemoFixture()
-        assertNull(hot.wallet.unconfirmedSend)
     }
 
     @Test
@@ -640,21 +599,6 @@ class SingleSigWalletBroadcastTest {
     }
 
     @Test
-    fun theDemoFixtureNeverTouchesASavedPaymentOfUnknownOutcome() {
-        val phone = Phone(UnconfirmedSend(TXID, SENT_AT))
-        val session = restart(phone.store, phone.guards)
-        val hot = FakeHot()
-        hot.wallet.bindSession(session)
-        hot.wallet.useDemoFixture()
-        assertNull(hot.wallet.unconfirmedSend, "the fixture's own clear")
-        assertEquals(1, phone.store.writes.size, "the fixture wrote the wallet")
-        assertEquals(1, phone.guards.writes, "the fixture wrote the guard file")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), restart(phone.store, phone.guards).unconfirmedSend(), "what the next cold start restores")
-        hot.wallet.bindSession(session)
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the next bind of the real key")
-    }
-
-    @Test
     fun aBindOfASessionWithoutAPaymentOfUnknownOutcomeKeepsTheWalletsOwn() {
         val hot = FakeHot()
         hot.unknownSend()
@@ -681,8 +625,6 @@ class SingleSigWalletBroadcastTest {
         hot.prepareResult = { PreparedSend(TXID, "hex-1", 1_672uL, 100_000uL) }
         assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
         assertEquals(1_672L, hot.wallet.lastFeeSats, "two coins at 8 sat/vB, not 8 x 141")
-        hot.wallet.useDemoFixture()
-        assertEquals(0L, hot.wallet.lastFeeSats)
     }
 
     // Open item 73: send all over two coins. The core spends every coin and sets the amount, so the app's estimate never reaches it.
@@ -708,12 +650,10 @@ class SingleSigWalletBroadcastTest {
         assertEquals(emptyList<PrepareAllCall>(), hot.prepareAlls)
         assertEquals(1, hot.prepares.size)
         assertEquals(100_000L, hot.wallet.lastAmountSats)
-        hot.wallet.useDemoFixture()
-        assertEquals(0L, hot.wallet.lastAmountSats)
     }
 
     @Test
-    fun aSendAllRefusalSetsNoGuardAndSpeaksThaiAndAMockSendAllIsDeducted() {
+    fun aSendAllRefusalSetsNoGuardAndSpeaksThai() {
         val hot = FakeHot()
         val session = hot.goLive()
         hot.prepareAllResult = { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: the whole balance 403 less the fee 110 is below the network's 294 sat dust floor") }
@@ -721,12 +661,6 @@ class SingleSigWalletBroadcastTest {
         assertEquals(sendErrorThai("the whole balance 403 less the fee 110 is below the network's 294 sat dust floor"), hot.wallet.lastError)
         assertNull(hot.wallet.unconfirmedSend)
         assertEquals(emptyList<PostCall>(), hot.posts)
-        val demo = walletThatMustNotCallHot()
-        val fresh = OnboardingSession()
-        demo.bindSession(fresh)
-        assertTrue(demo.broadcast(fresh, 1_250_000L - 1_128L, 8, DESTINATION, sendAll = true))
-        assertEquals(0L, demo.balanceSats)
-        assertEquals(1_250_000L - 1_128L, demo.lastAmountSats)
     }
 
     @Test
@@ -737,16 +671,6 @@ class SingleSigWalletBroadcastTest {
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("esplora post: status code 400: bad-txns-inputs-missingorspent") }
         assertFalse(hot.wallet.broadcast(session, 100_000, 15, DESTINATION))
         assertEquals(1_128L, hot.wallet.lastFeeSats)
-    }
-
-    @Test
-    fun aMockPaymentPaysTheEstimate() {
-        val wallet = walletThatMustNotCallHot()
-        val session = OnboardingSession()
-        wallet.bindSession(session)
-        assertTrue(wallet.broadcast(session, 100_000, 15, DESTINATION))
-        assertEquals(1_250_000L - 100_000L - 2_115L, wallet.balanceSats)
-        assertEquals(2_115L, wallet.lastFeeSats)
     }
 
     // Open item 77. A fee the core charges for many coins is held for the user's word, with nothing written and nothing posted.
@@ -805,7 +729,7 @@ class SingleSigWalletBroadcastTest {
     }
 
     @Test
-    fun aHeldPaymentIsReplacedByTheNextPrepareAndForgottenByTheDemoFixture() {
+    fun aHeldPaymentIsReplacedByTheNextPrepareAndForgottenByTheDrop() {
         val hot = FakeHot()
         val session = hot.goLive()
         hot.prepareResult = { PreparedSend(TXID, "hex-first", 2_760uL, 10_000uL) }
@@ -816,7 +740,7 @@ class SingleSigWalletBroadcastTest {
         assertTrue(hot.wallet.post(session))
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-second", TXID)), hot.posts, "only the payment the user saw last")
         assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
-        hot.wallet.useDemoFixture()
+        hot.wallet.dropHeldSend()
         assertNull(hot.wallet.heldSend)
     }
 
@@ -880,18 +804,6 @@ class SingleSigWalletBroadcastTest {
         assertEquals(emptyList<PostCall>(), hot.posts)
         assertEquals(writes, hot.store.writes.size)
         assertEquals(0, hot.guards.writes)
-    }
-
-    // The demo has no core to ask, so its quote is the mock payment it then makes: the rate times the type's typical size.
-    @Test
-    fun theDemoQuoteIsWhatTheDemoMockPays() {
-        val wallet = walletThatMustNotCallHot()
-        val session = OnboardingSession()
-        wallet.bindSession(session)
-        val quote = assertIs<QuoteLoad.Quoted>(wallet.quote(session, SendRequest(DESTINATION, 100_000, 15, sendAll = false))).quote
-        assertEquals(2_115L, quote.feeSats)
-        assertTrue(wallet.broadcast(session, 100_000, 15, DESTINATION))
-        assertEquals(quote.feeSats to quote.amountSats, wallet.lastFeeSats to wallet.lastAmountSats)
     }
 
     @Test
@@ -978,11 +890,11 @@ class SingleSigWalletBroadcastTest {
         assertFalse(hot.wallet.post(session))
         assertEquals(emptyList<PostCall>(), hot.posts)
         hot.prepareResult = { rate ->
-            hot.wallet.useDemoFixture()
+            hot.wallet.dropHeldSend()
             PreparedSend(TXID, "hex-late", rate * 345uL, 10_000uL)
         }
-        assertFalse(hot.wallet.prepare(session, 10_000, 1, DESTINATION), "a prepare the demo fixture overtook")
-        assertNull(hot.wallet.heldSend, "a payment held after the demo fixture")
+        assertFalse(hot.wallet.prepare(session, 10_000, 1, DESTINATION), "a second prepare the drop overtook, after an earlier drop")
+        assertNull(hot.wallet.heldSend, "a payment held after the second drop")
         hot.wallet.bindSession(session)
         assertTrue(hot.wallet.live)
         hot.prepareResult = { PreparedSend(TXID, "hex-next", 2_760uL, 10_000uL) }
@@ -1116,8 +1028,6 @@ class SingleSigWalletBroadcastTest {
         hot.snapshotResult = { throw IllegalStateException("esplora unreachable") }
         hot.wallet.bindSession(session)
         assertEquals(0L, hot.wallet.spendableSats, "unknown, like the balance")
-        hot.wallet.useDemoFixture()
-        assertEquals(1_250_000L, hot.wallet.spendableSats, "the demo's")
     }
 
     // N1 of open item 79. The guard is keyed by the wallet's fingerprint: one wallet's payment of unknown outcome stops that wallet in

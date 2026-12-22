@@ -102,26 +102,6 @@ private val NoKeyInk = Color(0xFFA4231B)
 
 @Composable
 fun S2ReceiveBackupGateScreen(
-    wallet: SingleSigWallet,
-    session: OnboardingSession,
-    quotes: QuoteCache,
-    onBackedUp: () -> Unit,
-    onGoBackup: () -> Unit,
-    onBack: (() -> Unit)?,
-    onOpenCatalog: () -> Unit,
-) {
-    LaunchedEffect(session.backupConfirmed) { if (session.backupConfirmed) onBackedUp() }
-    ReceiveBackupGateLayout(
-        onGoBackup = onGoBackup,
-        onBack = onBack,
-        behind = {
-            SingleSigHome(wallet, session, quotes, onReceive = {}, onSend = {}, onHistory = {}, onOpenTx = {}, onOpenCatalog = {}, onClose = onBack ?: {}, tag = "s2_home_behind")
-        },
-    )
-}
-
-@Composable
-fun S2ReceiveBackupGateScreen(
     wallet: PhoneSingleSigChain,
     keySession: OnboardingSession,
     quotes: QuoteCache,
@@ -191,10 +171,10 @@ private fun ReceiveBackupGateLayout(
 /**
  * Penpot 4.9 Receive. The address is the first one the chain has not used, so it changes after money arrives at it (C6, see
  * open item 60). It sits on the board's branded card ([ReceiveCard]). Left out: the logo over the QR (it would cover data
- * modules, and each one spends error correction), and QR and share for the demo wallet (money sent to its made-up address is
- * lost). A real key whose balance could not be fetched keeps them, because its address is derived from the key offline and is
- * index 0, which the wallet still sees and spends. With no address at all, copy is off too. แชร์ opens Penpot's "4.3 Share
- * Choice" sheet: the address as text, or the same card as a picture (4.9.2), so a friend can scan it and check the address by eye.
+ * modules, and each one spends error correction). A wallet whose balance could not be fetched keeps QR and share, because its
+ * address is derived from the key offline, and the wallet still sees and spends it. With no address at all, QR, share and copy are
+ * off. แชร์ opens Penpot's "4.3 Share Choice" sheet: the address as text, or the same card as a picture (4.9.2), so a friend can scan
+ * it and check the address by eye.
  */
 @Composable
 fun S3ReceiveScreen(
@@ -220,7 +200,7 @@ fun S3ReceiveScreen(
 
 /**
  * Penpot 4.3.1 Receive for one vault: the QR and text of [address], its next unused receive address, null until the scan gave one. The board's
- * fresh-address line is left out, and a vault with a stand-in key gets no QR, as the demo wallet gets none.
+ * fresh-address line is left out, and a vault with a stand-in key gets no QR.
  */
 @Composable
 fun VaultReceiveScreen(

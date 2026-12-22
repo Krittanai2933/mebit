@@ -49,12 +49,6 @@ private class DetailChain(network: KeyNetwork = KeyNetwork.TEST, var answer: () 
 
 class SingleSigWalletDetailTest {
     @Test
-    fun theDemoWalletShowsItsRowAndAsksNothing() {
-        val wallet = SingleSigWallet(fetchDetail = { _, _, _, _, _ -> fail("the demo asked the explorer") })
-        assertEquals(TxDetailLoad.RowOnly, wallet.detail(OnboardingSession(), DETAIL_TXID))
-    }
-
-    @Test
     fun aFoundTransactionIsLoadedFromTheSessionsKeyOnTheNetworkAskedFor() {
         val chain = DetailChain { FOUND }
         assertEquals(TxDetailLoad.Loaded(FOUND), chain.wallet.detail(chain.session, DETAIL_TXID))
