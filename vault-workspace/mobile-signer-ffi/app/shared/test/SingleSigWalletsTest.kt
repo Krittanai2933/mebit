@@ -33,6 +33,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
+private const val DELETED_KEY_LINE = "ไม่พบกุญแจนี้ในเครื่อง · นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน"
+
 class SingleSigWalletsTest {
     private val bip48Xpub = "tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNdUXKJAQN8x4aZ4j6UZqGfnqFrD4NqyaTVGKbvEW54tsvPTK2UoSbCC1PJY8iCNiwTL3RWZEheQ"
     private val jadeFp = "11223344"
@@ -84,6 +86,7 @@ class SingleSigWalletsTest {
             phoneKeys = { wallets.listed },
             notKept = wallets::notKept,
             payments = wallets.payments,
+            unopened = { wallets.unopened },
             guardKeys = wallets::guardKeys,
             core = core,
             quoteSend = { _, _, _, _, _, amount, rate ->
@@ -359,16 +362,16 @@ class SingleSigWalletsTest {
 
         // post() refuses even a previously prepared heldSend, drops it, and never broadcasts!
         assertFalse(chain.post(), "post must refuse once phone key is deleted")
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
         assertNull(chain.heldSend, "heldSend dropped when key is missing")
         assertEquals(0, broadcasts)
 
-        // quote() and prepare() refuse cleanly with MISSING_KEY_SEND_LINE and never invoke hotQuote/hotPrepare.
+        // quote() and prepare() refuse cleanly and never invoke hotQuote/hotPrepare.
         val beforeCounts = rig.counts()
         val quoted = chain.quote(SendRequest("tb1qdest", 10_000L, 5L, sendAll = false))
-        assertEquals(QuoteLoad.Failed(MISSING_KEY_SEND_LINE), quoted)
+        assertEquals(QuoteLoad.Failed(DELETED_KEY_LINE), quoted)
         assertFalse(chain.prepare(10_000L, 5L, "tb1qdest"))
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
         assertEquals(beforeCounts, rig.counts(), "watch-only quote/prepare never reach signing functions")
 
         // Multisig vault marks the deleted phone key Elsewhere(KEY_NOT_HERE) while keeping Jade signable.
@@ -432,9 +435,9 @@ class SingleSigWalletsTest {
 
         assertEquals(KeyRemoval.Removed, rig.wallets.removeKey(phone, rig.book, ownerCheck = { true }))
         assertFalse(chain.prepareFeeBump(10L), "fee bump refuses without phone key")
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
         assertFalse(chain.prepareCancel(10L), "cancel refuses without phone key")
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
     }
 
     @Test
@@ -508,7 +511,7 @@ class SingleSigWalletsTest {
             }
             assertEquals(0, posts, line)
             assertEquals("$PUBLIC_FINGERPRINT $line\n", guards.text, "the guard stays as the build before wrote it")
-            assertEquals(QuoteLoad.Failed(MISSING_KEY_SEND_LINE), rig.quoted(ofAnotherKey), "another key's wallet has no payment out")
+            assertEquals(QuoteLoad.Failed(DELETED_KEY_LINE), rig.quoted(ofAnotherKey), "another key's wallet has no payment out")
         }
     }
 
