@@ -48,8 +48,8 @@ sealed interface Swap {
  * 64 lowercase hex, and the hex a transaction whose txid is the line's ([txidOf]). A replacement's line ([swap]) adds the txids it
  * replaces, "fingerprint txid seconds hex replaced,replaced", each 64 lowercase hex, distinct and not the line's own, and "cancel"
  * after them once its chain holds a cancel. A file that cannot be read, or holds anything else, is damaged. It may hide any
- * wallet's guard, so it is [DamagedGuard] for every wallet, refuses every claim, and only a user's clear replaces it ([settle]).
- * One user's clear speaks for one wallet, and the lost guard may be of a wallet deleted since, which no list on the phone names. So
+ * wallet's guard, so it is [DamagedGuard] for every wallet, refuses every claim, and only a user's clear ([settle]) or a
+ * forget of a key that names an older payment ([keptForErase]) replaces it. One user's clear speaks for one wallet, and the lost guard may be of a wallet deleted since, which no list on the phone names. So
  * the new file starts with "* damaged", which is [DamagedGuard] for every wallet but those with a "fingerprint cleared" line, a wallet
  * made or imported later included. It stays for good, because nothing can say which guards were lost. "fingerprint damaged" is what an
  * earlier build wrote for each wallet it knew of. A build before "* damaged" reads the file as damaged, which refuses every claim.
@@ -74,7 +74,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
 
     /**
      * Whether the file holds [send] for [fingerprint] now, written by this call or by an earlier move that the record's save did not
-     * follow. A damaged file, one that cannot take it, or another payment of that wallet in the file all leave it in the record alone.
+     * follow, on its own or in the chain of a fee bump or cancel since. A damaged file, one that cannot take it, or another payment of that wallet in the file all leave it in the record alone.
      * A file that was damaged takes it for a wallet not cleared too, unlike a [claim]: it is an older payment, not a new one, and once it
      * settles the wallet is [DamagedGuard] again.
      */
@@ -83,7 +83,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val guards = f.guards() ?: return@synchronized false
         when (val held = guards.lines[fingerprint]) {
             null -> f.add(guards, fingerprint, send)
-            is UnconfirmedSend -> held.txid == send.txid
+            is UnconfirmedSend -> held.covers(send)
             DamagedGuard -> false
         }
     }
@@ -99,7 +99,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val guards = f.guards() ?: Guards(cleared = emptySet())
         when (val held = guards.lines[fingerprint]) {
             null -> f.add(guards, fingerprint, send)
-            is UnconfirmedSend -> held.txid == send.txid
+            is UnconfirmedSend -> held.covers(send)
             DamagedGuard -> true
         }
     }
@@ -138,7 +138,8 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
 
     /**
      * Drops [guard] while the file still holds it: a payment's line while it still names that txid, so a late settle never drops a
-     * newer payment's guard, and [DamagedGuard] while the wallet still has it, so a late clear never drops a file that reads again. A
+     * newer payment's guard, and [DamagedGuard] while the wallet is not cleared of it, so a late clear never drops a file that reads again.
+     * A payment the wallet's line names stays, and the damage does not come back once that payment settles. A
      * damaged file gives way to one that stays damaged for every other wallet, because one user's clear speaks for one wallet.
      * False, dropping nothing, while a [repost] of that payment runs in this process. False too when the write or the delete that
      * drops it failed, so the guard may still be on the phone and the screen says the clear could not finish.
@@ -149,7 +150,8 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         when (guard) {
             DamagedGuard -> when {
                 guards == null -> f.keep(Guards(cleared = setOf(fingerprint)))
-                guards.of(fingerprint) == DamagedGuard -> f.keep(Guards(guards.lines - fingerprint, guards.cleared?.plus(fingerprint)))
+                guards.lines[fingerprint] == DamagedGuard -> f.keep(Guards(guards.lines - fingerprint, guards.cleared?.plus(fingerprint)))
+                guards.cleared != null && fingerprint !in guards.cleared -> f.keep(guards.copy(cleared = guards.cleared + fingerprint))
                 else -> true
             }
             is UnconfirmedSend -> {
@@ -201,6 +203,9 @@ private fun UnconfirmedSend.writable(): Boolean =
     TXID.matches(txid) && (hex == null || txidOf(hex) == txid) &&
         (replaces.isEmpty() || hex != null && replaces.all(REPLACED::matches) && replaces.toSet().size == replaces.size && txid !in replaces) &&
         (!holdsCancel || replaces.isNotEmpty())
+
+/** Whether this guard stops what [send]'s would: it is the same payment, or a later one of its chain. */
+private fun UnconfirmedSend.covers(send: UnconfirmedSend): Boolean = txid == send.txid || send.txid in replaces
 
 private fun encode(guards: Guards): String {
     val damage = guards.cleared?.let { cleared -> listOf(listOf(EVERY_WALLET, DAMAGED_MARK)) + cleared.map { listOf(it, CLEARED_MARK) } }.orEmpty()
