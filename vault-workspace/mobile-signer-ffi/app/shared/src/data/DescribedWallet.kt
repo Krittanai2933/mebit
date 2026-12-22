@@ -198,10 +198,10 @@ class DescribedWallet internal constructor(
         withContext(io) {
             lastError = null
             lastFailure = null
-            // The wallets of one key share its older guard, so another of them may have cleared it since.
-            val held = unconfirmedSend
-            val kept = guards.held()
-            if (unconfirmedSend == held && (held == null || kept == null)) unconfirmedSend = kept
+            // The wallets of one key share its older guard, so another of them may have cleared or replaced it since.
+            val shown = unconfirmedSend
+            val held = guards.heldAfter(shown)
+            if (unconfirmedSend == shown) unconfirmedSend = held
             try {
                 show(core.snapshot(wallet.descriptor, network))
                 // The history can speak only for the guard held as it begins to load.
