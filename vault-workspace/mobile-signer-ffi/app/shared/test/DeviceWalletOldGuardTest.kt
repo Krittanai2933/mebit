@@ -1,5 +1,6 @@
 package com.mebit.app.data
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.app.Place
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
@@ -361,6 +362,61 @@ class DeviceWalletOldGuardTest {
         assertTrue(run.chain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }, "and a second clear works")
         assertTrue(run.app.pay(run.jadeOrSafe7))
         assertEquals(listOf(OTHER_SIGNED_TXID), run.posts)
+    }
+
+    /** Runs [action] and deletes key 1 at its [look]-th look at that key's fingerprint, as another thread could. False when it looked fewer times. */
+    private fun Run.keyDeletedAtLook(look: Int, action: () -> Unit): Boolean {
+        val session = app.wallets.listed.single { it.session.fingerprint == fp }.session
+        val fingerprint = mutableSetOf<Any>()
+        Snapshot.observe(readObserver = { fingerprint += it }) { session.fingerprint }
+        var looks = 0
+        var deleted = false
+        Snapshot.observe(readObserver = {
+            if (!deleted && it in fingerprint && ++looks == look) {
+                deleted = true
+                assertTrue(session.forgetSavedWallet())
+            }
+        }) { action() }
+        return deleted
+    }
+
+    @Test
+    fun aKeyDeletedWhileADeviceWalletClearsADamagedFileDoesNotDamageItAgain(): Unit = clearsDamageWhileTheKeyIsDeleted(byDevice = true)
+
+    @Test
+    fun aKeyDeletedWhileItsPhoneWalletClearsADamagedFileDoesNotDamageItAgain(): Unit = clearsDamageWhileTheKeyIsDeleted(byDevice = false)
+
+    /** One run for each look the clear takes at the key, with the delete at that look, and a last run with no delete. */
+    private fun clearsDamageWhileTheKeyIsDeleted(byDevice: Boolean): Unit = runBlocking {
+        val others = listOf("aabb0008", "aabb0009", "aabb0010")
+        val files = listOf(
+            "garbage\n",
+            "* damaged\naabb0009 cleared\naabb0008 $SIGNED_TXID 900 $SIGNED_HEX\n",
+            "$fp damaged\naabb0008 $SIGNED_TXID 900 $SIGNED_HEX\n",
+        )
+        for (file in files) {
+            var look = 0
+            do {
+                val story = "look ${++look}, ${file.take(12).trim()}"
+                val run = Run().apply { launch() }
+                run.app.importKey(1)
+                val phoneWallet = run.app.addSingleSig(fp)
+                val jade = run.app.addHardware(WalletKind.JADE, fp, AddressType.TAPROOT)
+                val guards = run.phone.guards.apply { text = file }
+                val before = others.map(guards::guardOf)
+                val wallet: GuardExits = if (byDevice) run.chain(jade) else run.app.singleSigs.chain(phoneWallet).apply { refresh() }
+                assertEquals(DamagedGuard, wallet.unconfirmedSend, story)
+
+                val deleted = run.keyDeletedAtLook(look) { assertTrue(wallet.clearUnconfirmedSend(DamagedGuard), story) }
+
+                assertEquals(before, others.map(guards::guardOf), "the other wallets keep what they had, $story")
+                run.launch()
+                val reopened: GuardExits = if (byDevice) run.chain(run.jadeOrSafe7) else run.app.singleSigs.run { chain(all.single()).apply { refresh() } }
+                assertNull(reopened.unconfirmedSend, "the damage no longer stops this wallet, $story")
+                if (byDevice) assertTrue(run.app.pay(run.jadeOrSafe7), story)
+            } while (deleted)
+            assertTrue(look > 1, "the clear looks at the key, so a delete can meet it")
+        }
     }
 
     @Test
