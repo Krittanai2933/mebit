@@ -28,6 +28,8 @@ private enum class Os { Android, Ios }
  * The secret store of a phone whose screen lock can be removed and set again ([cycleLock]), over [files]. Android keeps the files, sealed to
  * a Keystore key that is gone. A write then starts a new key and answers TryLater until that key is ready ([keyReady]), as making one takes
  * the phone a moment. iOS deletes the items and stores again at once. [unavailable] makes the probe unable to answer.
+ * The probe keeps the store's promise, that Present means every copy on the phone opens. How the Android store keeps it, over a real
+ * Keystore, no JVM test can show.
  */
 private class LockableShelf(val files: FakeShelf, private val os: Os) : SecureShelf {
     override val network get() = files.network
@@ -58,7 +60,7 @@ private class LockableShelf(val files: FakeShelf, private val os: Os) : SecureSh
             probes++
             return unavailable?.let { StoreProbe.Unavailable(it) } ?: when {
                 Place.all.none(::held) -> StoreProbe.Empty
-                key == null -> StoreProbe.KeyGone
+                Place.all.any { held(it) && sealedTo[it] != key } -> StoreProbe.KeyGone
                 else -> StoreProbe.Present
             }
         }
@@ -276,18 +278,41 @@ class LockCycledUnseenTest {
         }
     }
 
-    // Only while the store's new key is not ready. Once it is, the probe answers Present and the other keys' dead copies stay unseen.
+    // The new key can be ready before the gate asks, and the older copies are dead either way.
     @Test
-    fun aKeyAddedAfterTheLockWasCycledRescuesTheOthersWhileTheStoreHasNoNewKey(): Unit = runBlocking {
+    fun aKeyAddedAfterTheLockWasCycledRescuesTheOlderKeys(): Unit = runBlocking {
+        for (readyFirst in listOf(false, true)) {
+            val case = "the new key is ready first=$readyFirst"
+            val rig = rig(Os.Android)
+            rig.lockable.cycleLock()
+            val added = rig.app.createKey(wordsOfKey(7))
+            assertTrue(rig.app.wallets.savesPending, "$case: the state the gate's effect is keyed on")
+            if (!readyFirst) assertTrue(rig.app.wallets.lockRead(lockPresent = true), case)
+            rig.lockable.keyReady()
+            assertFalse(rig.app.wallets.lockRead(lockPresent = true), "$case: every save landed")
+            added.session.endFirstSetup()
+            assertIs<SingleSigAdd.Added>(rig.addOneKey(rig.first), case)
+            rig.app.book.sync()
+            val later = rig.phone.open()
+            assertEquals(3, later.wallets.listed.size, "$case: all three keys open")
+            later.singleSigs.all.forEach { assertIs<PhoneKeyLink.Present>(later.singleSigs.keyLink(it), case) }
+        }
+    }
+
+    // A dead copy this run never opened can only be deleted, so the store says KeyGone until then.
+    @Test
+    fun aDeadCopyNobodyHoldsNeverStopsTheOtherKeys(): Unit = runBlocking {
         val rig = rig(Os.Android)
+        val stranger = Place.all.first { it !in listOf(rig.first.place, rig.second.place) }
+        assertIs<WriteResult.Written>(rig.lockable.store(stranger).write(byteArrayOf(1), WriteMode.Create))
         rig.lockable.cycleLock()
-        val added = rig.app.createKey(wordsOfKey(7))
-        assertTrue(rig.app.wallets.savesPending, "the state the gate's effect is keyed on")
-        assertTrue(rig.app.wallets.lockRead(lockPresent = true), "the new key is not ready yet")
+        rig.app.wallets.lockRead(lockPresent = true)
         rig.lockable.keyReady()
-        assertFalse(rig.app.wallets.lockRead(lockPresent = true), "every save landed")
-        added.session.endFirstSetup()
-        rig.app.book.sync()
-        assertEquals(3, rig.phone.open().wallets.listed.size, "all three keys open")
+        repeat(3) { assertFalse(rig.app.wallets.lockRead(lockPresent = true), "the gate stops, though the store still says KeyGone") }
+        assertEquals(StoreProbe.KeyGone, rig.lockable.store(Place.FIRST).probe())
+        val draft = rig.app.wizard()
+        assertIs<VaultCreate.Made>(draft.create(rig.app.planOf(rig.picks(rig.first), draft)))
+        assertIs<SingleSigAdd.Added>(rig.addOneKey(rig.second))
+        assertFalse(rig.app.wallets.savesPending)
     }
 }
