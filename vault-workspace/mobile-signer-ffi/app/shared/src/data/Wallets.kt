@@ -217,6 +217,26 @@ class Wallets internal constructor(
     private fun heldBackGuard(fingerprint: String): SingleSigWallet.UnconfirmedSend? =
         moveOldGuards { _, f -> f.equals(fingerprint, ignoreCase = true) }.values.firstOrNull()?.second
 
+    /**
+     * An older guard of a key wherever this phone keeps it, for a device wallet of the same words, which can pay without the phone's
+     * key: in the session of that key, held back ([heldBackGuard]) when its record did not install, or in the guard file.
+     */
+    internal val keyGuards = object : KeyGuards {
+        private fun session(fingerprint: String) = listed.firstOrNull { it.session.fingerprint.equals(fingerprint, ignoreCase = true) }?.session
+
+        override fun of(fingerprint: String): SingleSigWallet.Unsettled? {
+            session(fingerprint)?.let { return it.unconfirmedSend() }
+            val held = heldBackGuard(fingerprint) // first, because it tries the move into the file again
+            return payments.of(fingerprint) ?: held
+        }
+
+        override fun settle(fingerprint: String, guard: SingleSigWallet.Unsettled): Boolean {
+            session(fingerprint)?.let { return it.clearUnconfirmedSend(guard) }
+            if (guard is SingleSigWallet.UnconfirmedSend && heldBackGuard(fingerprint)?.txid == guard.txid) return false
+            return payments.settle(fingerprint, guard)
+        }
+    }
+
     /** The wallets a list may show: a real key that is not a staged import. The one rule behind 3.5, 4.3.0, 4.4.0 and the keyring. */
     val listed: List<OpenWallet>
         get() = all.filter { it.session.words.size >= 12 && it.session.saved != SaveState.Staged }
