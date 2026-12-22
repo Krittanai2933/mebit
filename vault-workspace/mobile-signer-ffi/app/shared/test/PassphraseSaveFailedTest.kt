@@ -6,6 +6,8 @@ import com.mebit.app.ReadResult
 import com.mebit.app.Why
 import com.mebit.app.WriteResult
 import com.mebit.app.feature.onboarding.saveNoticeText
+import com.mebit.app.navigation.MovieRoute
+import com.mebit.app.navigation.endSetup
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.SoftwareAccountKey
 import kotlinx.coroutines.CoroutineScope
@@ -18,7 +20,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -102,7 +103,7 @@ class PassphraseSaveFailedTest {
             refuse()
             repeat(2) {
                 session.changeNewKeyPassphrase(change.to)
-                assertNotNull(session.lastError, "$case: nothing says the passphrase was not changed")
+                assertEquals(NOT_SAVED_LINE, session.lastError, "$case: the line, try ${it + 1}")
                 assertEquals(before, shown(), "$case: the key shown, try ${it + 1}")
             }
             assertTrue(session.inFirstSetup, "$case: the user can try again")
@@ -174,7 +175,7 @@ class PassphraseSaveFailedTest {
 
             repeat(2) {
                 rig.session.changeNewKeyPassphrase(change.to)
-                assertNotNull(rig.session.lastError, "$case, try ${it + 1}")
+                assertEquals(STALE_LINE, rig.session.lastError, "$case: no try of this run can work, so the line says to reopen the app, try ${it + 1}")
                 assertEquals(before, rig.session.run { listOf(words, fingerprint, xpub, passphrase) }, "$case, try ${it + 1}")
                 assertEquals(SaveState.NotSaved, rig.session.saved, "$case: another copy is on the phone")
                 assertFalse(rig.session.keptOnPhone, case)
@@ -190,6 +191,27 @@ class PassphraseSaveFailedTest {
         }
     }
 
+    /** The line is about Backup Words of that setup. What still matters after it, that the phone does not hold the key, has its own notice. */
+    @Test
+    fun theLineEndsWithTheSetupAndTheNoticeOfAKeyThePhoneDoesNotHoldStays(): Unit = runBlocking {
+        for (stale in listOf(false, true)) for (later in listOf(false, true)) {
+            val case = "stale=$stale, later=$later"
+            val rig = rig(later)
+            if (stale) rig.phone.open().wallets.at(rig.key.place).session.markBackupConfirmed() else rig.refuse()
+            rig.session.changeNewKeyPassphrase("pw")
+            assertEquals(if (stale) STALE_LINE else NOT_SAVED_LINE, rig.session.lastError, case)
+            val shown = rig.shown()
+            val owed = rig.session.savePending
+
+            assertEquals(MovieRoute.Keyring, endSetup(rig.session), case)
+            assertNull(rig.session.lastError, "$case: the setup is over")
+            assertEquals(shown, rig.shown(), "$case: the end of setup changes nothing else")
+            assertEquals(owed, rig.session.savePending, "$case: a save owed stays owed")
+            assertEquals(stale, rig.app.wallets.notKept(rig.app.wallets.ownKeys()) != null, "$case: no wallet is made from a key the phone does not hold")
+            assertNotNull(rig.session.run { saveNoticeText(saved, notSavedBecause, lastSaveFailed) }, "$case: the notice of a failed save stays")
+        }
+    }
+
     /** The screen lock was removed and set again, so the copy may not open, and the store has no new key yet. */
     @Test
     fun aChangeWhileTheCopyMayNotOpenIsUndoneAndTheOwedSaveIsOfTheKeyShown(): Unit = runBlocking {
@@ -200,7 +222,7 @@ class PassphraseSaveFailedTest {
             rig.stored.read = ReadResult.KeyGone
             rig.app.wallets.lockRead(lockPresent = false)
             rig.session.changeNewKeyPassphrase(change.to)
-            assertNotNull(rig.session.lastError, "$change")
+            assertEquals(NOT_SAVED_LINE, rig.session.lastError, "$change")
             assertEquals(before to change.from, rig.session.run { fingerprint to passphrase }, "$change")
             assertFalse(rig.session.keptOnPhone, "$change: no wallet is made from a key whose copy may not open")
 
@@ -255,10 +277,10 @@ class PassphraseSaveFailedTest {
         session.generateThisDevice()
         store.write = WriteResult.Unavailable(Why.Other)
         session.changeNewKeyPassphrase("pw")
-        val unsaved = session.lastError
+        assertEquals(NOT_SAVED_LINE, session.lastError)
         val writes = store.writes.size
         session.changeNewKeyPassphrase("taken")
-        assertNotEquals(unsaved, assertNotNull(session.lastError), "the refusal names its own reason")
+        assertEquals(ON_PHONE_LINE, session.lastError, "the refusal names its own reason")
         assertEquals("" to fingerprintOfKey(PUBLIC_WORDS_24), session.run { passphrase to fingerprint })
         assertEquals(writes, store.writes.size, "a refused passphrase was written")
         store.write = null
@@ -334,7 +356,7 @@ class PassphraseSaveFailedTest {
             val expected = if (saves) "pw" else ""
             assertEquals(expected to fingerprintOfKey(PUBLIC_WORDS_24, expected), session.run { passphrase to fingerprint }, "saves=$saves")
             assertEquals(SaveState.Saved, session.saved, "saves=$saves")
-            assertEquals(saves, session.lastError == null, "saves=$saves")
+            assertEquals(if (saves) null else NOT_SAVED_LINE, session.lastError, "saves=$saves")
             store.write = null
             session.flushPendingSave()
             val copy = assertIs<UnlockResult.Opened>(SavedWallet(store).openNow()).record
@@ -343,6 +365,10 @@ class PassphraseSaveFailedTest {
     }
 
     private companion object {
+        // The session's lines are private, and a user reads them, so a change of either must fail here.
+        const val NOT_SAVED_LINE = "ยังไม่ได้เปลี่ยน passphrase · บันทึกลงเครื่องไม่สำเร็จ ลองตั้งอีกครั้ง"
+        const val STALE_LINE = "ยังไม่ได้เปลี่ยน passphrase · กุญแจในเครื่องถูกแก้จากที่อื่นแล้ว ปิดแอปแล้วเปิดใหม่"
+        const val ON_PHONE_LINE = "กระเป๋านี้อยู่ในเครื่องนี้แล้ว"
         val SAVED_KEY = SavedKey("key_1", "Jade", "cccc3333", "tpub-cccc3333", "m/48'/1'/0'/2'", KeySourceLabel.Jade, verified = true)
     }
 }
