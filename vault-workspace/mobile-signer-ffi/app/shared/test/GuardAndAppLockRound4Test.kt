@@ -116,7 +116,7 @@ class GuardAndAppLockRound4Test {
             postHex = { _, hex, txid -> posts += hex; HotSendResult(txid) },
         )
         return SingleSigWallets(
-            book, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, guardKeys = wallets::guardKeys, core = core, nowSeconds = { 2_000L },
+            book, phoneKeys = { wallets.listed }, notKept = wallets::notKept, unopened = { wallets.unopened }, payments = wallets.payments, guardKeys = wallets::guardKeys, core = core, nowSeconds = { 2_000L },
             quoteSend = { _, _, _, _, _, _, _ -> error("unused") },
             prepareAtRate = { _, _, _, _, _, _, _ -> val h = txHex(n++); PreparedSend(txidOf(h)!!, h, 500uL, 10_000uL) },
             prepareAll = { _, _, _, _, _, _ -> error("unused") },

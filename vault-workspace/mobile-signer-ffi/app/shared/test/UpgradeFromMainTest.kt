@@ -110,6 +110,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
             book,
             phoneKeys = { wallets.listed },
             notKept = wallets::notKept,
+            unopened = { wallets.unopened },
             payments = wallets.payments,
             guardKeys = wallets::guardKeys,
             core = DescribedCore(
