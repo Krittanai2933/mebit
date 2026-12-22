@@ -54,13 +54,11 @@ data class SingleSigRecord(
         get() = sha256(descriptor.encodeToByteArray()).take(4).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 }
 
-internal fun singleSigWalletName(saved: List<SingleSigRecord>): String {
-    if (saved.none { it.name == "กระเป๋าใช้จ่าย" }) return "กระเป๋าใช้จ่าย"
-    val highest = saved.mapNotNull {
-        if (it.name == "กระเป๋าใช้จ่าย") 1
-        else it.name.removePrefix("กระเป๋า ").takeIf { n -> n != it.name }?.toIntOrNull()
-    }.maxOrNull() ?: 1
-    return "กระเป๋า ${highest + 1}"
+/** "กระเป๋าใช้จ่าย", then "กระเป๋า 2" and on: one past the highest number a [saved] name carries, past every name in [taken]. */
+internal fun singleSigWalletName(saved: List<SingleSigRecord>, taken: List<String> = saved.map { it.name }): String {
+    if ("กระเป๋าใช้จ่าย" !in taken) return "กระเป๋าใช้จ่าย"
+    val highest = saved.mapNotNull { numberAfter("กระเป๋า", it.name) }.maxOrNull() ?: 1
+    return freeNumbered("กระเป๋า", maxOf(highest, 1) + 1L, taken)
 }
 
 /** The wallet of [key] in [type], with no id and no name yet, and receive address 0 as [describe] reads it. Throws when the key is from another path or the core refuses it. */
@@ -76,7 +74,7 @@ internal fun VaultBook.withSingleSig(wallet: SingleSigRecord): Pair<VaultBook, S
         ?: singleSigs.firstOrNull { it.fingerprint.equals(wallet.fingerprint, ignoreCase = true) && it.addressType == wallet.addressType }?.name
     if (taken != null) return this to SingleSigAdd.Duplicate(taken)
     val number = nextNumber(lastSingleSigNumber, singleSigs.map { it.id }, "sig_")
-    val name = wallet.name.takeIf { own -> own.isNotEmpty() && singleSigs.none { it.name == own } } ?: singleSigWalletName(singleSigs)
+    val name = wallet.name.takeIf { own -> own.isNotEmpty() && own !in walletNames } ?: singleSigWalletName(singleSigs, walletNames)
     val made = wallet.copy(id = "sig_$number", name = name)
     return copy(singleSigs = singleSigs + made, lastSingleSigNumber = number) to SingleSigAdd.Added(made)
 }
@@ -134,8 +132,10 @@ class SingleSigWallets internal constructor(
             ?: PhoneKeyLink.Missing
 
     fun chain(wallet: SingleSigRecord): PhoneSingleSigChain = chains.getOrPut(wallet.descriptor) {
+        val descriptor = wallet.descriptor
         PhoneSingleSigChain(
             wallet = wallet,
+            saved = { all.find { it.descriptor == descriptor } },
             keyLink = { keyLink(wallet) },
             payments = payments,
             others = { guardKeys()?.minus(wallet.guardKey) },
@@ -196,7 +196,7 @@ class SingleSigWallets internal constructor(
 }
 
 class PhoneSingleSigChain internal constructor(
-    val wallet: SingleSigRecord,
+    wallet: SingleSigRecord,
     private val keyLink: () -> PhoneKeyLink,
     private val payments: PendingPayments,
     private val others: () -> List<String>?,
@@ -208,7 +208,13 @@ class PhoneSingleSigChain internal constructor(
     private val prepareAll: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareSendAll,
     private val bumpAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareFeeBump,
     private val cancelAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareCancel,
+    private val saved: () -> SingleSigRecord? = { null },
 ) : HomeSource, GuardExits {
+    private val made = wallet
+
+    /** The wallet as the book names it now ([saved], of the same descriptor), and as this was made with once it is removed. */
+    val wallet: SingleSigRecord get() = saved() ?: made
+
     val network: KeyNetwork get() = wallet.network
 
     val link: PhoneKeyLink get() = keyLink()

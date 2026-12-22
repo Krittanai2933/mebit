@@ -10,6 +10,8 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import com.mebit.app.data.cutName
+import com.mebit.app.data.isMark
 
 /** Hands text or a PNG image to the system share sheet. Get one from [rememberSharer]. */
 interface Sharer {
@@ -90,18 +92,31 @@ expect fun rememberTextFilePicker(onResult: (FilePick) -> Unit): TextFilePicker
 /** This bitmap as PNG bytes. Throws [IllegalStateException] when the platform encoder fails. */
 expect fun ImageBitmap.encodePng(): ByteArray
 
-private val unsafeNameChar = Regex("[^A-Za-z0-9._-]")
-
 /**
- * [name] as a safe file name: each character outside `A-Z a-z 0-9 . _ -` becomes `_`, a leading dot becomes `_` so the
- * file is never hidden and never a `.` or `..` path piece, and the result keeps at most 60 characters.
- * Only an empty [name] gives `mebit-share`. A name made only of other characters stays as underscores.
+ * [name] as a safe file name: each character that is not a letter, a mark or a digit of some script, `.`, `_` or `-` becomes `_` and
+ * takes its marks with it, a leading dot becomes `_` so the file is never hidden and never a `.` or `..` path piece, and the result
+ * keeps at most 60 UTF-16 units, 180 bytes in UTF-8, cut where [cutName] cuts. Only an empty [name] gives `mebit-share`.
  */
-internal fun safeShareName(name: String): String =
-    name.take(60)
-        .replace(unsafeNameChar, "_")
+internal fun safeShareName(name: String): String {
+    // Whether the character the next mark sits on became `_`. An invisible joiner between them carries no mark itself.
+    var baseReplaced = false
+    return cutName(name, 60)
+        // A surrogate pair, an emoji mostly, is one character and so one `_`.
+        .filterIndexed { i, c -> !(c.isLowSurrogate() && i > 0 && name[i - 1].isHighSurrogate()) }
+        .mapNotNull {
+            when {
+                it.isMark() -> it.takeUnless { baseReplaced }
+                it.category == CharCategory.FORMAT -> '_'
+                else -> {
+                    baseReplaced = !it.isLetterOrDigit() && it !in "._-"
+                    if (baseReplaced) '_' else it
+                }
+            }
+        }
+        .joinToString("")
         .replaceFirstChar { if (it == '.') '_' else it }
         .ifEmpty { "mebit-share" }
+}
 
 /** Pixels of page colour around a card in a shared picture, so the card's rounded corners show the page and not transparency. */
 internal const val SHARE_MARGIN = 32

@@ -149,13 +149,14 @@ class CreateWalletDraft(
     fun firstAddress(ready: ReadyPlan): String? = runCatching { derive(ready.keys.map { it.xpub }, ready.preset.m.toUByte()) }.getOrNull()
 
     /** The name [create] gives the next wallet, so Review can show it before it exists. */
-    fun nextWalletName(): String = "Wallet ${nextNumber(book.current.lastVaultNumber, book.current.vaults.map { it.id }, "vault_")}"
+    fun nextWalletName(): String = book.current.run { vaultName(nextVaultNumber) }
 
     /**
      * Saves this draft's wallet once and returns it. A second call, such as a double tap on "สร้าง Wallet", returns the same vault and
      * writes nothing. Null, with nothing saved, when the core refuses the keys (a duplicate key, for one), or wallet_describe refuses the
      * descriptor, so no wallet the app could not read back is ever made. Named "Wallet <n>" with id "vault_<n>", n one past the highest
      * number this book ever gave ([nextNumber]), so a removed wallet's id and name never come back, and a saved "Vault 1" is followed by "Wallet 2".
+     * A name another wallet was given is skipped ([vaultName]).
      */
     fun create(ready: ReadyPlan): CreatedVault? {
         made?.let { return it }
@@ -178,21 +179,25 @@ class CreateWalletDraft(
             hasMockKey = ready.keys.any { it.isMock },
             keyIds = ready.keys.map { it.id },
         )
-        return add(vault, name = null).also { made = it }
+        return add(vault) { vaultName(it) }.also { made = it }
     }
 
-    /** The one way a wallet enters the book: id "vault_<n>", n one past the highest number the book ever gave, and [name] or "Wallet <n>". */
-    private fun add(vault: CreatedVault, name: String?): CreatedVault {
+    /**
+     * The one way a wallet enters the book: id "vault_<n>", n one past the highest number the book ever gave, named by [name] from n.
+     * The name is decided inside the edit, against the wallet names of the book it is saved into.
+     */
+    private fun add(vault: CreatedVault, name: VaultBook.(Int) -> String): CreatedVault {
         book.edit { b ->
-            val number = nextNumber(b.lastVaultNumber, b.vaults.map { it.id }, "vault_")
-            b.copy(vaults = b.vaults + vault.copy(id = "vault_$number", name = name ?: "Wallet $number"), lastVaultNumber = number)
+            val number = b.nextVaultNumber
+            b.copy(vaults = b.vaults + vault.copy(id = "vault_$number", name = b.name(number)), lastVaultNumber = number)
         }
         return book.current.vaults.last()
     }
 
-    /** The name an import of [fileName] gets: the file's own, else "Wallet <number>" as [create] names one. */
-    fun importName(fileName: String): String =
-        walletNameFromFile(fileName).ifEmpty { "Wallet ${nextNumber(book.current.lastVaultNumber, book.current.vaults.map { it.id }, "vault_")}" }
+    private val VaultBook.nextVaultNumber: Int get() = nextNumber(lastVaultNumber, vaults.map { it.id }, "vault_")
+
+    /** The name [import] of [fileName] saves now ([importedName]), so the import review shows it before it exists. */
+    fun importName(fileName: String): String = book.current.run { importedName(fileName, nextVaultNumber) }
 
     /**
      * Saves a wallet read from a file, through the same [add] as [create]. A wallet of the same threshold and the same keys already in the
@@ -216,7 +221,7 @@ class CreateWalletDraft(
             hasMockKey = matches.any { it?.isMock == true },
             keyIds = matches.map { it?.id.orEmpty() },
         )
-        val added = add(vault, walletNameFromFile(fileName).ifEmpty { null })
+        val added = add(vault) { importedName(fileName, it) }
         return if (book.health == VaultsHealth.SaveFailed) ImportSaved.NotSaved else ImportSaved.Added(added)
     }
 }

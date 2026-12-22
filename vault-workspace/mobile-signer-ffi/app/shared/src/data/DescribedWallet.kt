@@ -119,14 +119,20 @@ sealed interface DevicePayment {
  * for a clear of a damaged guard file, null while one could go unnamed.
  */
 class DescribedWallet internal constructor(
-    val wallet: HardwareWallet,
+    wallet: HardwareWallet,
     private val payments: PendingPayments,
     private val link: HardwareLink,
     private val others: () -> List<String>?,
     private val core: DescribedCore = DescribedCore(),
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     private val io: CoroutineDispatcher = Dispatchers.Default,
+    private val saved: () -> HardwareWallet? = { null },
 ) : HomeSource, GuardExits {
+    private val made = wallet
+
+    /** The wallet as the book names it now ([saved], of the same descriptor), and as this was made with once it is removed. */
+    val wallet: HardwareWallet get() = saved() ?: made
+
     /** The network of the book that holds [wallet], which every read, post and device call of it is on. */
     val network: KeyNetwork get() = wallet.network
 

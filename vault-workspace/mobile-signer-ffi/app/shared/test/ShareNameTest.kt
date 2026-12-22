@@ -19,8 +19,40 @@ class ShareNameTest {
     }
 
     @Test
-    fun everyThaiCharacterBecomesAnUnderscore() {
-        assertEquals("____-4f2a", safeShareName("สลิป-4f2a"))
+    fun lettersMarksAndDigitsOfEveryScriptStay() {
+        assertEquals("สลิป-4f2a", safeShareName("สลิป-4f2a"))
+        for (name in listOf("น้ำตก", "กุญแจที่บ้าน", "๒๕๗๐", "貯金", "Ahorros_año", "e\u0301t\u00E9", "ادخار", "हिंदी")) assertEquals(name, safeShareName(name))
+    }
+
+    @Test
+    fun aMarkStaysOrGoesWithTheCharacterItSitsOn() {
+        val cases = listOf(
+            "a heart and the selector that colours it" to ("\u2764\uFE0F" to "_"),
+            "a heart inside a name" to ("ออม\u2764\uFE0Fทรัพย์" to "ออม_ทรัพย์"),
+            "an emoji of two units with a mark" to ("\uD83C\uDFE0\u0301x" to "_x"),
+            "two marks on a symbol" to ("+\u0301\u0302a" to "_a"),
+            "a mark after the letter that follows a symbol" to ("+e\u0301" to "_e\u0301"),
+            "a Thai letter after an emoji keeps its marks" to ("\uD83C\uDFE0ที่" to "_ที่"),
+            "a Bengali virama after a joiner" to ("র\u200D\u09CDযা" to "র_\u09CDযা"),
+            "a selector after a joiner on an emoji" to ("\u2764\u200D\uFE0Fa" to "__a"),
+        )
+        for ((case, names) in cases) assertEquals(names.second, safeShareName(names.first), case)
+    }
+
+    @Test
+    fun emojiAndInvisibleCharactersBecomeUnderscores() {
+        val cases = listOf(
+            "an emoji is one character" to ("บ้าน\uD83C\uDFE0" to "บ้าน_"),
+            "two emoji" to ("\uD83C\uDFE0\uD83D\uDE00x" to "__x"),
+            "a right-to-left override, which shows a file's ending reversed" to ("a\u202Egpj" to "a_gpj"),
+            "a right-to-left mark" to ("a\u200Fb" to "a_b"),
+            "a zero-width space" to ("a\u200Bb" to "a_b"),
+            "a byte order mark" to ("\uFEFFa" to "_a"),
+            "a newline and a null" to ("a\n\u0000b" to "a__b"),
+            "half an emoji" to ("a\uD83Cb" to "a_b"),
+            "the other half" to ("a\uDFE0b" to "a_b"),
+        )
+        for ((case, names) in cases) assertEquals(names.second, safeShareName(names.first), case)
     }
 
     @Test
@@ -44,16 +76,20 @@ class ShareNameTest {
     @Test
     fun aLongNameKeepsItsFirstSixtyCharacters() {
         assertEquals("slip-" + "x".repeat(55), safeShareName("slip-" + "x".repeat(195)))
+        assertEquals("ก".repeat(60), safeShareName("ก".repeat(195)))
+        assertEquals("ก".repeat(59), safeShareName("ก".repeat(59) + "กี่"), "a letter is not cut from its vowel")
+        assertEquals("ก".repeat(59), safeShareName("ก".repeat(59) + "\uD83C\uDFE0"), "nor an emoji in half")
     }
 
     @Test
     fun anyNameGivesOneVisiblePathPieceOfSafeCharacters() {
-        val alphabet = "aZ09._-/\\ :*?\"<>|\u0000สลิป\uD83D" + "\uDE00"
+        val alphabet = "aZ09._-/\\ :*?\"<>|\u0000\n\u202E\u200Bสลิปน้ำ家\uD83D" + "\uDE00"
         val random = Random(42)
         repeat(1_000) {
             val name = CharArray(random.nextInt(0, 80)) { alphabet[random.nextInt(alphabet.length)] }.concatToString()
             val safe = safeShareName(name)
-            assertTrue(safe.matches(Regex("[A-Za-z0-9._-]{1,60}")), "\"$name\" gave \"$safe\"")
+            assertTrue(safe.matches(Regex("[A-Za-z0-9._\\-สลิปน้ำ家]{1,60}")), "\"$name\" gave \"$safe\"")
+            assertTrue("$safe-descriptor.txt".encodeToByteArray(throwOnInvalidSequence = true).size <= 255, "a file system takes at most 255 bytes")
             assertFalse(safe.startsWith('.'), "\"$name\" gave \"$safe\"")
         }
     }

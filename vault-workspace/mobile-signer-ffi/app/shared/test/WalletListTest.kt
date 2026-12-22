@@ -95,7 +95,7 @@ class WalletListTest {
     fun theTotalIsADashWhileTheBookOfSeveralKeyWalletsCannotBeRead() {
         val owner = VaultOwners(listOf("aaaa0000"), everyPlaceOpened = true)
         val books = mapOf(
-            "a newer app's book" to SavedVaults(FakeVaultsStorage("MV4\n"), KeyNetwork.TEST, { owner }, { _, _ -> "" }).apply { sync() },
+            "a newer app's book" to SavedVaults(FakeVaultsStorage("MV5\n"), KeyNetwork.TEST, { owner }, { _, _ -> "" }).apply { sync() },
             "a damaged book" to SavedVaults(FakeVaultsStorage("not a book"), KeyNetwork.TEST, { owner }, { _, _ -> "" }).apply { sync() },
             "a book not read yet" to SavedVaults(FakeVaultsStorage(""), KeyNetwork.TEST, { owner }, { _, _ -> "" }),
         )

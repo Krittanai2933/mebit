@@ -63,6 +63,7 @@ class SingleSigWalletsTest {
             restoreKey = { w, p, _, _ -> SoftwareAccountKey(w, keyOf(p), bip48Xpub, TESTNET_MULTISIG_ACCOUNT) },
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
+            bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
             bookOwnerCheck = bookOwnerCheck,
         )

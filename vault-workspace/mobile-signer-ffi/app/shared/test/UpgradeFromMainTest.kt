@@ -96,6 +96,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
             forgetScans = {},
             bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
+            bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
         )
         book = SavedVaults(
@@ -462,7 +463,7 @@ class UpgradeFromMainTest {
 
     @Test
     fun aPhoneWhoseAppLockWasOnOnMainOpensTheWalletListWithAppLockInForce(): Unit = runBlocking {
-        for ((case, book) in listOf("no book" to "", "main's MV2 book" to mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET))) {
+        for ((case, book) in listOf("no book" to "", "an MV1 book" to oldestBook(PUBLIC_FINGERPRINT), "main's MV2 book" to mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET))) {
             val phone = UpdatedPhone(book).saved(P1, taproot.record(appLock = true))
             repeat(3) {
                 val run = phone.open()
@@ -472,16 +473,27 @@ class UpgradeFromMainTest {
         }
     }
 
+    // Main kept an off answer nowhere, so no book it wrote can say App Lock was answered.
     @Test
-    fun aPhoneWhoseAppLockWasOffOnMainButThatHasABookOpensTheWalletList(): Unit = runBlocking {
-        val books = listOf("an MV1 book" to oldestBook(PUBLIC_FINGERPRINT), "main's MV2 book" to mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET))
-        for ((case, book) in books) {
+    fun aPhoneWhoseAppLockWasOffOnMainAndThatHasABookAsksAppLockUntilItIsAnsweredThenOpensTheWalletList(): Unit = runBlocking {
+        val books = listOf(
+            Triple("an MV1 book", oldestBook(PUBLIC_FINGERPRINT), emptyList()),
+            Triple("main's MV2 book", mainsBook(PUBLIC_FINGERPRINT, PUBLIC_JADE_WALLET), listOf(PUBLIC_JADE_WALLET)),
+        )
+        for ((case, book, hardware) in books) for (on in listOf(true, false)) {
             val phone = UpdatedPhone(book).saved(P1, taproot.record())
             repeat(2) {
                 val run = phone.open()
                 assertTrue(run.book.judged, "$case is read, run ${it + 1}")
-                assertEquals(MovieRoute.VaultList, run.route, "$case, run ${it + 1}")
+                assertEquals(MovieRoute.AppLock, run.route, "$case, not answered yet, run ${it + 1}")
                 assertFalse(run.appLocked, "$case, run ${it + 1}")
+            }
+            assertTrue(phone.open().answerAppLock(on), "$case, the answer $on is saved")
+            repeat(3) {
+                val run = phone.open()
+                assertEquals(MovieRoute.VaultList, run.route, "$case, answered $on, run ${it + 1} after")
+                assertEquals(on, run.appLocked, "$case, run ${it + 1} after")
+                assertEquals(hardware, run.book.current.hardware, "$case keeps its wallets, run ${it + 1} after")
             }
         }
     }

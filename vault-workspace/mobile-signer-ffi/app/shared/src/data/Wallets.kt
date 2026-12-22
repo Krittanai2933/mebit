@@ -93,15 +93,15 @@ sealed interface KeyRemoval {
 }
 
 /** A phone key's place whose record can never open in this build. The Keyring lists it, so the user can remove it and import its 24 words again. */
-class BrokenKey(val place: Place, val cause: Cause)
+class BrokenKey(val place: Place, val cause: Cause, val name: String = place.keyName)
 
 /** What an unlock did. */
 internal sealed interface Every {
     /** The owner check refused, or nothing could be read this moment. Nothing is installed. */
     class Refused(val result: UnlockResult) : Every
 
-    /** At least one wallet is in memory. [resume] is the one to open. [appLockAnswered] is false while first setup never answered App Lock ([Wallets.appLockAnswered]). */
-    class Open(val resume: OpenWallet, val appLockAnswered: Boolean) : Every
+    /** At least one wallet is in memory. [resume] is the one to open. */
+    class Open(val resume: OpenWallet) : Every
 
     /** No wallet opened, none ever will, and no saved book is left to open. Only Forget helps. */
     class Broken(val cause: Cause) : Every
@@ -135,6 +135,10 @@ class Wallets internal constructor(
     private val bookGuardKeys: () -> List<String>? = { emptyList() },
     /** The book's Jade and Trezor wallets, whose key and address type no phone wallet may take. */
     private val bookHardware: () -> List<HardwareWallet> = { emptyList() },
+    /** The name the book holds for the phone key at a place ([VaultBook.phoneKeyNames]). */
+    private val bookKeyName: (Place) -> PhoneKeyName? = { null },
+    /** Whether the book holds an answer to App Lock ([SavedVaults.answersAppLock]). */
+    private val bookAnswersAppLock: () -> Boolean = { false },
     /** Testnet's fingerprints, one a line, in the app folder both networks can reach ([noteTestnetKeys]). Null where the phone has no such folder. */
     private val testnetKeys: PlainFile? = null,
     /** Null when passed, else why not. */
@@ -162,6 +166,7 @@ class Wallets internal constructor(
             heldBack = ::heldBackGuard,
             others = { guardKeysBut(place) },
             hardwareWith = { fingerprint, type -> bookHardware().firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name },
+            givenName = { bookKeyName(place) },
         ),
         newChain(),
     )
@@ -185,6 +190,9 @@ class Wallets internal constructor(
     /** Places that hold something this run could not open. Occupied, so never reused and never written. */
     var unopened: Map<Place, UnlockResult> by mutableStateOf(emptyMap())
         private set
+
+    /** What to call the key at a place that did not open. Its fingerprint is unknown, so the place's given name stands for it. */
+    internal fun unopenedName(place: Place): String = bookKeyName(place)?.name ?: place.keyName
 
     private enum class ShelfState { Initial, Locked, Ready }
 
@@ -339,12 +347,14 @@ class Wallets internal constructor(
     }
 
     /**
-     * Pure. Whether this phone's first setup got past App Lock, its last step. The answer is kept in the book, which first setup writes at
-     * App Lock and at no step before it, and in the record of a key whose App Lock was turned on there, as every build before the book held
-     * it wrote. Neither means the app stopped before App Lock, for example killed between Key Created and App Lock, so it opens there.
+     * Whether this phone's first setup got past App Lock, its last step, asked once an unlock installed the keys. The answer is kept in the
+     * book, and in the record of a key whose App Lock was turned on there, as every build before the book held it wrote. A saved book alone
+     * proves nothing, because naming the key on Key Created saves one before App Lock shows. Neither holding an answer means the app stopped
+     * before App Lock, for example killed on Key Created, so it opens there. A phone with no key to set up is past it.
      */
-    internal fun appLockAnswered(installed: List<OpenWallet>, book: VaultsProbe): Boolean =
-        book != VaultsProbe.Empty || installed.any { it.session.appLockEnabled }
+    internal suspend fun appLockAnswered(): Boolean = withContext(Dispatchers.Default) {
+        listed.isEmpty() || listed.any { it.session.appLockEnabled } || bookAnswersAppLock()
+    }
 
     /** Pure. An unfinished wallet opens at Address Type before anything else, then the last used, then the lowest place. */
     internal fun resumeAt(installed: List<OpenWallet>, last: Place?): OpenWallet =
@@ -358,10 +368,10 @@ class Wallets internal constructor(
      * recovery screen. [unlockEvery] has run the book's owner check by then.
      */
     internal fun afterEveryRead(installed: List<OpenWallet>, left: Map<Place, UnlockResult>, book: VaultsProbe = probeBook()): Every = when {
-        installed.isNotEmpty() -> Every.Open(resumeAt(installed, lastUsedPlace()), appLockAnswered(installed, book))
+        installed.isNotEmpty() -> Every.Open(resumeAt(installed, lastUsedPlace()))
         left.values.any { it !is UnlockResult.Broken } -> Every.Refused(left.values.first { it !is UnlockResult.Broken })
         else -> when (book) {
-            VaultsProbe.Present -> Every.Open(emptyEntry(left.keys), appLockAnswered = true)
+            VaultsProbe.Present -> Every.Open(emptyEntry(left.keys))
             is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(book.why))
             VaultsProbe.Empty -> Every.Broken((left.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: Cause.Missing)
         }
@@ -498,6 +508,7 @@ class Wallets internal constructor(
             shelfState = ShelfState.Ready
             onGone(nextOpen)
         }
+        dropKeyName(w.place, book)
         return KeyRemoval.Removed
     }
 
@@ -507,7 +518,7 @@ class Wallets internal constructor(
 
     /** The places whose record can never open in this build, in place order, for the Keyring. */
     val brokenKeys: List<BrokenKey>
-        get() = unopened.mapNotNull { (place, r) -> (r as? UnlockResult.Broken)?.let { BrokenKey(place, it.cause) } }.sortedBy { it.place.number }
+        get() = unopened.mapNotNull { (place, r) -> (r as? UnlockResult.Broken)?.let { BrokenKey(place, it.cause, unopenedName(place)) } }.sortedBy { it.place.number }
 
     /**
      * Erases the record at [place], which can never open, once [ownerCheck] passes: the same device check as any key's delete, since no key
@@ -525,7 +536,13 @@ class Wallets internal constructor(
         if (probeBook() != VaultsProbe.Empty) shelf.store(Place.FIRST).writeMarker(Marker.Kept)
         synchronized(oldGuardsLock) { oldGuards = oldGuards - place }
         unopened = unopened - place
+        dropKeyName(place, book)
         return KeyRemoval.Removed
+    }
+
+    /** After the key at [place] is erased. The key is gone either way, so a name the book cannot drop now stays until [Names] drops it, at the next rename or the next key here. */
+    private fun dropKeyName(place: Place, book: SavedVaults) {
+        if (place in book.current.phoneKeyNames) book.editSaved { it.copy(phoneKeyNames = it.phoneKeyNames - place) }
     }
 
     /**
@@ -817,11 +834,11 @@ class Wallets internal constructor(
 }
 
 /** The line 3.5 shows for places that did not open, or null: those that may open later, then those that never will, which the Keyring lists. */
-internal fun unopenedNotice(unopened: Map<Place, UnlockResult>): String? {
+internal fun unopenedNotice(unopened: Map<Place, UnlockResult>, name: (Place) -> String = { it.keyName }): String? {
     val (broken, later) = unopened.keys.partition { unopened[it] is UnlockResult.Broken }
     val lines = listOfNotNull(
-        later.takeIf { it.isNotEmpty() }?.let { "เปิด " + it.joinToString(", ") { p -> p.keyName } + " ไม่ได้ในตอนนี้ กุญแจอื่นใช้ได้ตามปกติ" },
-        broken.takeIf { it.isNotEmpty() }?.let { "เปิด " + it.joinToString(", ") { p -> p.keyName } + BROKEN_KEYS_TAIL },
+        later.takeIf { it.isNotEmpty() }?.let { "เปิด " + it.joinToString(", ", transform = name) + " ไม่ได้ในตอนนี้ กุญแจอื่นใช้ได้ตามปกติ" },
+        broken.takeIf { it.isNotEmpty() }?.let { "เปิด " + it.joinToString(", ", transform = name) + BROKEN_KEYS_TAIL },
     )
     return lines.joinToString("\n").ifEmpty { null }
 }

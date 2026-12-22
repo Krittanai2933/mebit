@@ -6,6 +6,10 @@ import com.mebit.app.ReadResult
 import com.mebit.app.WriteMode
 import com.mebit.app.data.FakeShelf
 import com.mebit.app.data.FakeVaultsStorage
+import com.mebit.app.data.KeySourceLabel
+import com.mebit.app.data.NameSave
+import com.mebit.app.data.NameTarget
+import com.mebit.app.data.Names
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PUBLIC_FINGERPRINT
 import com.mebit.app.data.PUBLIC_JADE_WALLET
@@ -13,9 +17,11 @@ import com.mebit.app.data.PUBLIC_WORDS_12
 import com.mebit.app.data.PUBLIC_WORDS_24
 import com.mebit.app.data.SaveResult
 import com.mebit.app.data.SaveState
+import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.SavedWallet
 import com.mebit.app.data.VaultOwners
+import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.Wallets
 import com.mebit.app.data.WalletRecord
 import com.mebit.app.data.UnlockResult
@@ -185,6 +191,155 @@ class FirstSetupAppLockTest {
         }
     }
 
+    // Naming the key on Key Created saves the book before App Lock shows, so a saved book is no answer. Import Seed offers no name, but the rule is the same.
+    @Test
+    fun aNamedKeyKilledBeforeAppLockOpensAppLockUntilItIsAnsweredAndKeepsItsName(): Unit = runBlocking {
+        for ((case, setUp) in listOf<Pair<String, Launch.() -> Unit>>("created" to { createKey() }, "imported" to { importKey() })) for (on in listOf(true, false)) {
+            val phone = Phone()
+            phone.launch().run {
+                assertEquals(MovieRoute.Welcome, start())
+                setUp()
+                nameKey("กุญแจแม่")
+            }
+            assertNotEquals("", phone.storage.text, "$case: the name saved a book")
+            repeat(3) {
+                val killed = phone.launch()
+                assertEquals(MovieRoute.AppLock, killed.start(), "$case, App Lock $on, launch ${it + 2}")
+                assertEquals("กุญแจแม่", killed.keyName, "$case, launch ${it + 2}")
+            }
+            phone.launch().run {
+                start()
+                assertTrue(answerAppLock(on), "$case: the answer $on is saved")
+            }
+            repeat(3) {
+                val later = phone.launch()
+                assertEquals(MovieRoute.VaultList, later.start(), "$case, answered $on, launch ${it + 1} after")
+                assertEquals(on, later.appLocked, "$case: App Lock is what the user answered, launch ${it + 1} after")
+                assertEquals("กุญแจแม่", later.keyName, "$case, launch ${it + 1} after")
+            }
+        }
+    }
+
+    // A passphrase on Backup Words makes another key, so the book the name saved is still owned by the key before it.
+    @Test
+    fun aNamedKeyThatThenTookAPassphraseOpensAppLockUntilItIsAnswered(): Unit = runBlocking {
+        for (on in listOf(true, false)) for (answeredInSetup in listOf(true, false)) {
+            val case = "App Lock $on, answered in setup: $answeredInSetup"
+            val phone = Phone()
+            phone.launch().run {
+                start()
+                createKey()
+                nameKey("กุญแจแม่")
+                val named = session.fingerprint
+                session.changeNewKeyPassphrase("a test passphrase")
+                assertEquals(SaveState.Saved, session.saved, case)
+                assertNotEquals(named, session.fingerprint, "the passphrase makes another key, or this proves nothing")
+                if (answeredInSetup) assertTrue(answerAppLock(on), case)
+            }
+            if (!answeredInSetup) {
+                repeat(2) { assertEquals(MovieRoute.AppLock, phone.launch().start(), "$case, launch ${it + 2}") }
+                phone.launch().run {
+                    start()
+                    assertTrue(answerAppLock(on), case)
+                }
+            }
+            repeat(2) {
+                val later = phone.launch()
+                assertEquals(MovieRoute.VaultList, later.start(), "$case, launch ${it + 1} after")
+                assertEquals(on, later.appLocked, "$case, launch ${it + 1} after")
+                assertEquals("กุญแจแม่", later.keyName, "$case, launch ${it + 1} after")
+            }
+        }
+    }
+
+    // Set up with a Jade first, the phone has no key and no App Lock step. The phone key added later takes a free name, which saves the book by itself.
+    @Test
+    fun aPhoneKeyAddedAfterAHardwareKeyOpensAppLockAtTheNextLaunchUntilItIsAnswered(): Unit = runBlocking {
+        for (on in listOf(true, false)) {
+            val phone = Phone()
+            phone.launch().run {
+                assertEquals(MovieRoute.Welcome, start())
+                book.edit { it.copy(keys = listOf(SavedKey("key_1_aaaa0001", "มือถือของฉัน", "aaaa0001", "tpub-jade", "m/48'/1'/0'/2'", KeySourceLabel.Jade, verified = true))) }
+            }
+            assertEquals(MovieRoute.VaultList, phone.launch().start(), "no phone key, so nothing of first setup is left to finish")
+            phone.launch().run {
+                start()
+                createKey()
+                assertEquals("มือถือ 11", keyName, "the Jade has the automatic name, so the phone key was given a free one")
+            }
+            repeat(2) { assertEquals(MovieRoute.AppLock, phone.launch().start(), "App Lock $on, launch ${it + 1} with the key") }
+            phone.launch().run {
+                start()
+                assertTrue(answerAppLock(on))
+            }
+            repeat(2) {
+                val later = phone.launch()
+                assertEquals(MovieRoute.VaultList, later.start(), "answered $on, launch ${it + 1} after")
+                assertEquals(on, later.appLocked, "launch ${it + 1} after")
+            }
+        }
+    }
+
+    @Test
+    fun anAnswerTheBookCouldNotTakeAfterTheNameWasSavedIsAskedAgainOnlyWhenItWasOff(): Unit = runBlocking {
+        for (on in listOf(true, false)) {
+            val phone = Phone()
+            phone.launch().run {
+                start()
+                createKey()
+                nameKey("กุญแจแม่")
+                phone.storage.failWrite = true // and still in the launches below
+                answerAppLock(on)
+            }
+            assertEquals(on, phone.recordSaysAppLock(), "on is in the key's record, off is nowhere")
+            repeat(2) {
+                val later = phone.launch()
+                assertEquals(if (on) MovieRoute.VaultList else MovieRoute.AppLock, later.start(), "answered $on, launch ${it + 2}")
+                assertEquals(on, later.appLocked, "answered $on, launch ${it + 2}")
+                assertEquals("กุญแจแม่", later.keyName)
+            }
+        }
+    }
+
+    /** Every way a saved book cannot be judged, with the health a launch that reads it gives it. */
+    private val unjudged = listOf<Triple<String, VaultsHealth, (FakeVaultsStorage) -> Unit>>(
+        Triple("damaged", VaultsHealth.Damaged) { it.text = "not a book" },
+        Triple("written by a newer app", VaultsHealth.Newer) { it.text = it.text.replaceFirst(Regex("^MV\\d+"), "MV99") },
+        Triple("unreadable now", VaultsHealth.Ok) { it.unreadable = true },
+    )
+
+    @Test
+    fun aBookThatCannotBeJudgedIsNotAskedOverAndKeepsAppLockOnThenTheAnswerItHoldsCounts(): Unit = runBlocking {
+        for ((case, health, spoil) in unjudged) for (answer in listOf(true, false, null)) {
+            val phone = Phone()
+            phone.launch().run {
+                start()
+                createKey()
+                nameKey("กุญแจแม่")
+                answer?.let { assertTrue(answerAppLock(it)) }
+            }
+            val saved = phone.storage.text
+            val deletes = phone.storage.deletes // Welcome's own, before the key was made
+            spoil(phone.storage)
+            val spoiled = phone.storage.text
+            repeat(2) {
+                val run = phone.launch()
+                assertEquals(MovieRoute.VaultList, run.start(), "$case, answered $answer: it may hold an answer, so nothing is asked over it, launch ${it + 1}")
+                assertFalse(run.book.judged, "$case, or this proves nothing")
+                assertEquals(health, run.book.health, case)
+                assertTrue(run.appLocked, "$case, answered $answer: App Lock is in force, launch ${it + 1}")
+            }
+            assertEquals(spoiled, phone.storage.text, "$case: the stored book is left as it was")
+            assertEquals(deletes, phone.storage.deletes, case)
+
+            phone.storage.unreadable = false
+            phone.storage.text = saved
+            val run = phone.launch()
+            assertEquals(if (answer == null) MovieRoute.AppLock else MovieRoute.VaultList, run.start(), "$case, answered $answer, once the book reads again")
+            assertEquals(answer == true, run.appLocked, "$case, answered $answer, once the book reads again")
+        }
+    }
+
     @Test
     fun aBookThatCannotBeReadThisLaunchCountsAsAnswered(): Unit = runBlocking {
         val phone = Phone().saved(publicRecord()) // no App Lock flag in the record
@@ -244,6 +399,8 @@ private class Phone {
     }
 }
 
+private val FirstKey = NameTarget.PhoneKey(Place.FIRST)
+
 /** One process over [phone], wired as WalletGate wires it. */
 private class Launch(phone: Phone) {
     lateinit var book: SavedVaults
@@ -253,6 +410,8 @@ private class Launch(phone: Phone) {
         forgetScans = {},
         bookGuardKeys = { book.guardKeys() },
         bookHardware = { book.current.hardware },
+        bookKeyName = { book.current.phoneKeyNames[it] },
+        bookAnswersAppLock = { book.answersAppLock() },
         probeBook = phone.storage::probe,
     )
 
@@ -284,4 +443,26 @@ private class Launch(phone: Phone) {
     }
 
     fun answerAppLock(on: Boolean) = answerAppLock(session, book, on)
+
+    private val names = Names(book, wallets)
+
+    val keyName: String? get() = names.of(FirstKey)
+
+    /** Key Source's phone row, up to Key Created: the key is made and [Names] settles its name. */
+    fun createKey() {
+        session.generateThisDevice()
+        names.settlePhoneKey(Place.FIRST)
+        assertEquals(SaveState.Saved, session.saved, "the key is saved before Key Created shows")
+    }
+
+    /** Import Seed's button, up to App Lock. */
+    fun importKey() {
+        session.restoreFromWords(PUBLIC_WORDS_24)
+        names.settlePhoneKey(Place.FIRST)
+        names.settlePhoneKey(Place.FIRST, isNew = false)
+        assertEquals(SaveState.Saved, session.saved)
+    }
+
+    /** The name sheet's save. It writes the book. */
+    fun nameKey(name: String) = assertEquals(NameSave.Saved, names.rename(FirstKey, name))
 }

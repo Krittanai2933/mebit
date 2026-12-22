@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.mebit.app.Place
 import com.mebit.app.VaultsStorage
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.KeyNetwork
@@ -43,6 +44,8 @@ data class VaultBook(
      * cannot be judged keeps it on ([Wallets.appLockInForce]).
      */
     val appLock: Boolean? = null,
+    /** The names the user gave the phone's keys. A place with none shows its automatic name ([OnboardingSession.keyName]). */
+    val phoneKeyNames: Map<Place, PhoneKeyName> = emptyMap(),
 )
 
 /** The number of a new wallet: one past [last] and past every number [ids] carry after [prefix], so a removed wallet's number never comes back. */
@@ -184,6 +187,15 @@ class SavedVaults internal constructor(
     internal fun takeAppLock(): Boolean = synchronized(vaultsLock) {
         val held = current.appLock
         !owed && held != null || editSaved { it.copy(appLock = held ?: true) }
+    }
+
+    /**
+     * Whether the book holds the user's answer to App Lock, on or off. Reads the stored book first, so ask only after the owner check. True
+     * while the book cannot be [judged], because it may hold an answer this run cannot see, and App Lock is in force then anyway.
+     */
+    internal fun answersAppLock(): Boolean {
+        sync()
+        return !judged || current.appLock != null
     }
 
     /**
@@ -407,10 +419,11 @@ internal fun xpubsIn(bsms: String): List<String> =
 internal fun descriptorIn(bsms: String): String = bsms.lines().getOrNull(1)?.trim().orEmpty()
 
 /**
- * "MV3", then every value as "<length in UTF-16 units> <text>\n", so labels, Thai and BSMS newlines need no escaping, followed by
- * the vault/hardware numbers, MV3's single-sig wallets, single-sig number, and App Lock ([APP_LOCK_CODE]). `verified` is not written, because a key
- * is here only after Verify Key. Reads MV1 (before hardware wallets), MV2 (before single-sig wallets and App Lock, and pre-f38e8f4 MV2
- * texts without wallet numbers), and MV3 with older formats' new fields defaulted.
+ * "MV3", or "MV4" for a book with phone key names, then every value as "<length in UTF-16 units> <text>\n", so labels, Thai and BSMS
+ * newlines need no escaping, followed by the vault/hardware numbers, MV3's single-sig wallets, single-sig number, and App Lock
+ * ([APP_LOCK_CODE]), then MV4's phone key names. A book with no phone key name stays MV3, which an older app still reads. `verified` is not
+ * written, because a key is here only after Verify Key. Reads MV1 (before hardware wallets), MV2 (before single-sig wallets and App Lock,
+ * and pre-f38e8f4 MV2 texts without wallet numbers), MV3 and MV4, with older formats' new fields defaulted.
  */
 private object VaultBookCodec {
     private const val MAX_BYTES = 1_048_576
@@ -426,7 +439,7 @@ private object VaultBookCodec {
     /** The wallet record's address type codes. */
     private val TYPE_CODE = mapOf(AddressType.NATIVE_SEGWIT to 0, AddressType.LEGACY to 1, AddressType.NESTED_SEGWIT to 2, AddressType.TAPROOT to 3)
 
-    /** A hardware wallet's fingerprint names its pairing and its descriptor, so it is checked here, where the text enters. */
+    /** A hardware wallet's fingerprint names its pairing and its descriptor, and a phone key name's the key it is for, so it is checked here, where the text enters. */
     private val FINGERPRINT = Regex("[0-9a-f]{8}")
 
     sealed interface Decoded {
@@ -439,7 +452,7 @@ private object VaultBookCodec {
 
     /** The text for ([owner], [book]), or null when [decode] would not read exactly these values back. Null is never written. */
     fun encodeChecked(owner: String, book: VaultBook, network: KeyNetwork): String? {
-        val text = StringBuilder("MV3\n")
+        val text = StringBuilder(if (book.phoneKeyNames.isEmpty()) "MV3\n" else "MV4\n")
         text.field(owner)
         text.field(book.keys.size)
         for (key in book.keys) {
@@ -492,6 +505,14 @@ private object VaultBookCodec {
         }
         text.field(book.lastSingleSigNumber)
         text.field(APP_LOCK_CODE.getValue(book.appLock))
+        if (book.phoneKeyNames.isNotEmpty()) {
+            text.field(book.phoneKeyNames.size)
+            for ((place, given) in book.phoneKeyNames.entries.sortedBy { it.key.number }) {
+                text.field(place.number)
+                text.field(given.fingerprint)
+                text.field(given.name)
+            }
+        }
         val encoded = text.toString()
         try {
             encoded.encodeToByteArray(throwOnInvalidSequence = true) // a lone surrogate in a label would not read back
@@ -502,16 +523,16 @@ private object VaultBookCodec {
         return encoded.takeIf { back.owner == owner && back.book == book }
     }
 
-    /** Never throws. A version above 3 or a code v3 never writes is Newer, because the rest is not then judged by v3 rules. Anything else encode never writes is Damaged. */
+    /** Never throws. A version above 4 or a code v4 never writes is Newer, because the rest is not then judged by v4 rules. Anything else encode never writes is Damaged. */
     fun decode(text: String, network: KeyNetwork): Decoded {
         if (text.encodeToByteArray().size > MAX_BYTES || !text.startsWith("MV")) return Decoded.Damaged
         val headerEnd = text.indexOf('\n')
         if (headerEnd < 0) return Decoded.Damaged
         val version = text.substring(2, headerEnd)
         if (version.isEmpty() || version.startsWith("0") || version.any { it !in '0'..'9' }) return Decoded.Damaged
-        if (version != "1" && version != "2" && version != "3") return Decoded.Newer
-        val v2 = version == "2" || version == "3"
-        val v3 = version == "3"
+        if (version !in listOf("1", "2", "3", "4")) return Decoded.Newer
+        val v2 = version != "1"
+        val v3 = v2 && version != "2"
         val fields = Fields(text, headerEnd + 1)
         val owner = fields.text() ?: return Decoded.Damaged
         val keys = buildList {
@@ -585,7 +606,15 @@ private object VaultBookCodec {
         } else {
             null
         }
-        return if (fields.atEnd()) Decoded.Ok(owner, VaultBook(keys, vaults, hardware, lastVault, lastHardware, singleSigs, lastSingleSig, appLock)) else Decoded.Damaged
+        val phoneKeyNames = if (version != "4") emptyMap() else buildMap {
+            repeat(fields.number() ?: return Decoded.Damaged) {
+                val place = fields.number()?.let(Place::parse) ?: return Decoded.Damaged
+                val fingerprint = fields.text()?.takeIf(FINGERPRINT::matches) ?: return Decoded.Damaged
+                val name = fields.text()?.takeIf(String::isNotBlank) ?: return Decoded.Damaged
+                if (put(place, PhoneKeyName(fingerprint, name)) != null) return Decoded.Damaged
+            }
+        }
+        return if (fields.atEnd()) Decoded.Ok(owner, VaultBook(keys, vaults, hardware, lastVault, lastHardware, singleSigs, lastSingleSig, appLock, phoneKeyNames)) else Decoded.Damaged
     }
 
     private fun StringBuilder.field(value: Any) {

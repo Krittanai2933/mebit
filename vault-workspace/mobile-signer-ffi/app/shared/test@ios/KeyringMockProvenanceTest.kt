@@ -10,13 +10,13 @@ class KeyringMockProvenanceTest {
         val store = KeyringStore()
         store.startMebitOtherMock()
         assertTrue(store.pending!!.isMock)
-        listOf(KeySourceLabel.Jade, KeySourceLabel.TrezorSafe7).forEach { source ->
+        listOf(KeySourceLabel.Jade to "กุญแจบ้าน", KeySourceLabel.TrezorSafe7 to "กุญแจที่ทำงาน").forEach { (source, name) ->
             store.startHardwareMock(source)
             assertEquals(source, store.pending!!.source)
             assertTrue(store.pending!!.isMock)
-            assertTrue(store.confirmFingerprint(store.pending!!.fingerprint, "กุญแจบ้าน"))
+            assertTrue(store.confirmFingerprint(store.pending!!.fingerprint, name))
             assertTrue(store.keys.last().isMock)
-            assertEquals("กุญแจบ้าน · จำลอง", store.keys.last().label)
+            assertEquals("$name · จำลอง", store.keys.last().label)
         }
         store.startHardwareMock(KeySourceLabel.Jade)
         assertTrue(store.confirmFingerprint(store.pending!!.fingerprint))

@@ -79,7 +79,9 @@ import com.mebit.app.ui.theme.MbSlate
 import com.mebit.app.ui.theme.MbBody
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import com.mebit.app.CaptureClaim
+import com.mebit.app.feature.keys.NameLabel
 import com.mebit.app.hideWhen
 import com.mebit.app.rememberCaptureGuard
 import com.mebit.app.rememberTestMode
@@ -247,6 +249,7 @@ fun KeySourceScreen(
 @Composable
 fun KeyCreatedScreen(
     session: OnboardingSession,
+    onName: () -> Unit,
     onBackup: () -> Unit,
     onSkip: () -> Unit,
     onOpenCatalog: () -> Unit,
@@ -279,6 +282,7 @@ fun KeyCreatedScreen(
             badge = "ยังไม่สำรอง",
             badgeInk = MbEyebrow,
             badgeBackground = MbIconWash,
+            onName = onName,
         )
         Spacer(modifier = Modifier.height(20.dp))
         NextStepCard()
@@ -315,7 +319,7 @@ private fun DeleteWarning(session: OnboardingSession, tag: String) {
     )
 }
 
-/** Penpot 1.3 key card: the mebit mark's tile, name, one meta line and a status pill. */
+/** Penpot 1.3 key card: the mebit mark's tile, name, one meta line and a status pill, then the row that opens the naming sheet. */
 @Composable
 private fun KeyCard(
     title: String,
@@ -324,37 +328,36 @@ private fun KeyCard(
     badge: String,
     badgeInk: Color,
     badgeBackground: Color,
+    onName: () -> Unit,
 ) {
     val shape = RoundedCornerShape(20.dp)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(84.dp)
-            .shadow(4.dp, shape, clip = false)
-            .clip(shape)
-            .background(MbWhite)
-            .border(1.dp, MbBorder, shape)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(MbChip),
-            contentAlignment = Alignment.Center,
-        ) {
-            KeyLogo(KeySourceLabel.ThisDevice, 24.dp)
+    Column(Modifier.fillMaxWidth().shadow(4.dp, shape, clip = false).clip(shape).background(MbWhite).border(1.dp, MbBorder, shape)) {
+        Row(Modifier.fillMaxWidth().height(84.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(MbChip),
+                contentAlignment = Alignment.Center,
+            ) {
+                KeyLogo(KeySourceLabel.ThisDevice, 24.dp)
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f).padding(bottom = 4.dp)) {
+                Text(title, color = MbNavyInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(meta, color = MbSlate, fontSize = 12.5.sp, modifier = Modifier.testTag(metaTag))
+            }
+            Text(
+                text = badge,
+                color = badgeInk,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(CircleShape).background(badgeBackground).padding(horizontal = 10.dp, vertical = 4.dp),
+            )
         }
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f).padding(bottom = 4.dp)) {
-            Text(title, color = MbNavyInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text(meta, color = MbSlate, fontSize = 12.5.sp, modifier = Modifier.testTag(metaTag))
-        }
-        Text(
-            text = badge,
-            color = badgeInk,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clip(CircleShape).background(badgeBackground).padding(horizontal = 10.dp, vertical = 4.dp),
-        )
+        Box(Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onName).testTag("cta_name_created"),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) { NameLabel(MbNavy) }
     }
 }
 

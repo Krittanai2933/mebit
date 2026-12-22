@@ -77,9 +77,11 @@ class NavHostIosTest {
                     fetchHistory = { _, _, _, _ -> emptyList() },
                 )
             },
+            bookKeyName = { book.current.phoneKeyNames[it] },
+            bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
         )
-        val book = SavedVaults(storage, KeyNetwork.TEST, owners = { wallets.vaultOwners() })
+        val book: SavedVaults = SavedVaults(storage, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, afterSync = { wallets.moveAppLockInto(book) })
 
         /** The app killed and opened again over what this phone kept: the gate's route once the owner's unlock passed, and the new process. */
         suspend fun relaunch(): Pair<MovieRoute, Phone> {
@@ -244,6 +246,39 @@ class NavHostIosTest {
         val (after, third) = phone.relaunch()
         assertEquals(MovieRoute.VaultList, after, "the launch after App Lock was answered")
         assertTrue(third.wallets.listed.single().session.appLockEnabled, "the key's record holds App Lock on")
+    }
+
+    // The name sheet on Key Created saves the book, which is no answer to App Lock.
+    @Test
+    fun aFirstKeyNamedOnKeyCreatedAndKilledOpensAppLockUntilItIsAnsweredAndKeepsItsName(): Unit = runBlocking {
+        val phone = Phone()
+        Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST)).run {
+            tap("cta_create")
+            tap("cta_phone")
+            tap("cta_name_created")
+            type("rename_field", "กุญแจแม่")
+            tap("cta_rename_save")
+            settle()
+            assertFalse("rename_error" in tags(), "the name was saved: ${tags()}")
+            assertTrue("screen_onboarding/key-created" in tags(), "naming stays on Key Created")
+            close() // killed
+        }
+        assertTrue(phone.storage.text.isNotEmpty(), "the name saved the book")
+        repeat(2) { assertEquals(MovieRoute.AppLock, phone.relaunch().first, "launch ${it + 2}, not answered yet") }
+        val (route, next) = phone.relaunch()
+        Screen(next, Stop(route, Place.FIRST)).run {
+            tap("cta_enable_lock")
+            until("screen_keys/keyring")
+            close()
+        }
+        repeat(2) {
+            val (after, later) = phone.relaunch()
+            assertEquals(MovieRoute.VaultList, after, "launch ${it + 1} after the answer")
+            later.book.sync() // as the navigation host reads it
+            assertEquals(true, later.book.current.appLock, "the book holds the answer")
+            assertTrue(later.wallets.appLockInForce(later.book), "App Lock is on as answered")
+            assertEquals("กุญแจแม่", later.wallets.ownKeys().single().label, "launch ${it + 1} after the answer")
+        }
     }
 
     @Test

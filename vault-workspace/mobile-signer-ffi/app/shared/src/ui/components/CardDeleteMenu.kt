@@ -64,7 +64,7 @@ sealed interface DeleteItem {
 }
 
 /**
- * An optional item above delete in a card's ⋯ menu, such as a several-key wallet's export (Penpot 1.8.A3). [tag] is its whole test tag.
+ * An item above delete in a card's ⋯ menu, such as rename or a several-key wallet's export (Penpot 1.8.A3). [tag] is its whole test tag.
  * [icon] sits where delete's trash does; without one the label still lines up with delete's. It comes last, so a call that names only
  * the first three stays valid.
  */
@@ -75,13 +75,13 @@ private val BlockedInk = Color(0xFFB4BCC8)
 
 /**
  * Penpot 2.1.A1 to A3 and 1.8.A1 to A3: the ⋯, a 44 dp target tagged `cta_more_<tagSuffix>` that is its own accessibility element,
- * and the menu that floats under it with the right edges aligned. The menu's one row is [label]: a button that closes the menu and runs
- * [onDelete] while [item] is offered, else greyed with the reason under it, and under that the blocked item's fix, a button tagged
- * `menu_fix_<tagSuffix>` with [fixIcon] that closes the menu and runs [onFix]. [onDark] draws the ⋯ for the navy card. [onOpen] runs as
- * the menu opens.
+ * and the menu that floats under it with the right edges aligned. The menu's rows are [actions], in order, then [label]: a button that
+ * closes the menu and runs [onDelete] while [item] is offered, else greyed with the reason under it, and under that the blocked item's
+ * fix, a button tagged `menu_fix_<tagSuffix>` with [fixIcon] that closes the menu and runs [onFix]. [onDark] draws the ⋯ for the navy card. [onOpen]
+ * runs as the menu opens.
  */
 @Composable
-fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: Boolean, onDelete: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit = {}, extra: MenuAction? = null, onFix: () -> Unit = {}, fixIcon: DrawableResource? = null) {
+fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: Boolean, onDelete: () -> Unit, modifier: Modifier = Modifier, onOpen: () -> Unit = {}, actions: List<MenuAction> = emptyList(), onFix: () -> Unit = {}, fixIcon: DrawableResource? = null) {
     var open by remember { mutableStateOf(false) }
     Box(
         modifier = modifier
@@ -102,7 +102,7 @@ fun CardDeleteMenu(tagSuffix: String, label: String, item: DeleteItem, onDark: B
             // Penpot starts the menu 4 dp under the 32 dp circle, which is 2 dp above the bottom of this target.
             val overlap = with(LocalDensity.current) { 2.dp.roundToPx() }
             CoverablePopup(popupPositionProvider = remember(overlap) { UnderMore(overlap) }, onDismissRequest = { open = false }, properties = PopupProperties(focusable = true)) {
-                DeleteMenu(tagSuffix, label, item, extra?.let { MenuAction(it.label, it.tag, onClick = { open = false; it.onClick() }, icon = it.icon) }, fix = (item as? DeleteItem.Blocked)?.fix?.let { MenuAction(it, "menu_fix_$tagSuffix", onClick = { open = false; onFix() }, icon = fixIcon) }) {
+                DeleteMenu(tagSuffix, label, item, actions.map { MenuAction(it.label, it.tag, onClick = { open = false; it.onClick() }, icon = it.icon) }, fix = (item as? DeleteItem.Blocked)?.fix?.let { MenuAction(it, "menu_fix_$tagSuffix", onClick = { open = false; onFix() }, icon = fixIcon) }) {
                     open = false
                     onDelete()
                 }
@@ -121,13 +121,13 @@ private class UnderMore(private val overlap: Int) : PopupPositionProvider {
 }
 
 @Composable
-private fun DeleteMenu(tagSuffix: String, label: String, item: DeleteItem, extra: MenuAction?, fix: MenuAction?, onDelete: () -> Unit) {
+private fun DeleteMenu(tagSuffix: String, label: String, item: DeleteItem, actions: List<MenuAction>, fix: MenuAction?, onDelete: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     val surface = Modifier.shadow(8.dp, shape).clip(shape).background(MbWhite).border(1.dp, MbBorder, shape)
     // As wide as its widest row or line, from 196 dp, the offered menu's width, to 250 dp, the blocked one Penpot 2.1.A2 draws. A longer line wraps.
     Column(modifier = surface.widthIn(min = 196.dp, max = 250.dp).width(IntrinsicSize.Max)) {
-        if (extra != null) {
-            ActionRow(extra)
+        actions.forEach { action ->
+            ActionRow(action)
             Box(Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
         }
         when (item) {

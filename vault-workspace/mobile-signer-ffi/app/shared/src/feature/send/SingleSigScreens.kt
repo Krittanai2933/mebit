@@ -61,6 +61,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
 import com.mebit.app.ui.components.BottomActions
@@ -246,7 +247,7 @@ internal fun ReviewPage(
         Column(
             modifier = Modifier.fillMaxWidth().height(196.dp).clip(rows).background(MbWhite).border(1.dp, MbBorder, rows).padding(start = 16.dp, end = 16.dp, top = 6.dp),
         ) {
-            ReviewRow("จาก", from)
+            ReviewRow("จาก", from, isName = true)
             ReviewDivider()
             ReviewRow("ค่าธรรมเนียม", fee)
             ReviewDivider()
@@ -406,15 +407,25 @@ internal fun groupedAddress(address: String): AnnotatedString = buildAnnotatedSt
     }
 }
 
+/** [isName]: a name a user gave, cut to one line. An amount is never cut. */
 @Composable
-internal fun ReviewRow(label: String, value: String, bold: Boolean = false, tag: String? = null) {
+internal fun ReviewRow(label: String, value: String, bold: Boolean = false, tag: String? = null, isName: Boolean = false) {
     Row(
         modifier = Modifier.fillMaxWidth().height(45.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, color = MbBody, fontSize = 13.5.sp, lineHeight = 19.sp)
-        Text(value, color = MbNavyInk, fontSize = 14.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold, lineHeight = 19.sp, modifier = tag?.let { Modifier.testTag(it) } ?: Modifier)
+        Text(
+            value,
+            color = MbNavyInk,
+            fontSize = 14.sp,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.SemiBold,
+            lineHeight = 19.sp,
+            maxLines = if (isName) 1 else Int.MAX_VALUE,
+            overflow = if (isName) TextOverflow.Ellipsis else TextOverflow.Clip,
+            modifier = Modifier.weight(1f, fill = false).padding(start = 12.dp).then(tag?.let { Modifier.testTag(it) } ?: Modifier),
+        )
     }
 }
 

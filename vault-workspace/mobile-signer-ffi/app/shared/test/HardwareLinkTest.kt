@@ -133,7 +133,7 @@ class HardwareLinkTest {
         val cases = listOf(
             Triple("a write that fails", FakeVaultsStorage().apply { failWrite = true }, VaultsHealth.SaveFailed),
             Triple("a book that cannot be read now", FakeVaultsStorage().apply { unreadable = true }, VaultsHealth.SaveFailed),
-            Triple("a book a newer build wrote", FakeVaultsStorage("MV4\n"), VaultsHealth.Newer),
+            Triple("a book a newer build wrote", FakeVaultsStorage("MV5\n"), VaultsHealth.Newer),
             Triple("a damaged book", FakeVaultsStorage("not a book"), VaultsHealth.Damaged),
         )
         for ((case, storage, why) in cases) {

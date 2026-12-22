@@ -68,6 +68,8 @@ class KeyringStore internal constructor(
     private val scan: suspend (WalletKind) -> List<FoundWallet> = { scanWallets(it) },
     private val book: SavedVaults = SavedVaults.memoryOnly(),
     private val ownKeys: () -> List<SavedKey> = { emptyList() },
+    /** The name of every key ([Names.keyNames]), so a confirmed key never takes one, also of a phone key that did not open. */
+    private val keyNames: () -> List<String> = { (ownKeys() + book.current.keys).map { it.label } },
     private val pairings: Pairings? = null,
     openLink: (FoundWallet) -> DeviceLink = ::bleLink,
 ) {
@@ -278,6 +280,7 @@ class KeyringStore internal constructor(
     /**
      * Confirm fingerprint. Mismatch clears pending and does not save. A key the book cannot save for good now ([SavedVaults.editSaved])
      * is refused with the book's line in [lastError], its Safe 7 pairing written nowhere and [pending] kept, so the tap can be tried again.
+     * So is a [label] the user typed that another key has. One with nothing visible in it counts as not typed.
      * @return true if saved
      */
     fun confirmFingerprint(observed: String, label: String? = null): Boolean {
@@ -292,8 +295,12 @@ class KeyringStore internal constructor(
             pending = null
             return false
         }
-        val name = label?.trim()?.takeIf { it.isNotEmpty() } ?: p.label
-        val savedLabel = if (p.isMock && !name.endsWith(" · จำลอง")) "$name · จำลอง" else name
+        val name = label?.let(::cleanName)?.ifEmpty { null } ?: p.label
+        val savedLabel = if (p.isMock) mockLabel(name) ?: p.label else name
+        if (savedLabel != p.label && savedLabel in keyNames()) {
+            lastError = KEY_NAME_TAKEN_LINE
+            return false
+        }
         val saved = book.editSaved { b ->
             // The first number no saved key uses, because a size-based id repeats after a delete and Choose Keys counts picks by id.
             val id = generateSequence(b.keys.size + 1) { it + 1 }.map { "key_${it}_${p.fingerprint}" }.first { candidate -> b.keys.none { it.id == candidate } }
@@ -323,9 +330,6 @@ class KeyringStore internal constructor(
         pending = null
         clearError()
     }
-
-    /** Gives the saved key [id] the name [label], as Confirm Key names it. False, with the name kept, when it could not be saved. */
-    fun rename(id: String, label: String): Boolean = book.editSaved { b -> b.copy(keys = b.keys.map { if (it.id == id) it.copy(label = label) else it }) }
 
     /**
      * Deletes the saved key [id] from the book once [ownerCheck] passes, without removing any wallet that references it. Refused for a

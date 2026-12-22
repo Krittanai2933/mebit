@@ -50,6 +50,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -220,7 +221,7 @@ private fun Slip(
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
-                    Text(walletName, color = MbNavy, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 26.sp, modifier = Modifier.testTag("slip_from"))
+                    Text(walletName, color = MbNavy, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 26.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("slip_from"))
                     Text("กระเป๋าใน mebit", color = MbBody, fontSize = 16.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 4.dp))
                 }
             }

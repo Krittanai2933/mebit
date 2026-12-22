@@ -37,7 +37,6 @@ import com.mebit.app.CloseNativeSheetsWhileCovered
 import com.mebit.app.Pairings
 import com.mebit.app.Place
 import com.mebit.app.SystemBack
-import com.mebit.app.keyName
 import com.mebit.app.rememberLeaveApp
 import com.mebit.app.data.AppLockState
 import com.mebit.app.data.BrokenKey
@@ -56,6 +55,9 @@ import com.mebit.app.data.HardwareRemoval
 import com.mebit.app.data.HardwareWallet
 import com.mebit.app.data.HardwareWallets
 import com.mebit.app.data.hardwareKeyName
+import com.mebit.app.data.NameTarget
+import com.mebit.app.data.Names
+import com.mebit.app.data.nameSaveLine
 import com.mebit.app.data.KeyRemoval
 import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.PhoneKeyLink
@@ -103,6 +105,7 @@ import com.mebit.app.data.LocalBtcUnit
 import com.mebit.app.data.NodeSettings
 import com.mebit.app.data.UnitSettings
 import com.mebit.app.feature.keys.PairMebitOtherScreen
+import com.mebit.app.feature.keys.RenameSheet
 import com.mebit.app.feature.keys.T13UnsupportedModelScreen
 import com.mebit.app.feature.keys.T14VerifyMismatchScreen
 import com.mebit.app.feature.keys.T15KeyringEmptyScreen
@@ -242,8 +245,9 @@ internal fun MebitNavHost(
     val fake = remember(fakeSwitch, scriptText) { if (fakeDeviceAllowed() && fakeSwitch) FakeDevice(fakeScript(scriptText)) else null }
     val scan: suspend (WalletKind) -> List<FoundWallet> = fake?.let { it::scan } ?: { kind -> scanWallets(kind) }
     val openLink: (FoundWallet) -> DeviceLink = fake?.let { it::open } ?: ::bleLink
+    val names = remember(vaults, wallets) { Names(vaults, wallets) }
     val keyring = remember(vaults, wallets, pairings, fake) {
-        KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, pairings = pairings, openLink = openLink)
+        KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = pairings, openLink = openLink)
     }
     val singleSigs = remember(vaults, wallets) {
         SingleSigWallets(vaults, phoneKeys = { wallets.listed }, payments = wallets.payments, guardKeys = wallets::guardKeys)
@@ -252,6 +256,8 @@ internal fun MebitNavHost(
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
     val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults) }
+    // The key or wallet the rename sheet is open for.
+    var naming by remember { mutableStateOf<NameTarget?>(null) }
     val quotes = remember { liveQuoteCache() }
     // One send from one several-key wallet, made new by every way into 5.1, so a payment and its signatures never outlive the visit.
     var vaultSend by remember { mutableStateOf<VaultSend?>(null) }
@@ -318,9 +324,12 @@ internal fun MebitNavHost(
         val read = keyring.pending ?: return CREATE_FAILED_LINE
         val device = createDraft.hardwareDevice(keyring.keys) ?: return CREATE_FAILED_LINE
         val key = HwAccountKey(read.xpub, read.fingerprint, read.derivationPath)
+        val target = NameTarget.SavedKey(device.id)
+        nameSaveLine(target, names.check(target, label), vaults.health)?.let { return it }
         return when (val added = hardware.add(hardwareKind(device.source), createDraft.addressType, key)) {
             is HardwareAdd.Added -> {
-                if (label != device.label) keyring.rename(device.id, label)
+                // Only now, so a failed add renames nothing. If this fails the key keeps its old name, and the wallet is still made.
+                names.rename(target, label)
                 keyring.discardPending()
                 land(stackAfterHardwareCreate(backStack, added.wallet.id))
                 null
@@ -346,7 +355,10 @@ internal fun MebitNavHost(
         land(next)
     }
 
-    fun afterKeySetup() = if (backStack.first().route == MovieRoute.Welcome) navigate(MovieRoute.AppLock) else finishAdd(endSetup(session))
+    fun afterKeySetup() {
+        names.settlePhoneKey(current.place, isNew = false)
+        if (backStack.first().route == MovieRoute.Welcome) navigate(MovieRoute.AppLock) else finishAdd(endSetup(session))
+    }
 
     fun afterBackup() {
         val firstSetup = session.inFirstSetup
@@ -410,6 +422,7 @@ internal fun MebitNavHost(
             navigate(MovieRoute.ImportSeed, w.place)
         } else {
             w.session.generateThisDevice()
+            names.settlePhoneKey(w.place)
             if (w.session.lastError == null && w.session.words.isNotEmpty()) navigate(MovieRoute.KeyCreated, w.place) else addLine = w.session.lastError
         }
     }
@@ -539,7 +552,7 @@ internal fun MebitNavHost(
             clearError = { keyDeleteError = null },
             setError = { keyDeleteError = it },
         ) { check ->
-            when (wallets.removeBrokenKey(key.place, vaults) { check(key.place.keyName) }) {
+            when (wallets.removeBrokenKey(key.place, vaults) { check(key.name) }) {
                 KeyRemoval.Removed, KeyRemoval.Refused -> Unit
                 KeyRemoval.NotErased -> keyDeleteError = DELETE_KEY_FAILED_LINE
             }
@@ -629,7 +642,10 @@ internal fun MebitNavHost(
                     )
                     MovieRoute.KeySource -> KeySourceScreen(
                         session = session,
-                        onPhone = { navigate(MovieRoute.KeyCreated) },
+                        onPhone = {
+                            names.settlePhoneKey(current.place)
+                            navigate(MovieRoute.KeyCreated)
+                        },
                         onHardware = { navigate(MovieRoute.HardwareWallet) },
                         onBack = onBack,
                         onOpenCatalog = openCatalog,
@@ -639,6 +655,7 @@ internal fun MebitNavHost(
                         draft = importDraft,
                         onRestored = {
                             importDraft = ffiImportSeedDraft()
+                            names.settlePhoneKey(current.place)
                             afterKeySetup()
                         },
                         onBack = onBack?.let { back ->
@@ -651,6 +668,7 @@ internal fun MebitNavHost(
                     )
                     MovieRoute.KeyCreated -> KeyCreatedScreen(
                         session = session,
+                        onName = { naming = NameTarget.PhoneKey(current.place) },
                         onBackup = { navigate(MovieRoute.BackupWords) },
                         onSkip = { afterKeySetup() },
                         onOpenCatalog = openCatalog,
@@ -687,7 +705,7 @@ internal fun MebitNavHost(
                         mode = LockMode.Enable,
                         onDone = { finishAdd(endSetup(session)) },
                         onOpenCatalog = openCatalog,
-                        // Either answer goes into the book, whose saved copy marks first setup as past App Lock (Wallets.appLockAnswered).
+                        // Either answer goes into the book, where it marks first setup as past App Lock (Wallets.appLockAnswered).
                         // Off is written only over a book this run could read, so it never replaces an on it has not seen.
                         onAnswer = { lockOn -> if (lockOn) vaults.edit { it.copy(appLock = true) } else vaults.editSaved { it.copy(appLock = false) } },
                     )
@@ -742,6 +760,10 @@ internal fun MebitNavHost(
                         // Only while the backup is unconfirmed: once it is, no screen shows the words again.
                         backup = { key -> if (key.verified) null else wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }?.let { w -> { openWords(w.place) } } },
                         onDeleteKey = { deleteKey(it) },
+                        onRenameKey = { key ->
+                            val phone = wallets.listed.firstOrNull { it.session.ownKey()?.id == key.id }
+                            naming = if (phone != null) NameTarget.PhoneKey(phone.place) else NameTarget.SavedKey(key.id)
+                        },
                         broken = wallets.brokenKeys,
                         onRemoveBroken = { removeBrokenKey(it) },
                         // One line per distinct notice, so two keys whose last write failed do not say it twice.
@@ -806,6 +828,7 @@ internal fun MebitNavHost(
                     }
                     MovieRoute.SingleSigCreated -> SingleSigCreatedScreen(
                         wallet = singleSigs.find(current.singleSig),
+                        onName = { naming = current.singleSig?.let(NameTarget::SingleSig) },
                         onOpenWallets = { navigate(MovieRoute.VaultList) },
                         onOpenCatalog = openCatalog,
                     )
@@ -854,6 +877,7 @@ internal fun MebitNavHost(
                     )
                     MovieRoute.HardwareCreated -> HardwareCreatedScreen(
                         wallet = hardware.find(current.hardware),
+                        onName = { naming = current.hardware?.let(NameTarget::Hardware) },
                         onOpenWallets = { navigate(MovieRoute.VaultList) },
                         onOpenCatalog = openCatalog,
                     )
@@ -890,6 +914,7 @@ internal fun MebitNavHost(
                     MovieRoute.VaultCreated -> VaultCreatedScreen(
                         vault = vaultDraft.selectedVault(),
                         network = vaults.network,
+                        onName = { naming = vaultDraft.selectedVault()?.let { NameTarget.Vault(it.id) } },
                         onOpenWallets = { navigate(MovieRoute.VaultList) },
                         onOpenCatalog = openCatalog,
                     )
@@ -928,7 +953,7 @@ internal fun MebitNavHost(
                             vaultSats = wallets::vaultSats,
                             vaultBadge = { vaultKeyBadge(it, wholeKeyring) },
                             inUse = session,
-                            unopenedNotice = unopenedNotice(wallets.unopened),
+                            unopenedNotice = unopenedNotice(wallets.unopened, wallets::unopenedName),
                             removeLine = removeLine,
                             onOpenSpending = { id -> openSingleSig(id, MovieRoute.S1HomeSingleSig) },
                             onRemoveSpending = { id -> removeSingleSig(id) },
@@ -968,6 +993,7 @@ internal fun MebitNavHost(
                             },
                             onOpenHardware = { w -> openHardware(w.id, MovieRoute.HardwareHome) },
                             onRemoveHardware = { removeHardware(it) },
+                            onRename = { naming = it },
                         )
                     }
                     MovieRoute.VaultDetail -> VaultDetailScreen(
@@ -1458,6 +1484,12 @@ internal fun MebitNavHost(
                     onReceiveSend = { navigate(MovieRoute.ChooseWalletReceive) },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
+            }
+        }
+
+        naming?.let { target ->
+            names.of(target)?.let { name ->
+                RenameSheet(target, name, onSave = { nameSaveLine(target, names.rename(target, it), vaults.health) }, onDismiss = { naming = null })
             }
         }
 
