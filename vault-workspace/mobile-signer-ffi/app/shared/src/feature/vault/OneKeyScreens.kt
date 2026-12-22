@@ -173,6 +173,11 @@ fun SingleSigAddressTypeScreen(
         tag = "screen_vault/single-sig-address-type",
         bottom = {
             Spacer(modifier = Modifier.height(12.dp))
+            // Over the button, because a small screen has the page's end below the fold.
+            error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.testTag("error"))
+                Spacer(modifier = Modifier.height(12.dp))
+            }
             PrimaryCta(
                 if (creating) "กำลังสร้าง…" else "สร้างกระเป๋า",
                 "cta_single_sig_create",
@@ -225,10 +230,6 @@ fun SingleSigAddressTypeScreen(
         AddressTypeRows.mapNotNull { takenBy(it.type) }.distinct().forEach { existingName ->
             Spacer(modifier = Modifier.height(12.dp))
             Text(duplicateLine(existingName), color = MaterialTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.testTag("address_type_taken"))
-        }
-        error?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.testTag("error"))
         }
     }
 }

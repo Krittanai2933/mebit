@@ -35,11 +35,13 @@ internal fun saveNoticeText(saved: SaveState, why: Why?, lastSaveFailed: Boolean
     else -> null
 }
 
-/** Pure. Why no wallet was made from the phone key [keyName], which this phone does not hold: what to do for a [why] that another tap cannot fix, else to try again. */
-internal fun keyNotKeptText(keyName: String, why: Why?): String = when (why) {
-    Why.NoScreenLock, Why.NotWired -> notSavedText(why)
-    Why.TryLater, Why.Other, null -> "ยังไม่ได้สร้างกระเป๋า · บันทึกกุญแจ “$keyName” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่"
-}
+/** Why no wallet was made from [session]'s key, which this phone does not hold: to tap again while another save can work, else the notice's own words. */
+internal fun keyNotKeptText(session: OnboardingSession): String =
+    if (session.canSaveAgain && session.notSavedBecause != Why.NoScreenLock) {
+        "ยังสร้างไม่ได้ · บันทึกกุญแจ “${session.keyName}” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่"
+    } else {
+        notSavedText(session.notSavedBecause)
+    }
 
 /** Pure. What the notice says for [why] the key was not saved, null being a save that named no reason. */
 internal fun notSavedText(why: Why?): String = when (why) {

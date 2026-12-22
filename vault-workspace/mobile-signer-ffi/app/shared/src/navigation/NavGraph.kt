@@ -251,7 +251,7 @@ internal fun MebitNavHost(
         KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = pairings, openLink = openLink)
     }
     val singleSigs = remember(vaults, wallets) {
-        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, payments = wallets.payments, guardKeys = wallets::guardKeys)
+        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, guardKeys = wallets::guardKeys)
     }
     val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, wallets::guardKeys, openLink = openLink, scan = scan) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
@@ -451,7 +451,7 @@ internal fun MebitNavHost(
                 null
             }
             is SingleSigAdd.Duplicate -> duplicateLine(added.name)
-            SingleSigAdd.KeyNotSaved -> phone.session.run { keyNotKeptText(keyName, notSavedBecause) }
+            SingleSigAdd.KeyNotSaved -> keyNotKeptText(phone.session)
             is SingleSigAdd.Unreadable, SingleSigAdd.NotSaved -> CREATE_FAILED_LINE
         }
     }
@@ -907,7 +907,7 @@ internal fun MebitNavHost(
                                     land(stackAfterCreate(backStack))
                                     null
                                 }
-                                is VaultCreate.KeyNotSaved -> made.key.session.run { keyNotKeptText(keyName, notSavedBecause) }
+                                is VaultCreate.KeyNotSaved -> keyNotKeptText(made.key.session)
                                 VaultCreate.Refused -> {
                                     navigate(MovieRoute.T18BackendError)
                                     null
