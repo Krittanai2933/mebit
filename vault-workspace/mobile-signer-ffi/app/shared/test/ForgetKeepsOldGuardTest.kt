@@ -506,7 +506,9 @@ class ForgetKeepsOldGuardTest {
     // Two payments under one key cannot both be kept, so the record stays and neither is lost.
     @Test
     fun anotherPaymentOfTheKeyInTheFileStillStopsTheErase(): Unit = runBlocking {
-        val files = listOf("", "* damaged\n").map { head -> File("${head.trim()} another payment of the key") { it.text = "$head$fp $OTHER_SIGNED_TXID 950 $OTHER_SIGNED_HEX\n" } }
+        val files = listOf("", "* damaged\n").flatMap { head ->
+            listOf("", " $TEST_TXID", " $TEST_TXID cancel").map { chain -> File("${head.trim()} another payment of the key$chain") { it.text = "$head$fp $OTHER_SIGNED_TXID 950 $OTHER_SIGNED_HEX$chain\n" } }
+        }
         eachWay(files) { story, way, _, run ->
             val before = run.phone.guards.text
             repeat(2) { assertFalse(run.erase(way), story) }
