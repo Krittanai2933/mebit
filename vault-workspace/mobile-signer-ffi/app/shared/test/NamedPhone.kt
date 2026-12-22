@@ -21,6 +21,9 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
+/** [Wallets.notKept] of a phone that holds every key of its own, for a wizard test with no phone in it. */
+internal val EVERY_KEY_KEPT: (List<SavedKey>) -> OpenWallet? = { null }
+
 /** Twelve test words for phone key [n]. Never a real wallet, and no test prints them. */
 internal fun wordsOfKey(n: Int): List<String> = List(11) { "abandon" } + "word$n"
 
@@ -155,7 +158,7 @@ internal class NamedApp(private val phone: NamedPhone) {
     fun accountKey(fingerprint: String, type: AddressType) = HwAccountKey("tpub-$fingerprint-${type.name}", fingerprint, oneKeyPath(type, KeyNetwork.TEST))
 
     /** The create wizard over [book], as NavGraph makes one for each run of it. */
-    fun wizard() = CreateWalletDraft(book, ::fakeMultisigAddress, ::fakeDescribe, notKept = wallets::notKept)
+    fun wizard() = CreateWalletDraft(wallets::notKept, book, ::fakeMultisigAddress, ::fakeDescribe)
 
     /** The 2-of-3 of [keys] on Review, picked in [draft]. */
     fun planOf(keys: List<SavedKey>, draft: CreateWalletDraft): ReadyPlan {

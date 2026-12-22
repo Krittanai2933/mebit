@@ -34,7 +34,7 @@ class CreateWalletDraftTest {
         book: SavedVaults = SavedVaults.memoryOnly(),
         derive: (List<String>, UByte) -> String = fake,
         describe: (String, KeyNetwork) -> WalletShape = describeAny,
-    ) = CreateWalletDraft(book, derive, describe)
+    ) = CreateWalletDraft(EVERY_KEY_KEPT, book, derive, describe)
 
     private fun key(n: Int, verified: Boolean = true, mock: Boolean = false) =
         SavedKey("key_$n", "Key $n", "aaaa000$n", "xpub-$n", "m/48'/1'/0'/2'", KeySourceLabel.Jade, verified, isMock = mock)
@@ -345,7 +345,7 @@ class CreateWalletDraftTest {
             SavedKey("key_$i", "Key $i", k.masterFingerprint, k.xpub, k.derivationPath, KeySourceLabel.ThisDevice, verified = true)
         }
         val book = SavedVaults.memoryOnly()
-        val draft = CreateWalletDraft(book)
+        val draft = CreateWalletDraft(EVERY_KEY_KEPT, book)
         real.forEach { draft.toggle(it.id, real) }
         val made = assertIs<VaultCreate.Made>(draft.create(draft.ready(real)!!)).vault
         assertEquals(computeVaultAddressMultisig(real.map { it.xpub }, 2u), made.address)

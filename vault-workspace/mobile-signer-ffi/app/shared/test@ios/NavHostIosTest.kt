@@ -114,8 +114,8 @@ class NavHostIosTest {
     }
 
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck()) {
-        private val scene = ImageComposeScene(393, 1_400, Density(1f)) {
+    private class Screen(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) {
+        private val scene = ImageComposeScene(393, height, Density(1f)) {
             CompositionLocalProvider(LocalResourceReader provides SourceResources) {
                 MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
             }
@@ -168,6 +168,11 @@ class NavHostIosTest {
         fun takesATap(tag: String): Boolean = tag in tags() && SemanticsProperties.Disabled !in node(tag).config
 
         fun close() = scene.close()
+
+        /** Whether all of [tag]'s element is in view, not scrolled out of the window. */
+        fun inView(tag: String): Boolean = node(tag).run { boundsInRoot.height >= size.height - 1 && size.height > 0 }
+
+        fun top(tag: String): Float = node(tag).boundsInRoot.top
 
         fun text(tag: String): String = node(tag).config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
 
@@ -609,10 +614,10 @@ class NavHostIosTest {
     }
 
     /** The create wizard from its first screen to Review, with the 2-of-3 of the phone key and [others] picked. */
-    private suspend fun review(phone: Phone, others: List<SavedKey>): Screen {
+    private suspend fun review(phone: Phone, others: List<SavedKey>, height: Int = 1_400): Screen {
         phone.book.edit { it.copy(keys = others) }
         val own = assertNotNull(phone.wallets.at(Place.FIRST).session.ownKey())
-        return Screen(phone, Stop(MovieRoute.Policy, Place.FIRST)).apply {
+        return Screen(phone, Stop(MovieRoute.Policy, Place.FIRST), height = height).apply {
             tap("cta_policy_next")
             (listOf(own) + others).forEach { tap("pick_${it.id}") }
             tap("cta_choose_next")
@@ -640,7 +645,7 @@ class NavHostIosTest {
             screen.tap("cta_create_vault")
             screen.settle()
             assertTrue("screen_vault/review" in screen.tags(), "Review stays open: ${screen.tags()}")
-            assertEquals("บันทึกกุญแจไว้ในเครื่องไม่สำเร็จ · จด 24 คำไว้ให้ดี", screen.text("error"))
+            assertEquals("ยังไม่ได้สร้างกระเป๋า · บันทึกกุญแจ “มือถือของฉัน” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่", screen.text("error"))
             assertEquals(emptyList(), phone.book.current.vaults)
         }
 
@@ -659,6 +664,47 @@ class NavHostIosTest {
         later.book.sync()
         assertEquals(listOf(made), later.book.current.vaults)
         assertEquals(listOf(PUBLIC_FINGERPRINT), later.wallets.listed.map { it.session.fingerprint }, "with its key")
+    }
+
+    @Test
+    fun onASmallScreenTheRefusalIsInViewOverTheButton(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        val store = phone.shelf.places.getValue(Place.FIRST)
+        store.write = WriteResult.Unavailable(Why.TryLater)
+        phone.wallets.lockRead(lockPresent = false) // the lock was removed and set again, and the save that owes has not worked
+        val screen = review(phone, otherPhones(), height = 640)
+        screen.tap("cta_create_vault")
+        screen.settle()
+        for (tag in listOf("error", "cta_create_vault")) assertTrue(screen.inView(tag), "$tag is in view")
+        assertTrue(screen.top("error") < screen.top("cta_create_vault"), "the line is over the button")
+        assertEquals(emptyList(), phone.book.current.vaults)
+
+        store.write = null
+        screen.tap("cta_create_vault")
+        screen.until("cta_open_vaults")
+        screen.close()
+        assertEquals(1, phone.book.current.vaults.size)
+    }
+
+    @Test
+    fun theOneKeyWalletStepSaysTheSameAndItsNextTapMakesTheWallet(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        val store = phone.shelf.places.getValue(Place.FIRST)
+        store.write = WriteResult.Unavailable(Why.TryLater)
+        phone.wallets.lockRead(lockPresent = false)
+        val screen = Screen(phone, Stop(MovieRoute.ChooseKey, Place.FIRST))
+        screen.tap("cta_choose_key_next")
+        screen.tap("cta_single_sig_create")
+        screen.until("error")
+        assertEquals("ยังไม่ได้สร้างกระเป๋า · บันทึกกุญแจ “มือถือของฉัน” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่", screen.text("error"))
+        assertEquals(emptyList(), phone.book.current.singleSigs)
+
+        store.write = null
+        screen.settle()
+        screen.tap("cta_single_sig_create")
+        screen.until("screen_vault/single-sig-created")
+        screen.close()
+        assertEquals(PUBLIC_FINGERPRINT, phone.book.current.singleSigs.single().fingerprint)
     }
 
     @Test

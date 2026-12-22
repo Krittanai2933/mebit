@@ -26,6 +26,14 @@ class NotSavedNoticeTest {
     }
 
     @Test
+    fun aRefusedWalletNamesTheKeyAndSaysToTapAgainUnlessATapCannotHelp() {
+        for (why in listOf(Why.TryLater, Why.Other, null)) {
+            assertEquals("ยังไม่ได้สร้างกระเป๋า · บันทึกกุญแจ “มือถือ 2” ลงเครื่องไม่สำเร็จ กดสร้างอีกครั้งเพื่อลองใหม่", keyNotKeptText("มือถือ 2", why), "$why")
+        }
+        for (why in listOf(Why.NoScreenLock, Why.NotWired)) assertEquals(notSavedText(why), keyNotKeptText("มือถือ 2", why), "$why")
+    }
+
+    @Test
     fun aSaveThatFailedIsToldToWriteTheWordsDown() {
         for (why in listOf(Why.TryLater, Why.Other, null)) {
             assertEquals("บันทึกกุญแจไว้ในเครื่องไม่สำเร็จ · จด 24 คำไว้ให้ดี", notSavedText(why), "$why")

@@ -29,7 +29,7 @@ class SavedVaultsTest {
         val first = SavedVaults(storage, KeyNetwork.TEST, owners = one { TEST_CHECK }) // the real derivation, so what CreateWalletDraft writes must pass the check at the next start
         first.sync()
         val keyring = KeyringStore(book = first)
-        val draft = CreateWalletDraft(first)
+        val draft = CreateWalletDraft(EVERY_KEY_KEPT, first)
         val third = generateSoftwareMultisigKey("", KeyNetwork.TEST, 3u)
         enrol(keyring, "abcd0123", tpubA)
         enrol(keyring, "00ff00aa", tpubB)
@@ -244,7 +244,7 @@ class SavedVaultsTest {
     fun walletCreatedKeepsShowingTheWalletThisRunMadeAfterADeferredEditRenumbersIt() {
         fun numbered(n: Int) = JADE.copy(id = "key_$n", fingerprint = "aaaa000$n", xpub = "xpub-$n")
         fun create(book: SavedVaults, keys: List<SavedKey>): CreatedVault {
-            val draft = CreateWalletDraft(book, FAKE_DERIVE, describe = { _, _ -> WalletShape(2u, emptyList(), "", 0uL) }) // made-up keys, read as any
+            val draft = CreateWalletDraft(EVERY_KEY_KEPT, book, FAKE_DERIVE, describe = { _, _ -> WalletShape(2u, emptyList(), "", 0uL) }) // made-up keys, read as any
             keys.forEach { draft.toggle(it.id, keys) }
             return assertIs<VaultCreate.Made>(draft.create(assertNotNull(draft.ready(keys)))).vault
         }
