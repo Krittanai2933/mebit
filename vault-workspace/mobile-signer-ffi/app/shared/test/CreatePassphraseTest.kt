@@ -75,7 +75,7 @@ class CreatePassphraseTest {
     }
 
     @Test
-    fun aFailedReplaceKeepsTheEarlierCopyAndTheReadBackCatchesIt() {
+    fun aFailedReplaceGoesBackToTheEarlierCopyWhichTheReadBackProvesOnceItIsSavedAgain() {
         val store = FakeSecureStore()
         val session = session(store)
         session.generateThisDevice()
@@ -84,12 +84,12 @@ class CreatePassphraseTest {
         assertTrue(session.lastSaveFailed, "a failed Replace went unreported")
         assertTrue(store.savedCopy().passphrase.isEmpty(), "the earlier copy is not on the phone")
         // The save is still owed, so the read-back reads nothing and keeps the earlier copy for the next Replace, never a Create.
-        assertEquals(Why.TryLater, assertIs<UnlockResult.Unavailable>(runBlocking { session.proveSavedCopy("test") }, "App Lock accepted a copy without the passphrase").why)
+        assertEquals(Why.TryLater, assertIs<UnlockResult.Unavailable>(runBlocking { session.proveSavedCopy("test") }, "App Lock went on while a save is owed").why)
         assertTrue(session.lastSaveFailed, "the notice no longer says the last save failed")
-        assertEquals(PASSPHRASE, session.passphrase, "the key left memory")
+        assertEquals("" to checkFor(""), session.passphrase to session.fingerprint, "the key shown is not the one on the phone")
         store.write = null
         assertEquals(UnlockResult.Verified, runBlocking { session.proveSavedCopy("test") }, "the read-back once the store saves")
-        assertEquals(PASSPHRASE, store.savedCopy().passphrase, "the copy on the phone")
+        assertTrue(store.savedCopy().passphrase.isEmpty(), "the retry wrote a passphrase the user was told is not set")
     }
 
     @Test

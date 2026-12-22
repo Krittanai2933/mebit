@@ -40,6 +40,9 @@ internal class FakeSecureStore(
 
     private var held: ByteArray? = null
     private val copies = CopyCounter()
+
+    /** Each write lands, but the store cannot prove it, so it answers a failure and counts no new copy, as Android's does when its read-back fails. */
+    var landsUnproved = false
     val writes = mutableListOf<Write>()
     val served = mutableListOf<ByteArray>()
     val markerWrites = mutableListOf<Marker>()
@@ -58,6 +61,11 @@ internal class FakeSecureStore(
     override fun write(bytes: ByteArray, mode: WriteMode): WriteResult {
         writes += Write(mode, bytes.copyOf(), bytes)
         copies.refuse(mode)?.let { return it }
+        if (landsUnproved) {
+            held = bytes.copyOf()
+            probe = StoreProbe.Present
+            return WriteResult.Unavailable(Why.Other)
+        }
         val answer = when {
             writes.size == failWrite -> WriteResult.Unavailable(Why.Other)
             else -> write ?: if (mode == WriteMode.Create && held != null) WriteResult.AlreadyExists else WriteResult.Written(copies.current)

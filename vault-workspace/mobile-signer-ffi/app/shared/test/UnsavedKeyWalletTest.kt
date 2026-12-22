@@ -27,7 +27,7 @@ private const val TREZOR_KEY = "dddd4444"
 
 /** GitHub issue #29: no wallet is made from a phone key that this phone does not hold, so no wallet outlives its key. */
 class UnsavedKeyWalletTest {
-    /** The two saves that can leave a finished key in memory only. */
+    /** The two ways a finished key is in memory only: its first save failed, and then with a passphrase set since, which has no copy to go back to. */
     private enum class Failure { FirstSave, Passphrase }
 
     /** A phone with a Jade and a Safe 7 key, one app run on it, and its phone key past setup and backed up. */
@@ -54,10 +54,7 @@ class UnsavedKeyWalletTest {
         app.addDeviceKey(WalletKind.TREZOR_SAFE7, TREZOR_KEY)
         if (refuseFirstSave) phone.shelf.places.values.forEach { it.write = WriteResult.Unavailable(Why.Other) }
         val rig = Rig(phone, app, app.createKey(wordsOfKey(7)))
-        if (passphrase != null) {
-            rig.refuse()
-            rig.key.session.changeNewKeyPassphrase(passphrase)
-        }
+        passphrase?.let(rig.key.session::changeNewKeyPassphrase)
         rig.key.session.markBackupConfirmed()
         rig.key.session.endFirstSetup()
         app.book.sync()
@@ -66,7 +63,7 @@ class UnsavedKeyWalletTest {
 
     private suspend fun unsaved(failure: Failure): Rig = when (failure) {
         Failure.FirstSave -> finished(refuseFirstSave = true)
-        Failure.Passphrase -> finished(passphrase = "pw")
+        Failure.Passphrase -> finished(refuseFirstSave = true, passphrase = "pw").also { assertEquals("pw", it.key.session.passphrase) }
     }
 
     /** The next launch finds [vault], and its key [fingerprint] signs on this phone. */
@@ -128,30 +125,27 @@ class UnsavedKeyWalletTest {
         }
     }
 
+    /** The unsaved key is the later one, because no key can be added beside a first one the phone did not save. */
     @Test
     fun ofTwoPhoneKeysOnlyTheUnsavedOneStopsAWallet(): Unit = runBlocking {
-        for (unsavedIsFirst in listOf(false, true)) {
-            val case = "unsavedIsFirst=$unsavedIsFirst"
-            val phone = NamedPhone()
-            val app = phone.open()
-            app.addDeviceKey(WalletKind.JADE, JADE_KEY)
-            app.addDeviceKey(WalletKind.TREZOR_SAFE7, TREZOR_KEY)
-            val savedPlace = if (unsavedIsFirst) null else app.importKey(1).place
-            val key = app.createKey(wordsOfKey(7))
-            val rig = Rig(phone, app, key)
-            rig.refuse()
-            key.session.changeNewKeyPassphrase("pw")
-            key.session.markBackupConfirmed()
-            key.session.endFirstSetup()
-            val good = app.wallets.at(savedPlace ?: app.importKey(1).place).session.fingerprint
+        val phone = NamedPhone()
+        val app = phone.open()
+        app.addDeviceKey(WalletKind.JADE, JADE_KEY)
+        app.addDeviceKey(WalletKind.TREZOR_SAFE7, TREZOR_KEY)
+        val good = app.wallets.at(app.importKey(1).place).session.fingerprint
+        phone.shelf.places.getValue(Place.all[1]).write = WriteResult.Unavailable(Why.Other)
+        val key = app.createKey(wordsOfKey(7))
+        assertEquals(Place.all[1] to SaveState.NotSaved, key.place to key.session.saved)
+        val rig = Rig(phone, app, key)
+        key.session.markBackupConfirmed()
+        key.session.endFirstSetup()
 
-            val draft = app.wizard()
-            assertEquals(VaultCreate.KeyNotSaved(key), draft.create(app.planOf(rig.picks(good, rig.fingerprint, JADE_KEY), draft)), case)
-            assertEquals(emptyList(), app.book.current.vaults, case)
+        val draft = app.wizard()
+        assertEquals(VaultCreate.KeyNotSaved(key), draft.create(app.planOf(rig.picks(good, rig.fingerprint, JADE_KEY), draft)))
+        assertEquals(emptyList(), app.book.current.vaults)
 
-            val made = app.addVault(rig.picks(good, JADE_KEY, TREZOR_KEY))
-            assertSurvives(rig, made, good, "$case: the saved key's wallet, with the unsaved key left out")
-        }
+        val made = app.addVault(rig.picks(good, JADE_KEY, TREZOR_KEY))
+        assertSurvives(rig, made, good, "the saved key's wallet, with the unsaved key left out")
     }
 
     @Test
@@ -170,6 +164,25 @@ class UnsavedKeyWalletTest {
         assertTrue(rig.key.session.lastSaveFailed, "the store still refuses")
         rig.key.session.markBackupConfirmed()
         assertSurvives(rig, app.addVault(rig.picks()), plain)
+    }
+
+    /** GitHub issue #128: the change is undone, so the key shown is the one the phone holds, and its wallets outlive a restart. */
+    @Test
+    fun aPassphraseThatWasNotSavedLeavesAKeyThatMakesBothKindsOfWallet(): Unit = runBlocking {
+        val rig = finished()
+        val phone = rig.phone
+        val key = rig.app.createKey(wordsOfKey(8))
+        val later = Rig(phone, rig.app, key)
+        val plain = later.fingerprint
+        later.refuse()
+        key.session.changeNewKeyPassphrase("pw")
+        key.session.markBackupConfirmed()
+        key.session.endFirstSetup()
+        assertTrue(key.session.savePending, "the store still refuses")
+
+        val single = assertIs<SingleSigAdd.Added>(rig.app.singleSigs.add(AddressType.NATIVE_SEGWIT, rig.app.accountKey(plain, AddressType.NATIVE_SEGWIT))).wallet
+        assertSurvives(later, rig.app.addVault(later.picks()), plain)
+        assertIs<PhoneKeyLink.Present>(phone.open().singleSigs.keyLink(single), "the one-key wallet's key is on the phone after a restart")
     }
 
     @Test

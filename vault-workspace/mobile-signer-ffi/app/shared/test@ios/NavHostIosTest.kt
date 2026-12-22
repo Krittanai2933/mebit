@@ -503,6 +503,58 @@ class NavHostIosTest {
         assertEquals(emptyList(), owner.asked, "the words of a key just made show unasked")
     }
 
+    /** Backup Words of a key just made, on a screen [height] tall. */
+    private suspend fun backupWords(phone: Phone, height: Int): Screen =
+        Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST), height = height).apply {
+            tap("cta_create")
+            tap("cta_phone")
+            tap("cta_backup")
+            until("screen_onboarding/backup-words")
+        }
+
+    private suspend fun Screen.usePassphrase(text: String) {
+        if ("seed_passphrase_edit" in tags()) tap("seed_passphrase_edit") else tap("seed_passphrase")
+        type("seed_passphrase_field", text)
+        tap("cta_passphrase_use")
+        settle()
+    }
+
+    /** GitHub issue #128, on a screen where the page's end is below the fold. */
+    @Test
+    fun backupWordsSaysOverItsButtonsThatAPassphraseWasNotSavedUntilATryThatWorks(): Unit = runBlocking {
+        val phone = Phone()
+        val screen = backupWords(phone, height = 640)
+        val session = phone.wallets.at(Place.FIRST).session
+        val store = phone.shelf.places.getValue(Place.FIRST)
+        val plain = session.fingerprint
+        assertFalse("error" in screen.tags(), "nothing went wrong yet")
+
+        store.write = WriteResult.Unavailable(Why.Other)
+        screen.usePassphrase("pw")
+        for (tag in listOf("error", "cta_to_verify", "cta_skip_backup")) assertTrue(screen.inView(tag), "$tag is in view")
+        assertTrue(screen.top("error") < screen.top("cta_to_verify"), "the line is over the buttons")
+        assertTrue("passphrase" in screen.text("error"), "the line names what was not changed")
+        assertFalse("seed_passphrase_edit" in screen.tags(), "the row says that no passphrase is set")
+        assertEquals(plain, session.fingerprint)
+
+        store.write = null
+        screen.usePassphrase("pw")
+        screen.until("seed_passphrase_edit")
+        assertFalse("error" in screen.tags(), "the try that worked clears the line")
+        val changed = session.fingerprint
+        assertTrue(changed != plain, "the passphrase makes another key")
+
+        store.write = WriteResult.Unavailable(Why.Other)
+        screen.tap("seed_passphrase") // the check of the row clears the passphrase
+        screen.settle()
+        assertTrue(screen.inView("error"), "a clear that was not saved says so too")
+        assertTrue("seed_passphrase_edit" in screen.tags(), "and the passphrase is still set")
+        assertEquals(changed, session.fingerprint)
+        screen.close()
+        val (_, later) = phone.relaunch()
+        assertEquals(listOf(changed), later.wallets.listed.map { it.session.fingerprint }, "the key a restart opens")
+    }
+
     @Test
     fun receiveWarnsOnlyForAOneKeyWalletWhosePhoneKeyIsGone(): Unit = runBlocking {
         val phone = Phone()

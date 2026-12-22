@@ -685,7 +685,7 @@ class SingleSigWalletsTest {
     }
 
     @Test
-    fun aWalletIsNotMadeFromAPassphraseWhoseSaveFailedNothingIsWrittenAndNoWalletShowsAfterARestart(): Unit = runBlocking {
+    fun aPassphraseWhoseSaveFailedMakesNoWalletOfItsKeyAndTheKeyShownMakesOneThatShowsAfterARestart(): Unit = runBlocking {
         val changed = "0badf00d"
         val keyOf = { passphrase: String -> if (passphrase.isEmpty()) PUBLIC_FINGERPRINT else changed }
         val storage = FakeVaultsStorage()
@@ -698,21 +698,22 @@ class SingleSigWalletsTest {
         shelf.refuseEveryWrite(true)
         key.session.changeNewKeyPassphrase("pw")
         assertTrue(key.session.lastSaveFailed, "the phone still holds the key without the passphrase")
-        assertEquals(changed, key.session.fingerprint)
+        assertEquals(PUBLIC_FINGERPRINT, key.session.fingerprint, "and the app shows that key")
         assertEquals(PUBLIC_FINGERPRINT, key.session.vaultsOwner())
 
         val writesBefore = storage.writes
         val textBefore = storage.text
-        assertEquals(SingleSigAdd.KeyNotSaved, rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT, changed)))
-        assertEquals(emptyList(), rig.singleSigs.all)
+        assertEquals(null, rig.wallets.ownKeys().find { it.fingerprint == changed }, "no key of the passphrase to pick")
         assertEquals(writesBefore, storage.writes, "the book was not written")
         assertEquals(textBefore, storage.text)
+        val added = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT, PUBLIC_FINGERPRINT)))
 
         val later = phoneRig(storage = storage, shelf = shelf, keyOf = keyOf)
         later.wallets.unlockEvery("test")
         later.book.sync()
         assertEquals(listOf(PUBLIC_FINGERPRINT), later.wallets.listed.map { it.session.fingerprint }, "the phone kept the key without the passphrase")
-        assertEquals(emptyList(), later.singleSigs.all, "no wallet of the passphrase's key shows after a restart")
+        assertEquals(listOf(added.wallet), later.singleSigs.all)
+        assertIs<PhoneKeyLink.Present>(later.singleSigs.keyLink(added.wallet), "with its key on the phone")
     }
 
     @Test
@@ -727,10 +728,11 @@ class SingleSigWalletsTest {
         key.session.generateThisDevice()
         shelf.refuseEveryWrite(true)
         key.session.changeNewKeyPassphrase("pw")
-        assertEquals(SingleSigAdd.KeyNotSaved, rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT, changed)))
+        assertEquals(PUBLIC_FINGERPRINT, key.session.fingerprint)
 
         shelf.refuseEveryWrite(false)
         key.session.flushPendingSave()
+        key.session.changeNewKeyPassphrase("pw") // the user sets it again, as the line asks
         assertFalse(key.session.lastSaveFailed)
         assertEquals(changed, key.session.vaultsOwner())
         val added = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT, changed)))

@@ -1820,8 +1820,8 @@ class WalletsTest {
         assertEquals(savedText, storage.text, "stored VaultBook must remain intact until unlock")
     }
 
-    // BUG #2 PROOF: removeKey after a failed passphrase Replace must hand over using vaultsOwner() (the key the book actually names),
-    // not the unsaved session.fingerprint, or the surviving VaultBook is wiped on the next cold start.
+    // BUG #2 PROOF: removeKey after a failed passphrase Replace must hand over the book of the key it names, or the surviving VaultBook is
+    // wiped on the next cold start.
     @Test
     fun removeKeyAfterFailedPassphraseReplaceHandsOverPhoneHeldOwnerSoBookSurvivesRestart(): Unit = runBlocking {
         val storage = FakeVaultsStorage()
@@ -1836,12 +1836,12 @@ class WalletsTest {
         book.edit { it.copy(keys = listOf(HARDWARE)) }
         assertEquals(originalFp, storedOwner(storage), "book is saved under the original phone key fingerprint")
 
-        // Passphrase change updates w.session.fingerprint in memory, but secure-store Replace fails so disk still holds originalFp.
+        // The secure store refuses the passphrase, so the session goes back to the key the phone and the book hold.
         phone.place(P1).write = WriteResult.Unavailable(Why.Other)
         w.session.changeNewKeyPassphrase("secret")
         assertTrue(w.session.lastSaveFailed)
         assertEquals(originalFp, w.session.vaultsOwner())
-        assertTrue(w.session.fingerprint != originalFp)
+        assertEquals(originalFp, w.session.fingerprint)
 
         assertEquals(KeyRemoval.Removed, wallets.removeKey(w, book, ownerCheck = { true }))
         assertEquals(DEVICE_BOOK_OWNER, storedOwner(storage), "book must be handed over to DEVICE_BOOK_OWNER before erasing the key")
