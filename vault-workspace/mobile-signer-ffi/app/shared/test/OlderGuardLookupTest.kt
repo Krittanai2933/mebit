@@ -431,6 +431,24 @@ class OlderGuardLookupTest {
         }
     }
 
+    // The refresh has read the payment and has not shown it yet when the user's clear drops it. The cleared payment does not come back.
+    @Test
+    fun aClearThatLandsWhileARefreshReadsThePhoneIsNotUndone(): Unit = runBlocking {
+        for (on in On.entries) for (at in 1..3) {
+            val (run, _) = phoneOfKey1(on)
+            run.keeps(line(older))
+            val exits = run.shown()
+            var reads = 0
+            run.phone.guards.onRead = {
+                if (++reads == at) assertTrue(exits.clearUnconfirmedSend(older), "$on, read $at")
+            }
+            assertNull(run.shown().unconfirmedSend, "$on, read $at")
+            run.phone.guards.onRead = {}
+            assertTrue(reads >= at, "the clear ran, $on, read $at")
+            run.assertFree("$on, read $at")
+        }
+    }
+
     @Test
     fun aFileThatReadsAgainShowsItsPaymentAgain(): Unit = runBlocking {
         for (on in On.entries) {
