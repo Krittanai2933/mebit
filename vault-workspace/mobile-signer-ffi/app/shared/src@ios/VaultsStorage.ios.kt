@@ -115,12 +115,11 @@ internal class KeychainVaults(private val service: String, private val newest: N
             delete(service, slot)
             added = add(service, slot, bytes)
         }
-        val saved = added == errSecSuccess && settledOn(slot, newest::note) { delete(service, it) }
-        if (saved) {
-            current = slot
-            emptied = false
-        }
-        saved
+        if (added != errSecSuccess) return@locked false
+        // Even if the write must answer that it failed, so the next one never deletes this copy, which may be the only one, before it adds its own.
+        current = slot
+        emptied = false
+        settledOn(slot, newest::note) { delete(service, it) }
     }
 
     override fun delete(): Boolean = locked {

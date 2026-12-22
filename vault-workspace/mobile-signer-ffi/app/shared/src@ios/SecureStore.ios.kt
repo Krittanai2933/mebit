@@ -499,8 +499,9 @@ internal fun createInBothSlots(add: (Slot) -> Int, delete: (Slot) -> Unit): Int 
 }
 
 /**
- * Which of two slots took the last write that finished, kept in a plain file because the Keychain orders its items by the phone clock only
- * and the user can move that. The file holds the slot's name, no secret. Read only while both slots hold a copy.
+ * Which of two slots holds the newer copy, noted when a write could not delete the older one ([settledOn]). A plain file, because the
+ * Keychain orders its items by the phone clock only and the user can move that. It holds the slot's name, no secret. Read only while both
+ * slots hold a copy.
  */
 internal class NewestCopy(network: KeyNetwork, name: String) {
     private val path = (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String) + "/mebit/" + network.folder(name)
@@ -514,16 +515,13 @@ internal class NewestCopy(network: KeyNetwork, name: String) {
 }
 
 /**
- * Ends a write that added its copy to [slot]: [note]s that slot as the newest, then [delete]s the older copy. True when the next launch is
- * sure to read the new copy, because it is noted or alone. Else the new copy goes again, best effort, and the write must answer that it
- * failed. A crash before the note leaves two copies and a write that never answered, so either copy is right then.
+ * Ends a write that added its copy to [slot]: [delete]s the older copy, or [note]s [slot] as the newest when that failed. True when the next
+ * launch is sure to read the new copy, because it is alone or noted. Else the write must answer that it failed, and either copy is right. The
+ * new one stays even then, because a delete may work and still answer a failure, and the new copy is the only one left.
  */
 internal fun settledOn(slot: Slot, note: (Slot) -> Boolean, delete: (Slot) -> Int): Boolean {
-    val noted = note(slot)
     val left = delete(slot.other)
-    if (noted || left == errSecSuccess || left == errSecItemNotFound) return true
-    delete(slot)
-    return false
+    return left == errSecSuccess || left == errSecItemNotFound || note(slot)
 }
 
 /** The slot a Replace adds to, given the slots whose add answered duplicate: the first not taken, or null when there is none. */
