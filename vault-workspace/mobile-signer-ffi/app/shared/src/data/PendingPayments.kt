@@ -76,7 +76,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      * Whether the file holds [send] for [fingerprint] now, written by this call or by an earlier move that the record's save did not
      * follow, on its own or in the chain of a fee bump or cancel since. A damaged file, one that cannot take it, or another payment of that wallet in the file all leave it in the record alone.
      * A file that was damaged takes it for a wallet not cleared too, unlike a [claim]: it is an older payment, not a new one, and once it
-     * settles the wallet is [DamagedGuard] again.
+     * settles the wallet is [DamagedGuard] again unless its user cleared that meanwhile.
      */
     fun moved(fingerprint: String, send: UnconfirmedSend): Boolean = synchronized(guardLock) {
         val f = file ?: return@synchronized false
