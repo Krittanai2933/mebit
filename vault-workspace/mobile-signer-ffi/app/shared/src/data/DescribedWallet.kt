@@ -125,7 +125,7 @@ class DescribedWallet internal constructor(
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     private val io: CoroutineDispatcher = Dispatchers.Default,
     private val saved: () -> HardwareWallet? = { null },
-    keyGuards: KeyGuards = payments,
+    keyGuards: KeyGuards,
 ) : HomeSource, GuardExits {
     private val made = wallet
     private val guards = OneKeyGuard(payments, keyGuards, wallet.guardKey, wallet.fingerprint)

@@ -225,7 +225,8 @@ class Wallets internal constructor(
         private fun session(fingerprint: String) = listed.firstOrNull { it.session.fingerprint.equals(fingerprint, ignoreCase = true) }?.session
 
         override fun of(fingerprint: String): SingleSigWallet.Unsettled? {
-            session(fingerprint)?.let { return it.unconfirmedSend() }
+            // No answer from the session is not the last word: a key delete that runs now empties it, and the guard stays in the file.
+            session(fingerprint)?.unconfirmedSend()?.let { return it }
             val held = heldBackGuard(fingerprint) // first, because it tries the move into the file again
             return payments.of(fingerprint) ?: held
         }
