@@ -418,6 +418,11 @@ fun BackupWordsScreen(
         subtitle = "เรียงตามลำดับเลข ใครได้คำเหล่านี้ไปจะใช้เงินในกระเป๋าได้ทันที ห้ามถ่ายภาพหน้าจอหรือเก็บในแชต",
         tag = "screen_onboarding/backup-words",
         bottom = {
+            // Over the buttons, because a small screen has the page's end below the fold.
+            session.lastError?.let {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.testTag("error"))
+            }
             BottomActions(
                 "จดครบแล้ว ไปยืนยัน",
                 "cta_to_verify",
@@ -442,10 +447,6 @@ fun BackupWordsScreen(
             null
         }
         WordGrid(session.words, Modifier.hideWhen(guard), passphraseSet = session.passphrase.isNotEmpty(), passphrase = passphraseRow)
-        session.lastError?.let {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("error"))
-        }
         Spacer(modifier = Modifier.height(14.dp))
         if (guard.screenshotTaken) {
             IssueBanner("ถ่ายภาพหน้าจอ seed แล้ว", "สร้าง seed ใหม่ อย่าใช้ seed นี้", "screenshot_taken")
