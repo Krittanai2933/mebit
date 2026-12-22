@@ -9,6 +9,7 @@ import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
+import com.mebit.ffi.signer.HotTxDetail
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.HwAccountKey
 import com.mebit.ffi.signer.KeyNetwork
@@ -76,6 +77,15 @@ internal class NamedApp(private val phone: NamedPhone) {
     /** What the chain lists for every one-key wallet. */
     var history: List<HotTx> = emptyList()
 
+    /** What the chain lists for the one-key wallet of [descriptor], for a test that gives each wallet its own list. */
+    var historyOf: (descriptor: String) -> List<HotTx> = { history }
+
+    /** What the explorer answers for one txid, whichever wallet's screen asks. Null for one it does not know. */
+    var lookUp: (network: KeyNetwork, txid: String) -> HotTx? = { _, _ -> null }
+
+    /** Whether the snapshot of every one-key wallet fails, as with no connection. */
+    var offline = false
+
     /** What the node answers a post. */
     var post: (txid: String) -> HotSendResult = { HotSendResult(it) }
 
@@ -85,8 +95,12 @@ internal class NamedApp(private val phone: NamedPhone) {
     private fun signed(fee: ULong = 500uL) = PreparedSend(next.first, next.second, fee, 10_000uL)
 
     private val core = DescribedCore(
-        snapshot = { _, n -> HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
-        history = { _, _ -> history },
+        snapshot = { _, n ->
+            check(!offline) { "no connection" }
+            HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE)
+        },
+        history = { d, _ -> historyOf(d) },
+        detail = { _, n, txid -> lookUp(n, txid)?.let { HotTxDetail(it, null, emptyList(), emptyList(), 500uL, 222uL, 141uL, true) } },
         draft = { _, _, _, _, _ -> fakeReview("unsigned") },
         finish = { _, _, _, _ -> signed() },
         postHex = { _, _, txid ->
@@ -120,6 +134,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         nowSeconds = { 1_000L },
         prepareAtRate = { _, _, _, _, _, _, rate -> signed(rate * 141uL) },
         bumpAtRate = { _, _, _, _, _, rate -> signed(rate * 141uL) },
+        cancelAtRate = { _, _, _, _, _, rate -> signed(rate * 141uL) },
     )
     val hardware = HardwareWallets(book, phone.pairings, wallets.payments, openLink = { device }, describe = ::fakeDescribe, core = core, nowSeconds = { 1_000L }, keyGuards = wallets.keyGuards)
     val vaults = VaultDraft(book)
