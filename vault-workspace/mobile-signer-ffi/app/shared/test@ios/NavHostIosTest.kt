@@ -1,5 +1,6 @@
 package com.mebit.app.navigation
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.semantics.SemanticsActions
@@ -15,10 +16,12 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.Why
+import com.mebit.app.data.FakeSecureStore
 import com.mebit.app.data.FakeShelf
 import com.mebit.app.data.FakeVaultsStorage
 import com.mebit.app.data.KeySourceLabel
 import com.mebit.app.data.NodeSettings
+import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PUBLIC_ACCOUNTS
 import com.mebit.app.data.PUBLIC_FINGERPRINT
 import com.mebit.app.data.PUBLIC_JADE_WALLET
@@ -27,10 +30,12 @@ import com.mebit.app.data.PUBLIC_WORDS_24
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SavedVaults
+import com.mebit.app.data.SavedWallet
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.Wallets
+import com.mebit.app.feature.onboarding.AddressTypeScreen
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
@@ -114,11 +119,13 @@ class NavHostIosTest {
     }
 
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) {
+    private class Screen(height: Int = 1_400, content: @Composable () -> Unit) {
+        constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, {
+            MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
+        })
+
         private val scene = ImageComposeScene(393, height, Density(1f)) {
-            CompositionLocalProvider(LocalResourceReader provides SourceResources) {
-                MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
-            }
+            CompositionLocalProvider(LocalResourceReader provides SourceResources, content = content)
         }
 
         private val frames = TimeSource.Monotonic.markNow()
@@ -609,6 +616,77 @@ class NavHostIosTest {
             screen.tap("cta_add_this_device")
             screen.tap("cta_backup")
             screen.until("screen_onboarding/backup-words")
+        }
+    }
+
+    /** What keeps a passphrase change off the phone, for the test below. */
+    private enum class Refusal { Once, Still, AnotherInstance }
+
+    /** GitHub issue #128: a setup that an older build left on Address Type. The line of Backup Words is about the passphrase, not about this step. */
+    @Test
+    fun aCreatedKeyLeavesAddressTypeAfterAPassphraseChangeThatWasNotSaved(): Unit = runBlocking {
+        for (refusal in Refusal.entries) {
+            val phone = Phone()
+            phone.wallets.at(Place.FIRST).session.run {
+                generateThisDevice()
+                changeNewKeyPassphrase("one")
+                markBackupConfirmed()
+                chooseAddressType(AddressType.TAPROOT)
+            }
+            val (route, next) = phone.relaunch()
+            assertEquals(MovieRoute.AddressType, route, "$refusal: the setup goes on where it stopped")
+            val session = next.wallets.at(Place.FIRST).session
+            val key = session.fingerprint
+            val store = phone.shelf.places.getValue(Place.FIRST)
+            val screen = Screen(next, Stop(route, Place.FIRST))
+            screen.tap("cta_address_type")
+            screen.tap("cta_fingerprint_reject")
+            screen.until("screen_onboarding/backup-words")
+            if (refusal == Refusal.AnotherInstance) {
+                phone.relaunch().second.wallets.at(Place.FIRST).session.chooseAddressType(AddressType.NESTED_SEGWIT)
+            } else {
+                store.write = WriteResult.Unavailable(Why.Other)
+            }
+            screen.usePassphrase("two")
+            assertTrue("error" in screen.tags(), "$refusal: the change was refused, or this proves nothing")
+            if (refusal == Refusal.Once) store.write = null
+
+            screen.tap("back")
+            screen.tap("cta_address_type")
+            screen.tap("cta_fingerprint_ok")
+            screen.settle()
+            assertTrue("screen_keys/keyring" in screen.tags(), "$refusal: ต่อไป goes on: ${screen.tags()}")
+            assertEquals(key to "one", session.run { fingerprint to passphrase }, "$refusal: the key whose fingerprint was confirmed")
+            screen.close()
+            if (refusal != Refusal.Once) continue
+            val (after, later) = phone.relaunch()
+            assertTrue(after != MovieRoute.AddressType, "the type is confirmed on the phone too")
+            later.wallets.at(Place.FIRST).session.run {
+                assertEquals(Triple(key, "one", AddressType.TAPROOT), Triple(fingerprint, passphrase, addressType), "the key a restart opens")
+            }
+        }
+    }
+
+    /** No screen leads an import to Address Type now, but the step still takes one, so it is drawn on its own here. */
+    @Test
+    fun anImportThatLosesARaceOnAddressTypeGoesBackToImportSeed(): Unit = runBlocking {
+        for (testnetWords in listOf(false, true)) for (lost in listOf(true, false)) {
+            val case = "testnetWords=$testnetWords, lost=$lost"
+            val store = FakeSecureStore(network = if (testnetWords) KeyNetwork.MAIN else KeyNetwork.TEST)
+            val session = OnboardingSession(SavedWallet(store), onTestnet = { testnetWords })
+            session.restoreFromWords(PUBLIC_WORDS_24, if (testnetWords) "" else "pw")
+            assertEquals(SaveState.Staged, session.saved, case)
+            if (lost) store.write = WriteResult.AlreadyExists
+            val went = mutableListOf<String>()
+            val screen = Screen {
+                AddressTypeScreen(session, { went += "on" }, { went += "edit passphrase" }, { went += "back to Import Seed" }, onBack = null, onOpenCatalog = {})
+            }
+            screen.tap("cta_address_type")
+            screen.tap("cta_fingerprint_ok")
+            assertEquals(listOf(if (lost) "back to Import Seed" else "on"), went, case)
+            assertEquals(lost, session.lastError != null, "$case: Import Seed says why")
+            assertEquals(if (lost) SaveState.NotSaved else SaveState.Saved, session.saved, case)
+            screen.close()
         }
     }
 
