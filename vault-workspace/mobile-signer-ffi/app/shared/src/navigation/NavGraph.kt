@@ -429,10 +429,10 @@ internal fun MebitNavHost(
         }
     }
 
-    // Receive's import link for a wallet whose key is gone. A refused add opens Add Key, whose import tap shows why, since Receive has no line for it.
     /** Whether importing the 24 words again can bring [link]'s key back now. Not while a key may still open later, because an add is refused then. */
     fun canImportFor(link: PhoneKeyLink): Boolean = link is PhoneKeyLink.Missing || (link is PhoneKeyLink.Unopened && !link.mayOpenLater)
 
+    // Receive's import link for a wallet whose key is gone. A refused add opens Add Key, whose import tap shows why, since Receive has no line for it.
     fun importPhoneKey() = if (wallets.addRefusal() == null) addKey(import = true) else navigate(MovieRoute.AddKey)
 
     fun takenSingleSigName(fingerprint: String, type: AddressType): String? =

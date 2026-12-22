@@ -35,7 +35,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
-
 data class SingleSigRecord(
     val id: String,
     val name: String,
@@ -136,8 +135,8 @@ class SingleSigWallets internal constructor(
     /** [Wallets.notKept]. No default, as in [CreateWalletDraft]. */
     private val notKept: (List<SavedKey>) -> OpenWallet?,
     private val payments: PendingPayments = PendingPayments(null),
-    /** [Wallets.unopened]. */
-    private val unopened: () -> Map<Place, UnlockResult> = { emptyMap() },
+    /** [Wallets.unopened]. No default, so no caller forgets it and calls such a key deleted. */
+    private val unopened: () -> Map<Place, UnlockResult>,
     private val guardKeys: () -> List<String>? = { emptyList() },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     private val core: DescribedCore = DescribedCore(),
