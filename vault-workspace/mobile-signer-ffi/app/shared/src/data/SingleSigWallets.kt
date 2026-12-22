@@ -294,7 +294,7 @@ class PhoneSingleSigChain internal constructor(
                     null
                 }
                 history = loaded ?: emptyList()
-                if (loaded != null && judged?.settledBy(loaded) == true) clearUnconfirmedSend(judged)
+                if (loaded != null && judged != null && guards.settledBy(judged, loaded) { core.detail(wallet.descriptor, network, it) }) clearUnconfirmedSend(judged)
             } catch (e: Exception) {
                 mode = WalletMode.Unavailable
                 lastError = readErrorThai(e.message)

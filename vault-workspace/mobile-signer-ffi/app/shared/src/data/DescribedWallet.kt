@@ -192,7 +192,7 @@ class DescribedWallet internal constructor(
 
     /**
      * Snapshot, then history, as [SingleSigWallet.bindSession] reads a phone wallet. A wallet with no guard takes the one the phone keeps
-     * for it ([OneKeyGuard.held]), and a history that lists that payment settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
+     * for it ([OneKeyGuard.held]), and [OneKeyGuard.settledBy] settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
      */
     suspend fun refresh(): Unit = refreshLock.withLock {
         withContext(io) {
@@ -214,7 +214,7 @@ class DescribedWallet internal constructor(
                     null
                 }
                 history = loaded ?: emptyList()
-                if (loaded != null && judged?.settledBy(loaded) == true) clearUnconfirmedSend(judged)
+                if (loaded != null && judged != null && guards.settledBy(judged, loaded) { core.detail(wallet.descriptor, network, it) }) clearUnconfirmedSend(judged)
             } catch (e: Exception) {
                 // Mode first, so no frame shows the cleared balance as a known one.
                 mode = WalletMode.Unavailable
