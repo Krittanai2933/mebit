@@ -4,6 +4,8 @@ import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
+import com.mebit.ffi.signer.KeyNetwork
+import com.mebit.ffi.signer.MobileSignerException
 import com.mebit.ffi.signer.WalletKind
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CopyOnWriteArrayList
@@ -46,11 +48,12 @@ class OlderGuardLookupConcurrencyTest {
         failure.get()?.let { throw AssertionError("a thread failed: $it", it) }
     }
 
-    /** Key 1 with a phone wallet and a Jade wallet, and an older payment under its fingerprint that the explorer holds with [confirmations], or not while null. */
+    /** Key 1 with a phone wallet and a Jade wallet, and an older payment under its fingerprint that the explorer holds with [confirmations], or not while null. The Jade wallet's list names it too once [jadeLists]. */
     private inner class TwoWallets {
         val phone = NamedPhone()
         val posts = CopyOnWriteArrayList<String>()
         val confirmations = AtomicReference<UInt?>(null)
+        @Volatile var jadeLists = false
         lateinit var app: NamedApp
         lateinit var own: SingleSigRecord
         lateinit var jade: HardwareWallet
@@ -62,6 +65,7 @@ class OlderGuardLookupConcurrencyTest {
             jade = app.addHardware(WalletKind.JADE, fp, AddressType.TAPROOT)
             phone.guards.text = "$fp $SIGNED_TXID 900 $SIGNED_HEX\n"
             app.lookUp = { _, txid -> confirmations.get()?.takeIf { txid == SIGNED_TXID }?.let { HotTx(txid, 0, it, null) } }
+            app.historyOf = { d -> if (jadeLists && d == jade.descriptor) listOfNotNull(app.lookUp(KeyNetwork.TEST, SIGNED_TXID)) else emptyList() }
             app.post = {
                 posts += it
                 HotSendResult(it)
@@ -87,7 +91,7 @@ class OlderGuardLookupConcurrencyTest {
                 {
                     Thread.sleep(0, 200_000)
                     known.set(true)
-                    p.confirmations.set(0u)
+                    p.confirmations.set(1u)
                 },
                 { repeat(6) { p.app.pay(p.own) } },
                 { repeat(6) { p.app.pay(p.jade) } },
@@ -100,7 +104,7 @@ class OlderGuardLookupConcurrencyTest {
 
     // Both cannot be on the way: the cancel is only for a payment that still stops the key, and until a block holds one of the two nothing else may go.
     @Test
-    fun aCancelInOneWalletAndALookInTheOtherNeverLetBothTheCancelAndANewPaymentOut() = runBlocking {
+    fun aCancelInOneWalletAndASettleInTheOtherNeverLetBothTheCancelAndANewPaymentOut() = runBlocking {
         var cancels = 0
         var payments = 0
         repeat(ROUNDS) { round ->
@@ -111,6 +115,7 @@ class OlderGuardLookupConcurrencyTest {
             assertTrue(p.phoneChain.prepareCancel(9L))
             p.app.next = NEW_TXID to NEW_HEX
             p.confirmations.set(0u)
+            p.jadeLists = true
             atOnce(
                 {
                     if (round % 2 == 0) Thread.sleep(0, 1 + round * 700)
@@ -132,6 +137,39 @@ class OlderGuardLookupConcurrencyTest {
             if (paid) payments++
         }
         println("rounds where the cancel went: $cancels, where the new payment went: $payments, of $ROUNDS")
+    }
+
+    // The refresh and the fee bump both write what the screen shows. Whichever ends last, the file decides, and the next refresh shows what it holds.
+    @Test
+    fun aRefreshAndAFeeBumpAtOnceNeverLetANewPaymentGoAndTheNextRefreshShowsTheReplacement() = runBlocking {
+        var behind = 0
+        repeat(ROUNDS) { round ->
+            val p = TwoWallets().open()
+            p.phoneChain.refresh()
+            p.jadeChain.refresh()
+            p.app.next = OTHER_SIGNED_TXID to OTHER_SIGNED_HEX
+            assertTrue(p.phoneChain.prepareFeeBump(9L))
+            p.app.next = NEW_TXID to NEW_HEX
+            p.app.post = {
+                p.posts += it
+                throw MobileSignerException.BroadcastUnknown("answer lost")
+            }
+            atOnce(
+                {
+                    if (round % 2 == 0) Thread.sleep(0, 1 + round * 300)
+                    assertEquals(Repost.Unknown, p.phoneChain.postReplacement())
+                },
+                { repeat(4) { p.phoneChain.refresh() } },
+                { repeat(4) { p.app.pay(p.jade) } },
+            )
+            assertEquals(listOf(OTHER_SIGNED_TXID), p.posts, "the replacement alone went to the node")
+            if ((p.phoneChain.unconfirmedSend as? UnconfirmedSend)?.txid != OTHER_SIGNED_TXID) behind++
+            assertFalse(p.app.pay(p.own) || p.app.pay(p.jade))
+            for (shown in listOf(p.phoneChain.unconfirmedSend, p.jadeChain.unconfirmedSend)) {
+                assertEquals(OTHER_SIGNED_HEX, (shown as? UnconfirmedSend)?.hex)
+            }
+        }
+        println("rounds whose screen was one refresh behind the file: $behind of $ROUNDS")
     }
 
     private companion object {
