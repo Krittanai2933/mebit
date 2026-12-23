@@ -16,11 +16,20 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.Why
+import com.mebit.app.data.CreatedVault
+import com.mebit.app.data.CustodyPolicy
 import com.mebit.app.data.DescribedCore
+import com.mebit.app.data.DescribedWallet
+import com.mebit.app.data.FakeDeviceLink
 import com.mebit.app.data.FakeSecureStore
 import com.mebit.app.data.FakeShelf
 import com.mebit.app.data.FakeVaultsStorage
+import com.mebit.app.data.HardwareLink
+import com.mebit.app.data.HardwareWallets
+import com.mebit.app.data.JADE_FOUND
+import com.mebit.app.data.KeySigner
 import com.mebit.app.data.KeySourceLabel
+import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.NodeSettings
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PUBLIC_ACCOUNTS
@@ -28,29 +37,44 @@ import com.mebit.app.data.PUBLIC_FINGERPRINT
 import com.mebit.app.data.PUBLIC_JADE_WALLET
 import com.mebit.app.data.PUBLIC_WORDS_12
 import com.mebit.app.data.PUBLIC_WORDS_24
+import com.mebit.app.data.PendingPayments
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.SavedWallet
+import com.mebit.app.data.ScanBlock
+import com.mebit.app.data.ScanBlocked
 import com.mebit.app.data.SendDraft
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.SingleSigWallets
+import com.mebit.app.data.VaultSend
 import com.mebit.app.data.Wallets
+import com.mebit.app.feature.keys.HardwareWalletScreen
 import com.mebit.app.feature.onboarding.AddressTypeScreen
+import com.mebit.app.feature.send.HardwareSignScreen
 import com.mebit.app.feature.send.S4SendScreen
+import com.mebit.app.feature.send.SignOnDeviceScreen
 import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.BleException
+import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
+import com.mebit.ffi.signer.SpendOutput
+import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.WalletKey
+import com.mebit.ffi.signer.WalletKind
+import com.mebit.ffi.signer.WalletShape
 import com.mebit.ffi.signer.generateSoftwareMultisigKey
 import com.mebit.ffi.signer.hotAccountXpub
 import com.mebit.ffi.signer.hotReceiveAddress
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readBytes
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.ExperimentalResourceApi
@@ -60,6 +84,7 @@ import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.dataWithContentsOfFile
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -1121,6 +1146,135 @@ class NavHostIosTest {
         screen.until("screen_critical/t18")
         screen.close()
         assertEquals(emptyList(), phone.book.current.vaults)
+    }
+
+    /** What a page shows of a blocked search: the block's words, the button to the settings, whole on [this] screen, and no other failure's words. */
+    private suspend fun Screen.saysTheBlock(block: ScanBlock, where: String) {
+        until("cta_scan_settings")
+        settle()
+        assertEquals(1, texts().count { it == block.title }, "$block $where: ${texts()}")
+        assertEquals(1, texts().count { it == block.message }, "$block $where: ${texts()}")
+        assertEquals(listOf("ไปที่การตั้งค่า"), spoken("cta_scan_settings"), "$block $where")
+        assertTrue(takesATap("cta_scan_settings") && inView("cta_scan_settings"), "$block $where: the button takes a tap")
+    }
+
+    @Test
+    fun addKeySaysWhatBlocksTheSearchOffersTheSettingsAndFindsTheDeviceOnceItIsLifted(): Unit = runBlocking {
+        for (block in ScanBlock.entries) {
+            var blocked = true
+            var asked = 0
+            val store = KeyringStore(scan = { kind ->
+                asked++
+                if (blocked) throw ScanBlocked(block)
+                if (kind == WalletKind.JADE) listOf(JADE_FOUND) else throw BleException.NotFound("no Safe 7")
+            })
+            val screen = Screen { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = null, onOpenCatalog = {}) }
+            screen.saysTheBlock(block, "on Add Key")
+            assertEquals(1, asked, "$block: opening the page asks once")
+            assertEquals("Bluetooth · ค้นหาไม่ได้", screen.text("hw_status"), "$block: the pill does not say that Bluetooth is on, or off")
+            for (other in listOf("hw_none_found", "hw_bt_off_banner", "cta_hw_open_bluetooth", "cta_hw_jade")) assertFalse(other in screen.tags(), "$block: $other")
+            blocked = false
+            screen.tap("cta_hw_rescan")
+            screen.until("cta_hw_jade")
+            screen.settle()
+            for (gone in listOf("hw_scan_issue", "cta_scan_settings")) assertFalse(gone in screen.tags(), "$block is lifted: $gone")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun addKeyWithBluetoothOffKeepsItsOwnWordsAndButton(): Unit = runBlocking {
+        val store = KeyringStore(scan = { throw BleException.BluetoothOff("off") })
+        val screen = Screen { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = null, onOpenCatalog = {}) }
+        screen.until("hw_bt_off_banner")
+        assertEquals("Bluetooth ปิดอยู่ · เปิดเพื่อค้นหา", screen.text("hw_status"))
+        assertTrue(screen.takesATap("cta_hw_open_bluetooth"))
+        for (other in listOf("hw_scan_issue", "cta_scan_settings")) assertFalse(other in screen.tags(), other)
+        screen.close()
+    }
+
+    /** The device's search of a sign page: [block] until it is null, then one device in range, which [reached] says shows the payment and which never answers. */
+    private class Search(var block: ScanBlock?) {
+        var asked = 0
+        var reached = false
+        val hardware = HardwareWallets(SavedVaults.memoryOnly(), scan = { kind ->
+            asked++
+            block?.let { throw ScanBlocked(it) }
+            listOf(FoundWallet(kind, "ble-1", "device"))
+        })
+        val link = HardwareLink(null, KeyNetwork.TEST) {
+            FakeDeviceLink { _, _, _ ->
+                reached = true
+                awaitCancellation()
+            }
+        }
+    }
+
+    private val reviewed = SpendReview("unsigned", "d".repeat(64), listOf(SpendOutput("tb1qdestination", 10_000uL)), 39_500uL, 500uL, emptyList(), 1u)
+
+    /** [sign]'s page on a small screen for each block, then with the block lifted: ลองอีกครั้ง ([retry]) reaches the device. */
+    private suspend fun signPageSaysEachBlock(where: String, retry: String, sign: suspend (Search) -> (@Composable () -> Unit)) {
+        for (block in ScanBlock.entries) {
+            val search = Search(block)
+            val screen = Screen(content = sign(search))
+            screen.saysTheBlock(block, where)
+            assertEquals(1, search.asked, "$block $where: opening the page asks once")
+            assertEquals("ไม่ได้", screen.text("hw_sign_status"), "$block $where")
+            assertEquals("ไม่มีลายเซ็นถูกบันทึก · เงินยังไม่ถูกส่ง", screen.text("hw_sign_failed_line"), "$block $where")
+            search.block = null
+            screen.tap(retry)
+            screen.until("hw_sign_details")
+            screen.settle()
+            assertEquals(2, search.asked, "$block $where")
+            assertTrue(search.reached, "$block $where: the retry reaches the device")
+            assertFalse("cta_scan_settings" in screen.tags(), "$block $where is lifted")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun aOneKeyWalletsSignPageSaysWhatBlocksTheSearchAndReachesTheDeviceOnceItIsLifted(): Unit = runBlocking {
+        signPageSaysEachBlock("on a one-key wallet's sign page", retry = "cta_hw_sign_retry") { search ->
+            val core = DescribedCore(
+                snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
+                history = { _, _ -> emptyList() },
+                draft = { _, _, _, _, _ -> reviewed },
+            )
+            val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(null), search.link, core, { 1_000L })
+            chain.refresh()
+            assertTrue(chain.draft("tb1qdestination", 10_000, 2))
+            val page: @Composable () -> Unit = {
+                HardwareSignScreen(chain, "Jade ของฉัน", { search.hardware.nearest(WalletKind.JADE) }, false, SendDraft(), { false }, {}, {}, {})
+            }
+            page
+        }
+    }
+
+    @Test
+    fun aSeveralKeyWalletsSignPageSaysWhatBlocksTheSearchAndReachesTheDeviceOnceItIsLifted(): Unit = runBlocking {
+        val keys = listOf(PUBLIC_FINGERPRINT.uppercase(), "BBBB0000")
+        val vault = CreatedVault("vault_1", "Wallet 1", m = 2, n = 2, CustodyPolicy.PersonalCustody, "tb1qvaultreceive0", bsms = "", keyFingerprints = keys)
+        signPageSaysEachBlock("on a several-key wallet's sign page", retry = "cta_m3_retry") { search ->
+            val send = VaultSend(
+                vault,
+                PendingPayments(null),
+                KeyNetwork.TEST,
+                nowSeconds = { 1_000L },
+                worker = EmptyCoroutineContext,
+                core = DescribedCore(
+                    describe = { _, _ -> WalletShape(2u, keys.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
+                    draft = { _, _, _, _, _ -> reviewed.copy(needed = 2u) },
+                ),
+                link = search.link,
+            )
+            send.draft.destination = "tb1qdestination"
+            send.draft.setAmountInSats(10_000)
+            assertTrue(send.prepare())
+            val page: @Composable () -> Unit = {
+                SignOnDeviceScreen(send, KeySigner.Device(0, WalletKind.TREZOR_SAFE7), emptyList(), search.hardware::nearest, { false }, sample = null, {}, {}, {})
+            }
+            page
+        }
     }
 
     /** Two keys of other phones, real ones, because this host reads them with the real core. */

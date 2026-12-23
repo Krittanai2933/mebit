@@ -33,6 +33,14 @@ class HardwareWalletsTest {
     }
 
     @Test
+    fun nearestSaysWhatBlocksTheSearchAndNotThatNoDeviceIsInRange(): Unit = runBlocking {
+        for (block in ScanBlock.entries) {
+            val hardware = HardwareWallets(SavedVaults.memoryOnly(), scan = { throw ScanBlocked(block) })
+            assertEquals(block, assertFailsWith<ScanBlocked> { hardware.nearest(WalletKind.JADE) }.block)
+        }
+    }
+
+    @Test
     fun everyAddressTypeIsADescriptorTheCoreReadsAsThePhoneWalletOfThatPhrase() {
         for (type in AddressType.entries) {
             val account = PUBLIC_ACCOUNTS.getValue(type)
