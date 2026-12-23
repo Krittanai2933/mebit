@@ -7,7 +7,7 @@
 //! indices back nothing until a source proves them used again, except the receive address picked while no source
 //! answers (`ChainScan::issued_offline`, docs/04-open-items.md item 116). The rules of a scan are in `crate::scan`.
 //!
-//! One more file, `SPENT_FILE`, names the coins that payments spent in the last hour, for every wallet of the folder.
+//! One more file, `SPENT_FILE`, names the coins that recent payments spent, for every wallet of the folder.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
