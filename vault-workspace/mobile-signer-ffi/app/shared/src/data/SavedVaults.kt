@@ -215,9 +215,6 @@ class SavedVaults internal constructor(
      */
     val judged: Boolean get() = synchronized(vaultsLock) { judgedNow() }
 
-    /** Whether a vault uses the key [fingerprint]. Null while the book cannot be [judged]. */
-    fun usesKey(fingerprint: String): Boolean? = synchronized(vaultsLock) { if (judgedNow()) current.vaultsUsing(fingerprint).isNotEmpty() else null }
-
     /** Whether a several-key wallet's removal can run now. Only a saved wallet saves the book, and only a phone that saved one has the owner check the removal asks for. */
     val saving: BookSaving
         get() = synchronized(vaultsLock) {

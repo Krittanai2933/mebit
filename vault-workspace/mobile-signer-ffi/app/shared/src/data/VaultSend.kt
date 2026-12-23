@@ -291,7 +291,7 @@ class VaultSend internal constructor(
 
     /**
      * The review's ส่งธุรกรรม, only while [readyToBroadcast]. Rust finishes the transaction, and its guard reaches the phone before the post,
-     * as a one-key [SingleSigWallet.post] does. A finished transaction of another txid than the one 5.2 showed is neither guarded nor posted.
+     * as a one-key [PhoneSingleSigChain.post] does. A finished transaction of another txid than the one 5.2 showed is neither guarded nor posted.
      * A guard that already names this txid means these same bytes may be out, so they go again, which can never pay twice, and any other
      * guard refuses. Out: the guard goes and [state] is [VaultSendState.Sent]. An unknown outcome keeps the guard. The node's refusal of a
      * first post drops the guard and makes the payment stale, with no [lastError]. Refused while a signature holds the send. Blocks.
@@ -406,7 +406,7 @@ class VaultSend internal constructor(
         return fail(EARLIER_UNSETTLED)
     }
 
-    /** Posts [hex], whose txid is [txid], and says how it ended, as [SingleSigWallet.repost] reads the core's answers. */
+    /** Posts [hex], whose txid is [txid], and says how it ended, as [PhoneSingleSigChain.repost] reads the core's answers. */
     private fun posted(hex: String, txid: String): Repost = try {
         core.postHex(network, hex, txid)
         Repost.Out

@@ -403,7 +403,7 @@ class OnboardingSession(
     }
 
     /**
-     * The wallet's payment of unknown outcome ([SingleSigWallet.unconfirmedSend]) as the phone keeps it, so a wallet built after a
+     * The wallet's payment of unknown outcome ([PhoneSingleSigChain.unconfirmedSend]) as the phone keeps it, so a wallet built after a
      * restart, or another live instance of it, takes it at its next bind. Null when there is none. Reads the guard file, after a
      * [heldBack] guard of this key tries its move into it again, and then gives the held-back guard while the file still cannot take it.
      */
@@ -413,17 +413,9 @@ class OnboardingSession(
     }
 
     /**
-     * The wallet is about to post [txid]. Writes its guard to the guard file, with the signed transaction [hex] when there is one,
-     * which is what lets the wallet post. [Claim.Written] only when the file now holds it, and [Claim.Taken] when this wallet already
-     * has a guard on the phone, which stays.
-     */
-    fun recordUnconfirmedSend(txid: String, sinceSeconds: Long, hex: String? = null): Claim =
-        (recordGuard ?: heldBack(fingerprint))?.let { Claim.Taken(it) } ?: payments.claim(fingerprint, UnconfirmedSend(txid, sinceSeconds, hex))
-
-    /**
      * The payment [guard] is out, refused, listed by the explorer, or cleared by the user, so its guard leaves the phone: every copy or
      * none, the record's first and then the file's, its signed bytes with it. False, with every copy kept, when the record could not be
-     * saved without it, or while a [repostUnconfirmedSend] of it runs in this process. A damaged guard file stays damaged for every other wallet.
+     * saved without it, or while a [PendingPayments.repost] of it runs in this process. A damaged guard file stays damaged for every other wallet.
      * False too for a [heldBack] guard the file still cannot take, which lives on in a record no key opens and comes back at each launch.
      */
     fun clearUnconfirmedSend(guard: Unsettled): Boolean {
@@ -432,23 +424,15 @@ class OnboardingSession(
         return payments.settle(fingerprint, guard)
     }
 
-    /** The wallet is about to post [next], which replaces its guard [earlier]. Swaps this wallet's line in the guard file ([PendingPayments.swap]). */
-    fun replaceUnconfirmedSend(earlier: UnconfirmedSend, next: UnconfirmedSend): Swap = payments.swap(fingerprint, earlier, next)
-
-    /** [PendingPayments.repost] of this wallet's [guard]. [post] gets the signed bytes the guard file keeps with it, or nothing runs and this is null. */
-    fun <T> repostUnconfirmedSend(guard: UnconfirmedSend, post: (hex: String) -> T): T? = payments.repost(fingerprint, guard, post)
-
     /**
      * After the user confirmed. Erases the saved wallet and the core's scan files, then clears memory. A failed erase keeps them and
      * returns false. The pay-twice guards stay, and a damaged guard file still stops every wallet: they hold no key and are keyed by fingerprint, so the
      * same words imported again take their guard back and refuse until it settles, and another wallet never meets them.
-     * The record may hold the only copy of an older guard (flag 8). That is this session's own, or [oldGuard], which the gate read from
-     * a record it did not install, with that record's fingerprint. The guard moves to the guard file first, a damaged one
+     * The record may hold the only copy of an older guard (flag 8). It moves to the guard file first, a damaged one
      * included ([PendingPayments.keptForErase]), and while it cannot, nothing is erased and this returns false, as after a failed erase.
      */
-    fun forgetSavedWallet(oldGuard: Pair<String, UnconfirmedSend>? = null): Boolean {
-        val (heldFor, guard) = oldGuard ?: (fingerprint to recordGuard)
-        if (guard != null && !payments.keptForErase(heldFor, guard)) return false
+    fun forgetSavedWallet(): Boolean {
+        recordGuard?.let { if (!payments.keptForErase(fingerprint, it)) return false }
         return when (val r = wallet?.forget() ?: EraseResult.Erased) {
             EraseResult.Erased -> {
                 forgetScans()
