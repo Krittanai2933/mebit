@@ -253,6 +253,12 @@ fun HardwareWalletScreen(
                 }
             }
         }
+        if (problem is ScanProblem.Blocked) {
+            // Over the search panel, because nothing below can happen until the user lifts it, and a small phone shows no more than the panel.
+            Spacer(Modifier.height(16.dp))
+            IssueBanner(problem.block.title, problem.block.message, "hw_scan_issue")
+            ScanSettingsButton(problem.block)
+        }
         Spacer(Modifier.height(24.dp))
         ScanCard {
             CardTop(
@@ -314,16 +320,11 @@ fun HardwareWalletScreen(
                     tag = "hw_bt_off_banner",
                 )
             }
-            is ScanProblem.Blocked -> {
-                Spacer(Modifier.height(17.dp))
-                IssueBanner(problem.block.title, problem.block.message, "hw_scan_issue")
-                ScanSettingsButton(problem.block)
-            }
             is ScanProblem.Failed -> {
                 Spacer(Modifier.height(17.dp))
                 IssueBanner("ค้นหาไม่สำเร็จ", problem.message, "hw_scan_issue")
             }
-            null -> Unit
+            is ScanProblem.Blocked, null -> Unit
         }
         store.lastError?.let {
             Spacer(Modifier.height(12.dp))

@@ -364,6 +364,7 @@ internal fun DeviceSignPage(
         onBack = onBack,
         onOpenCatalog = onOpenCatalog,
         bottom = bottom,
+        lead = { failed?.failure?.block?.let { ScanSettingsButton(it) } },
         middle = {
             if (run.asked && run.kind == WalletKind.TREZOR_SAFE7 && stage == SignStage.Connecting) {
                 Spacer(modifier = Modifier.height(16.dp))
@@ -377,7 +378,6 @@ internal fun DeviceSignPage(
             stage == SignStage.Registering && registration != null -> RegistrationCard(registration, word)
             review != null -> MatchCard(review, changeTo, BtcUnit.Btc)
         }
-        failed?.failure?.block?.let { ScanSettingsButton(it) }
         below()
     }
 }
@@ -395,6 +395,7 @@ internal fun signPill(signed: Boolean, failedPill: String?): SignPill = when {
 /**
  * What both sign pages draw, a device's and the phone's (5.3.1 to 5.7.3): the title block, 5.3.2's one panel of the signer with its
  * tile, name, line, pill and steps, then [middle] and, 12 dp under it, [details]: what the signer must show the same, or the failure.
+ * [lead] goes between the title block and the panel, for what the user must do before the panel means anything.
  */
 @Composable
 internal fun SignFrame(
@@ -411,10 +412,12 @@ internal fun SignFrame(
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
     bottom: @Composable ColumnScope.() -> Unit,
+    lead: @Composable () -> Unit = {},
     middle: @Composable ColumnScope.() -> Unit = {},
     details: @Composable ColumnScope.() -> Unit,
 ) {
     MebitScreen(eyebrow = eyebrow, title = title, subtitle = subtitle, onBack = onBack, onOpenCatalog = onOpenCatalog, tag = tag, bottom = bottom) {
+        lead()
         // MebitScreen leaves 20 dp under the subtitle, and the boards put the panel 24 dp under it.
         Spacer(modifier = Modifier.height(4.dp))
         SignPanel(tile, keyName, keyLine, pill, steps, marks)
