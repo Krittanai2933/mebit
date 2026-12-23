@@ -825,8 +825,8 @@ class Wallets internal constructor(
     private var lastNoted: Place? = null
 
     /**
-     * Testnet's list: each listed wallet's fingerprint, its earlier ones and the key the phone holds for it ([OnboardingSession.vaultsOwner]),
-     * which after a failed passphrase Replace is an earlier key. [noteTestnetKeys] adds exactly this to the file, so it is also the effect's key.
+     * Testnet's list: each listed wallet's fingerprint, its earlier ones and the key the phone holds for it ([OnboardingSession.vaultsOwner]).
+     * [noteTestnetKeys] adds exactly this to the file, so it is also the effect's key.
      */
     fun testnetKeyList(): List<String> =
         listed.flatMap { listOf(it.session.fingerprint) + it.session.earlierVaultsOwners() + listOfNotNull(it.session.vaultsOwner()) }.distinct()

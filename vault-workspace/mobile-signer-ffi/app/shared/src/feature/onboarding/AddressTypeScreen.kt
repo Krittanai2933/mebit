@@ -155,8 +155,8 @@ fun AddressTypeScreen(
                     session.confirmAddressType()
                     session.acceptStagedKey()
                 }
-                // A save that lost a race to another wallet cleared the session, and Import Seed says why.
-                if (session.lastError == null) finish() else onRejectImport()
+                // An import's save that lost a race to another wallet cleared the session, and Import Seed says why. A created key's error is not that.
+                if (copy == CreateFingerprintCopy || session.lastError == null) finish() else onRejectImport()
             },
             onReject = {
                 sheet = null

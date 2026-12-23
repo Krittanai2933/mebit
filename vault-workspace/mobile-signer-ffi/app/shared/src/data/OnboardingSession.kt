@@ -153,7 +153,7 @@ class OnboardingSession(
 
     /**
      * The key of the wallet this session holds on the phone, or null while there is none. This is the one rule for whether the book may
-     * be saved. After a passphrase Replace that failed, it is the earlier key, which the phone still holds, not [fingerprint].
+     * be saved.
      */
     internal fun vaultsOwner(): String? = (held as? Held.Copy)?.fingerprint?.takeIf { it.isNotBlank() }
 
@@ -206,15 +206,24 @@ class OnboardingSession(
      * Penpot 1.4.2: re-derives the key just created from the same words with [passphrase], during first setup only, and
      * replaces the saved copy through the single write point. An empty passphrase gives the original key back. The words
      * do not change, but the new key has not been checked, so Verify Words runs again, and its address type waits for the
-     * user's confirm again. A failed Replace leaves the earlier copy on the phone, which [proveSavedCopy] catches at the first key's App Lock
-     * and [Wallets.notKept] before any wallet is made from the key.
+     * user's confirm again. All or nothing for a key with a copy on the phone: when the Replace fails, the session goes back to the key
+     * of that copy and [lastError] says so, because a restart would open that key and drop the passphrase without a word. The save stays
+     * owed, so the next flush writes the key shown even if the failed write did land. A key with no copy keeps the change in memory.
      */
-    fun changeNewKeyPassphrase(passphrase: String) {
+    fun changeNewKeyPassphrase(passphrase: String): Unit = synchronized(persistLock) {
         lastError = null
-        if (!inFirstSetup || imported || words.isEmpty() || held == Held.Staged || held == Held.Stale) return
+        if (!inFirstSetup || imported || words.isEmpty() || held == Held.Staged) return
         if (passphrase == this.passphrase) return
+        if (held == Held.Stale) {
+            lastError = PASSPHRASE_STALE
+            return
+        }
         val kept = held
         val type = addressType
+        val before = SoftwareAccountKey(words, fingerprint, xpub, derivationPath)
+        val passphraseBefore = this.passphrase
+        val backupBefore = backupConfirmed
+        val confirmedBefore = addressTypeConfirmed
         val key = try {
             restoreKey(words, passphrase, network, 0u)
         } catch (e: Exception) {
@@ -225,10 +234,14 @@ class OnboardingSession(
             lastError = ON_PHONE
             return
         }
-        applyKey(key, passphrase)
-        held = kept // the copy on the phone is still there, so this save must be a Replace of it, not a Create
+        applyKey(key, passphrase, kept) // the copy on the phone is still there, so this save must be a Replace of it, not a Create
         addressType = type // the same words of the same wallet, so the type the user chose stands
-        persist()
+        if (persist() || kept !is Held.Copy) return
+        applyKey(before, passphraseBefore, held) // the same Copy, or Stale when another instance changed the phone
+        addressType = type
+        backupConfirmed = backupBefore
+        addressTypeConfirmed = confirmedBefore
+        lastError = if (held == Held.Stale) PASSPHRASE_STALE else PASSPHRASE_NOT_SAVED
     }
 
     /**
@@ -261,9 +274,10 @@ class OnboardingSession(
         persist()
     }
 
-    /** The Wallet list has shown the wallet, so its key and its address type are final. */
+    /** The Wallet list has shown the wallet, so its key and its address type are final, and an error of its setup says nothing any more. */
     fun endFirstSetup() {
         inFirstSetup = false
+        lastError = null
     }
 
     /**
@@ -550,8 +564,7 @@ class OnboardingSession(
 
     /**
      * Whether the copy on the phone holds this key and can still open, as far as this session knows. It does not when the key's first
-     * save failed, nor after a failed passphrase Replace, nor while the save that a removed screen lock owes has not worked. Ask
-     * [Wallets.notKept], which asks the store first.
+     * save failed, nor while the save that a removed screen lock owes has not worked. Ask [Wallets.notKept], which asks the store first.
      */
     internal val keptOnPhone: Boolean get() = vaultsOwner() == fingerprint && !copyMayNotOpen
 
@@ -585,7 +598,8 @@ class OnboardingSession(
         earlierFingerprints = (held as? Held.OnPhone)?.let { it.earlier + it.fingerprint - fingerprint }.orEmpty(),
     )
 
-    private fun applyKey(key: SoftwareAccountKey, passphrase: String) {
+    /** [copy] is what the session knows of the phone's copy from here on, set once, so no other thread sees a saved key without its copy. */
+    private fun applyKey(key: SoftwareAccountKey, passphrase: String, copy: Held = Held.Nothing) {
         words = key.mnemonicWords
         fingerprint = key.masterFingerprint
         xpub = key.xpub
@@ -595,7 +609,7 @@ class OnboardingSession(
         imported = false
         addressType = AddressType.NATIVE_SEGWIT
         addressTypeConfirmed = true
-        held = Held.Nothing
+        held = copy
         testnetWords = false
     }
 
@@ -608,5 +622,11 @@ class OnboardingSession(
 
         /** The refusal when another wallet on this phone already holds this fingerprint. */
         const val ON_PHONE = "กระเป๋านี้อยู่ในเครื่องนี้แล้ว"
+
+        /** The refusal when the phone did not save a passphrase change, so the key shown is the one from before it. */
+        const val PASSPHRASE_NOT_SAVED = "ยังไม่ได้เปลี่ยน passphrase · บันทึกลงเครื่องไม่สำเร็จ ลองตั้งอีกครั้ง"
+
+        /** The same refusal once another instance changed the copy on the phone, when no save of this run can work. */
+        const val PASSPHRASE_STALE = "ยังไม่ได้เปลี่ยน passphrase · กุญแจในเครื่องถูกแก้จากที่อื่นแล้ว ปิดแอปแล้วเปิดใหม่"
     }
 }

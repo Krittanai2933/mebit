@@ -1,5 +1,6 @@
 package com.mebit.app.navigation
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.semantics.SemanticsActions
@@ -15,10 +16,12 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.Why
+import com.mebit.app.data.FakeSecureStore
 import com.mebit.app.data.FakeShelf
 import com.mebit.app.data.FakeVaultsStorage
 import com.mebit.app.data.KeySourceLabel
 import com.mebit.app.data.NodeSettings
+import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PUBLIC_ACCOUNTS
 import com.mebit.app.data.PUBLIC_FINGERPRINT
 import com.mebit.app.data.PUBLIC_JADE_WALLET
@@ -27,10 +30,12 @@ import com.mebit.app.data.PUBLIC_WORDS_24
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SavedVaults
+import com.mebit.app.data.SavedWallet
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.Wallets
+import com.mebit.app.feature.onboarding.AddressTypeScreen
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
@@ -114,11 +119,13 @@ class NavHostIosTest {
     }
 
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) {
+    private class Screen(height: Int = 1_400, content: @Composable () -> Unit) {
+        constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, {
+            MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
+        })
+
         private val scene = ImageComposeScene(393, height, Density(1f)) {
-            CompositionLocalProvider(LocalResourceReader provides SourceResources) {
-                MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
-            }
+            CompositionLocalProvider(LocalResourceReader provides SourceResources, content = content)
         }
 
         private val frames = TimeSource.Monotonic.markNow()
@@ -501,6 +508,222 @@ class NavHostIosTest {
             close()
         }
         assertEquals(emptyList(), owner.asked, "the words of a key just made show unasked")
+    }
+
+    /** Backup Words of a key just made, on a screen [height] tall. */
+    private suspend fun backupWords(phone: Phone, height: Int): Screen =
+        Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST), height = height).apply {
+            tap("cta_create")
+            tap("cta_phone")
+            tap("cta_backup")
+            until("screen_onboarding/backup-words")
+        }
+
+    private suspend fun Screen.usePassphrase(text: String) {
+        if ("seed_passphrase_edit" in tags()) tap("seed_passphrase_edit") else tap("seed_passphrase")
+        type("seed_passphrase_field", text)
+        tap("cta_passphrase_use")
+        settle()
+    }
+
+    /** GitHub issue #128, on a screen where the page's end is below the fold. */
+    @Test
+    fun backupWordsSaysOverItsButtonsThatAPassphraseWasNotSavedUntilATryThatWorks(): Unit = runBlocking {
+        val phone = Phone()
+        val screen = backupWords(phone, height = 640)
+        val session = phone.wallets.at(Place.FIRST).session
+        val store = phone.shelf.places.getValue(Place.FIRST)
+        val plain = session.fingerprint
+        assertFalse("error" in screen.tags(), "nothing went wrong yet")
+
+        store.write = WriteResult.Unavailable(Why.Other)
+        screen.usePassphrase("pw")
+        for (tag in listOf("error", "cta_to_verify", "cta_skip_backup")) assertTrue(screen.inView(tag), "$tag is in view")
+        assertTrue(screen.top("error") < screen.top("cta_to_verify"), "the line is over the buttons")
+        assertEquals("ยังไม่ได้เปลี่ยน passphrase · บันทึกลงเครื่องไม่สำเร็จ ลองตั้งอีกครั้ง", screen.text("error"))
+        assertFalse("seed_passphrase_edit" in screen.tags(), "the row says that no passphrase is set")
+        assertEquals(plain, session.fingerprint)
+
+        store.write = null
+        screen.usePassphrase("pw")
+        screen.until("seed_passphrase_edit")
+        assertFalse("error" in screen.tags(), "the try that worked clears the line")
+        val changed = session.fingerprint
+        assertTrue(changed != plain, "the passphrase makes another key")
+
+        store.write = WriteResult.Unavailable(Why.Other)
+        screen.tap("seed_passphrase") // the check of the row clears the passphrase
+        screen.settle()
+        assertTrue(screen.inView("error"), "a clear that was not saved says so too")
+        assertTrue("seed_passphrase_edit" in screen.tags(), "and the passphrase is still set")
+        assertEquals(changed, session.fingerprint)
+        screen.close()
+        val (_, later) = phone.relaunch()
+        assertEquals(listOf(changed), later.wallets.listed.map { it.session.fingerprint }, "the key a restart opens")
+    }
+
+    /** Another instance of the app changed the key on the phone, so no try of this run can work, and the line must not ask for one. */
+    @Test
+    fun backupWordsSaysToReopenTheAppWhenAnotherInstanceChangedTheKey(): Unit = runBlocking {
+        val phone = Phone()
+        val screen = backupWords(phone, height = 640)
+        val session = phone.wallets.at(Place.FIRST).session
+        val plain = session.fingerprint
+        phone.relaunch().second.wallets.at(Place.FIRST).session.markBackupConfirmed()
+        repeat(2) {
+            screen.usePassphrase("pw")
+            for (tag in listOf("error", "cta_to_verify", "cta_skip_backup")) assertTrue(screen.inView(tag), "$tag is in view, try ${it + 1}")
+            assertEquals("ยังไม่ได้เปลี่ยน passphrase · กุญแจในเครื่องถูกแก้จากที่อื่นแล้ว ปิดแอปแล้วเปิดใหม่", screen.text("error"), "try ${it + 1}")
+            assertFalse("seed_passphrase_edit" in screen.tags(), "the row says that no passphrase is set, try ${it + 1}")
+            assertEquals(plain, session.fingerprint)
+        }
+        screen.close()
+    }
+
+    /** From the Keyring, [id]'s words, by whichever row its ⋯ menu offers. */
+    private suspend fun Screen.wordsFromKeyring(id: String) {
+        until("screen_keys/keyring")
+        settle()
+        tap("cta_more_$id")
+        settle()
+        tap(tags().first { it == "menu_fix_$id" || it == "menu_backup_$id" })
+        until("screen_onboarding/backup-words")
+        settle()
+    }
+
+    /** GitHub issue #128: the setup is over and the passphrase can no longer be changed, so a line about it would only worry the user. */
+    @Test
+    fun backupWordsOpenedAfterSetupSaysNothingOfAPassphraseThatWasNotSavedInIt(): Unit = runBlocking {
+        val phone = Phone()
+        var screen = backupWords(phone, height = 1_400)
+        for (place in listOf(Place.FIRST, Place.all[1])) {
+            val session = phone.wallets.at(place).session
+            val store = phone.shelf.places.getValue(place)
+            store.write = WriteResult.Unavailable(Why.Other)
+            screen.usePassphrase("pw")
+            assertTrue("error" in screen.tags(), "$place: the change was refused, or this proves nothing")
+            store.write = null
+            screen.tap("cta_skip_backup")
+            if (place == Place.FIRST) screen.tap("cta_skip_lock") // a first key ends its setup on App Lock, a later one here
+            screen.wordsFromKeyring(assertNotNull(session.ownKey()).id)
+            assertEquals(session.words.first(), screen.text("word_0"), "$place: this key's words")
+            assertFalse("error" in screen.tags(), "$place: ${screen.tags()}")
+            screen.close()
+            if (place != Place.FIRST) break
+
+            screen = Screen(phone, Stop(MovieRoute.Keyring, Place.FIRST))
+            screen.tap("cta_keyring_add")
+            screen.tap("cta_add_this_device")
+            screen.tap("cta_backup")
+            screen.until("screen_onboarding/backup-words")
+        }
+    }
+
+    /** What keeps a passphrase change off the phone, for the test below. */
+    private enum class Refusal { Once, Still, AnotherInstance }
+
+    /** GitHub issue #128: a setup that an older build left on Address Type. The line of Backup Words is about the passphrase, not about this step. */
+    @Test
+    fun aCreatedKeyLeavesAddressTypeAfterAPassphraseChangeThatWasNotSaved(): Unit = runBlocking {
+        for (refusal in Refusal.entries) {
+            val phone = Phone()
+            phone.wallets.at(Place.FIRST).session.run {
+                generateThisDevice()
+                changeNewKeyPassphrase("one")
+                markBackupConfirmed()
+                chooseAddressType(AddressType.TAPROOT)
+            }
+            val (route, next) = phone.relaunch()
+            assertEquals(MovieRoute.AddressType, route, "$refusal: the setup goes on where it stopped")
+            val session = next.wallets.at(Place.FIRST).session
+            val key = session.fingerprint
+            val store = phone.shelf.places.getValue(Place.FIRST)
+            val screen = Screen(next, Stop(route, Place.FIRST))
+            screen.tap("cta_address_type")
+            screen.tap("cta_fingerprint_reject")
+            screen.until("screen_onboarding/backup-words")
+            if (refusal == Refusal.AnotherInstance) {
+                phone.relaunch().second.wallets.at(Place.FIRST).session.chooseAddressType(AddressType.NESTED_SEGWIT)
+            } else {
+                store.write = WriteResult.Unavailable(Why.Other)
+            }
+            screen.usePassphrase("two")
+            assertTrue("error" in screen.tags(), "$refusal: the change was refused, or this proves nothing")
+            if (refusal == Refusal.Once) store.write = null
+
+            screen.tap("back")
+            screen.tap("cta_address_type")
+            screen.tap("cta_fingerprint_ok")
+            screen.settle()
+            assertTrue("screen_keys/keyring" in screen.tags(), "$refusal: ต่อไป goes on: ${screen.tags()}")
+            assertEquals(key to "one", session.run { fingerprint to passphrase }, "$refusal: the key whose fingerprint was confirmed")
+            screen.close()
+            if (refusal != Refusal.Once) continue
+            val (after, later) = phone.relaunch()
+            assertTrue(after != MovieRoute.AddressType, "the type is confirmed on the phone too")
+            later.wallets.at(Place.FIRST).session.run {
+                assertEquals(Triple(key, "one", AddressType.TAPROOT), Triple(fingerprint, passphrase, addressType), "the key a restart opens")
+            }
+        }
+    }
+
+    /** No screen leads an import to Address Type now, but the step still takes one, so it is drawn on its own here. */
+    @Test
+    fun anImportThatLosesARaceOnAddressTypeGoesBackToImportSeed(): Unit = runBlocking {
+        for (testnetWords in listOf(false, true)) for (lost in listOf(true, false)) {
+            val case = "testnetWords=$testnetWords, lost=$lost"
+            val store = FakeSecureStore(network = if (testnetWords) KeyNetwork.MAIN else KeyNetwork.TEST)
+            val session = OnboardingSession(SavedWallet(store), onTestnet = { testnetWords })
+            session.restoreFromWords(PUBLIC_WORDS_24, if (testnetWords) "" else "pw")
+            assertEquals(SaveState.Staged, session.saved, case)
+            if (lost) store.write = WriteResult.AlreadyExists
+            val went = mutableListOf<String>()
+            val screen = Screen {
+                AddressTypeScreen(session, { went += "on" }, { went += "edit passphrase" }, { went += "back to Import Seed" }, onBack = null, onOpenCatalog = {})
+            }
+            screen.tap("cta_address_type")
+            screen.tap("cta_fingerprint_ok")
+            assertEquals(listOf(if (lost) "back to Import Seed" else "on"), went, case)
+            assertEquals(lost, session.lastError != null, "$case: Import Seed says why")
+            assertEquals(if (lost) SaveState.NotSaved else SaveState.Saved, session.saved, case)
+            screen.close()
+        }
+    }
+
+    /** Import Seed goes on only without an error, so the end of a setup must never clear one it still has to show. */
+    @Test
+    fun importSeedStaysAndSaysWhyWhenTheKeyIsRefusedOrLosesARace(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        val screen = Screen(phone, Stop(MovieRoute.Keyring, Place.FIRST))
+        suspend fun type(words: List<String>) {
+            screen.tap("cta_keyring_add")
+            screen.tap("cta_add_import")
+            screen.tap("seed_slot_0")
+            screen.type("seed_input", words.joinToString(" ") + " ")
+            screen.settle()
+        }
+        suspend fun refusedWith(line: String) {
+            screen.settle()
+            assertTrue("screen_onboarding/import-seed" in screen.tags(), "still on Import Seed: ${screen.tags()}")
+            assertEquals(line, screen.text("error"))
+            assertEquals(1, phone.wallets.listed.size, "no key was added")
+        }
+        type(PUBLIC_WORDS_24)
+        val taken = phone.shelf.places.getValue(Place.all[1])
+        taken.write = WriteResult.AlreadyExists // another instance saved a key in the same place a moment ago
+        screen.tap("cta_import_seed")
+        refusedWith("เครื่องนี้มีกระเป๋าบันทึกไว้แล้ว · ถ้าจะใช้กระเป๋าอื่น ให้เริ่มใหม่จากหน้าปลดล็อก")
+        screen.usePassphrase("pw")
+        screen.tap("cta_import_seed")
+        screen.tap("cta_fingerprint_ok")
+        refusedWith("เครื่องนี้มีกระเป๋าบันทึกไว้แล้ว · ถ้าจะใช้กระเป๋าอื่น ให้เริ่มใหม่จากหน้าปลดล็อก")
+
+        taken.write = null
+        screen.tap("cta_import_seed")
+        screen.tap("cta_fingerprint_ok")
+        screen.until("screen_keys/keyring")
+        assertEquals(2, phone.wallets.listed.size, "the same import works once the place is free")
+        screen.close()
     }
 
     @Test
