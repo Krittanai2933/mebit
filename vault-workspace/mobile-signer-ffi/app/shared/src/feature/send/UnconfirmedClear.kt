@@ -55,6 +55,7 @@ import com.mebit.app.ui.theme.MbWhite
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -488,7 +489,7 @@ internal class RepostAttempt {
         if (running) return@launch
         step = Step.Post(held.kind)
         try {
-            val outcome = withContext(Dispatchers.Default) { post().also { if (it == Repost.Out) draft.reset() } }
+            val outcome = withContext(Dispatchers.Default) { postDropping(draft, post) }
             replaced = Replaced(held.kind, held.replaces.txid, held.prepared.txid, outcome)
         } finally {
             step = null
@@ -512,7 +513,11 @@ internal class RepostAttempt {
      * cancels [scope], which can keep the post from starting but never keeps the draft of a payment that went out.
      */
     fun start(scope: CoroutineScope, txid: String, confirm: suspend () -> Boolean, draft: SendDraft, post: suspend () -> Repost): Job =
-        scope.launch { run(txid, confirm) { post().also { if (it == Repost.Out) draft.reset() } } }
+        scope.launch { run(txid, confirm) { postDropping(draft, post) } }
+
+    /** [post], then the drop of [draft] once it is out. Not cancellable, because a cancelled [post] still finishes and clears the guard, and then throws before the drop. */
+    private suspend fun postDropping(draft: SendDraft, post: suspend () -> Repost): Repost =
+        withContext(NonCancellable) { post().also { if (it == Repost.Out) draft.reset() } }
 
     /** [go], unless a repost runs here, because leaving the screen meanwhile would hide a payment that may still go out. */
     fun unlessRunning(go: () -> Unit): () -> Unit = { if (!running) go() }
