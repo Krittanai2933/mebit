@@ -102,7 +102,7 @@ internal class KeychainVaults(private val service: String, private val newest: N
         current = when (held.size) {
             0 -> null
             1 -> held.keys.single()
-            else -> (newest.slot() ?: pickNewest(Slot.entries.associateWith { creationDate(service, it, context) })).also { settledOn(it, newest::note) { older -> delete(service, older) } }
+            else -> (newest.slot() ?: pickNewest(Slot.entries.associateWith { creationDate(service, it, context) })).also { leftAlone(it, newest::note) { older -> delete(service, older) } }
         }
         current?.let { held.getValue(it) }.orEmpty()
     }
