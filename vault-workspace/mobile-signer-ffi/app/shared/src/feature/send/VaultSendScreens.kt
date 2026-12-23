@@ -104,7 +104,6 @@ fun VaultSendScreen(
     send: VaultSend?,
     quotes: QuoteCache,
     confirmRepost: suspend () -> Boolean,
-    otherGuardKeys: () -> List<String>,
     onReview: () -> Unit,
     onReceive: () -> Unit,
     onBack: (() -> Unit)?,
@@ -184,7 +183,7 @@ fun VaultSendScreen(
                 SendIssue.PaymentUnconfirmed -> {
                     Spacer(modifier = Modifier.height(20.dp))
                     IssuePanel("PAYMENT UNCONFIRMED", PAYMENT_UNCONFIRMED)
-                    VaultGuardControl(send, confirmRepost, otherGuardKeys)
+                    VaultGuardControl(send, confirmRepost)
                 }
                 is SendIssue.Insufficient -> {
                     Spacer(modifier = Modifier.height(20.dp))
@@ -227,10 +226,10 @@ internal fun signaturesLeftLine(signed: Int, m: Int, needed: Int): String = if (
 /**
  * The ways out of a several-key wallet's guard that no history settled, as [UnconfirmedClearControl] offers a one-key wallet's: post the
  * guard's own bytes again behind [confirmRepost], and once the guard is old enough, or at once for a damaged file, a clear the user confirms
- * after checking the explorer. A damaged file's clear leaves the other wallets' guards ([otherGuardKeys]) damaged. The one-key wallet's copy.
+ * after checking the explorer. A damaged file's clear leaves the other wallets damaged. The one-key wallet's copy.
  */
 @Composable
-private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Boolean, otherGuardKeys: () -> List<String>) {
+private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Boolean) {
     val pending = send.guard ?: return
     val scope = rememberCoroutineScope()
     var offered by remember(pending) { mutableStateOf(send.clearOffered()) }
@@ -274,7 +273,7 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
         Spacer(modifier = Modifier.height(6.dp))
         Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta("ยืนยันส่งใหม่", "unconfirmed_clear_confirm", { stuck = !send.clearGuard(otherGuardKeys()) }, height = 44.dp)
+        PrimaryCta("ยืนยันส่งใหม่", "unconfirmed_clear_confirm", { stuck = !send.clearGuard() }, height = 44.dp)
         if (stuck) GuardNote("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", "unconfirmed_clear_failed")
         Spacer(modifier = Modifier.height(4.dp))
         LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) { confirming = false }

@@ -61,7 +61,7 @@ private class Rig {
             post()
         },
     )
-    val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(guards), HardwareLink(null, KeyNetwork.TEST) { device }, { listOf(TEST_CHECK) }, core, { now })
+    val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(guards), HardwareLink(null, KeyNetwork.TEST) { device }, core, { now })
 }
 
 class DescribedWalletTest {
@@ -100,7 +100,7 @@ class DescribedWalletTest {
         )
         val device = FakeDeviceLink(sign = { _, psbt, _ -> review("$psbt+signed", signed = listOf(PUBLIC_FINGERPRINT)) })
         val wallet = PUBLIC_JADE_WALLET.copy(network = KeyNetwork.MAIN)
-        val chain = DescribedWallet(wallet, PendingPayments(FakePlainFile()), HardwareLink(null, KeyNetwork.MAIN) { device }, { emptyList() }, core, { 1_000L })
+        val chain = DescribedWallet(wallet, PendingPayments(FakePlainFile()), HardwareLink(null, KeyNetwork.MAIN) { device }, core, { 1_000L })
         assertTrue("[73c5da0a/84'/0'/0']" in wallet.descriptor, "the descriptor's path is under mainnet's coin type")
         chain.refresh()
         chain.detail("txid")
@@ -278,13 +278,13 @@ class DescribedWalletTest {
     }
 
     @Test
-    fun theDamagedLineAPhoneWalletsClearLeftIsClearedAtOnceThroughThePhoneWalletsControls(): Unit = runBlocking {
+    fun aFileAnotherWalletsUserClearedStillStopsThisOneAndItsOwnClearIsOfferedAtOnce(): Unit = runBlocking {
         val rig = Rig()
         rig.guards.text = "garbage\n"
-        assertTrue(PendingPayments(rig.guards).settle(TEST_CHECK, DamagedGuard, listOf(PUBLIC_JADE_WALLET.guardKey)), "a phone wallet's user cleared the damaged file")
+        assertTrue(PendingPayments(rig.guards).settle(TEST_CHECK, DamagedGuard), "a phone wallet's user cleared the damaged file")
         rig.chain.refresh()
         val exits: GuardExits = rig.chain
-        assertEquals(DamagedGuard, exits.unconfirmedSend, "the line that clear left for this wallet")
+        assertEquals(DamagedGuard, exits.unconfirmedSend, "that clear spoke for the phone wallet alone")
         assertFalse(rig.chain.draft("tb1qdestination", 10_000, 2), "stops its payments")
         assertTrue(exits.unconfirmedClearOffered(), "and its clear is offered at once")
         assertTrue(exits.clearUnconfirmedSend(DamagedGuard))

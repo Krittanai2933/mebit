@@ -61,7 +61,6 @@ class SingleSigWalletsTest {
             forgetScans = {},
             newKey = { p, _, _ -> SoftwareAccountKey(PUBLIC_WORDS_12, keyOf(p), bip48Xpub, TESTNET_MULTISIG_ACCOUNT) },
             restoreKey = { w, p, _, _ -> SoftwareAccountKey(w, keyOf(p), bip48Xpub, TESTNET_MULTISIG_ACCOUNT) },
-            bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
@@ -75,7 +74,7 @@ class SingleSigWalletsTest {
             onSaved = { shelf.store(Place.FIRST).writeMarker(Marker.Kept) },
         )
         val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() }, pairings = pairings)
-        val hardware = HardwareWallets(book, pairings, wallets.payments, wallets::guardKeys, core = core)
+        val hardware = HardwareWallets(book, pairings, wallets.payments, core = core, keyGuards = wallets.keyGuards)
         var quoteCalls = 0
         var prepareCalls = 0
         var bumpCalls = 0
@@ -84,7 +83,6 @@ class SingleSigWalletsTest {
             phoneKeys = { wallets.listed },
             notKept = wallets::notKept,
             payments = wallets.payments,
-            guardKeys = wallets::guardKeys,
             core = core,
             quoteSend = { _, _, _, _, _, amount, rate ->
                 quoteCalls++

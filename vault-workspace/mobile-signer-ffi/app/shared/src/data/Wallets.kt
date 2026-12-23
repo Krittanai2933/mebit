@@ -110,7 +110,7 @@ internal sealed interface Every {
 /**
  * Every wallet this phone holds, in memory. The store is the truth about what exists. This list is derived from it at the unlock and
  * kept in step by [beginAdd] and [remove], its only writers. Sessions write their own records and never see this list, except through
- * the read-only `onPhone` and `others` checks, so two wallets never coordinate a write.
+ * the read-only `onPhone` check, so two wallets never coordinate a write.
  *
  * Holds at least one entry at all times: an empty wallet at place 1 until the unlock or the first create, because the nav host needs a session for Welcome.
  * At most one entry with no key can take one, because [beginAdd] reuses it. An empty entry at a place a record that never opens holds
@@ -131,8 +131,6 @@ class Wallets internal constructor(
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     /** The several-key wallets' pay-twice guards, keyed by [vaultGuardKey], in a file apart from [payments], whose format a vault line would break. */
     internal val vaultPayments: PendingPayments = PendingPayments(null),
-    /** The guard keys of the book's Jade and Trezor wallets ([SavedVaults.guardKeys]), null while the book cannot be judged. */
-    private val bookGuardKeys: () -> List<String>? = { emptyList() },
     /** The book's Jade and Trezor wallets, whose key and address type no phone wallet may take. */
     private val bookHardware: () -> List<HardwareWallet> = { emptyList() },
     /** The name the book holds for the phone key at a place ([VaultBook.phoneKeyNames]). */
@@ -164,25 +162,11 @@ class Wallets internal constructor(
             onTestnet = { fingerprint -> onTestnet(fingerprint) },
             onPhone = { fingerprint -> all.any { it.place != place && it.session.fingerprint.equals(fingerprint, ignoreCase = true) } || heldBackGuard(fingerprint) != null },
             heldBack = ::heldBackGuard,
-            others = { guardKeysBut(place) },
             hardwareWith = { fingerprint, type -> bookHardware().firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name },
             givenName = { bookKeyName(place) },
         ),
         newChain(),
     )
-
-    /**
-     * Every pay-twice guard key on this phone: each listed wallet's fingerprint, then the book's wallets' keys, so a damaged guard file
-     * that one wallet's user clears leaves a line for each of the others. Null while one could go unnamed: a place that did not open but
-     * may at the next launch, or a book that cannot be judged.
-     */
-    fun guardKeys(): List<String>? = guardKeysBut(null)
-
-    private fun guardKeysBut(place: Place?): List<String>? {
-        if (unreadMayOpen) return null
-        val book = bookGuardKeys() ?: return null
-        return (listed.filter { it.place != place }.map { it.session.fingerprint } + book).distinct()
-    }
 
     var all: List<OpenWallet> by mutableStateOf(listOf(empty(Place.FIRST)))
         private set
@@ -216,10 +200,13 @@ class Wallets internal constructor(
      */
     private val oldGuardsLock = SynchronizedObject()
 
-    /** Moves the held guards [which] picks into the guard file, drops each that moved, and gives those still held back. */
-    private fun moveOldGuards(which: (Place, String) -> Boolean) = synchronized(oldGuardsLock) {
+    /**
+     * Moves the held guards [which] picks into the guard file, drops each that moved, and gives those still held back. With [erasing] their
+     * records go next, so a damaged file takes them too ([PendingPayments.keptForErase]).
+     */
+    private fun moveOldGuards(erasing: Boolean = false, which: (Place, String) -> Boolean) = synchronized(oldGuardsLock) {
         val held = oldGuards.filter { (place, g) -> which(place, g.first) }
-        val moved = held.filter { (_, g) -> payments.moved(g.first, g.second) }.keys
+        val moved = held.filter { (_, g) -> if (erasing) payments.keptForErase(g.first, g.second) else payments.moved(g.first, g.second) }.keys
         oldGuards = oldGuards - moved
         held - moved
     }
@@ -232,6 +219,27 @@ class Wallets internal constructor(
      */
     private fun heldBackGuard(fingerprint: String): SingleSigWallet.UnconfirmedSend? =
         moveOldGuards { _, f -> f.equals(fingerprint, ignoreCase = true) }.values.firstOrNull()?.second
+
+    /**
+     * An older guard of a key wherever this phone keeps it, for a device wallet of the same words, which can pay without the phone's
+     * key: in the session of that key, held back ([heldBackGuard]) when its record did not install, or in the guard file.
+     */
+    internal val keyGuards = object : KeyGuards {
+        private fun session(fingerprint: String) = listed.firstOrNull { it.session.fingerprint.equals(fingerprint, ignoreCase = true) }?.session
+
+        override fun of(fingerprint: String): SingleSigWallet.Unsettled? {
+            // No answer from the session is not the last word: a key delete that runs now empties it, and the guard stays in the file.
+            session(fingerprint)?.unconfirmedSend()?.let { return it }
+            val held = heldBackGuard(fingerprint) // first, because it tries the move into the file again
+            return payments.of(fingerprint) ?: held
+        }
+
+        override fun settle(fingerprint: String, guard: SingleSigWallet.Unsettled): Boolean {
+            session(fingerprint)?.let { return it.clearUnconfirmedSend(guard) }
+            if (guard is SingleSigWallet.UnconfirmedSend && heldBackGuard(fingerprint)?.txid == guard.txid) return false
+            return payments.settle(fingerprint, guard)
+        }
+    }
 
     /** The wallets a list may show: a real key that is not a staged import. The one rule behind 3.5, 4.3.0, 4.4.0 and the keyring. */
     val listed: List<OpenWallet>
@@ -410,7 +418,7 @@ class Wallets internal constructor(
      * The guards themselves stay, so the same words imported again still refuse until that payment settles.
      */
     fun forgetEvery(): Boolean {
-        if (moveOldGuards { _, _ -> true }.isNotEmpty()) return false
+        if (moveOldGuards(erasing = true) { _, _ -> true }.isNotEmpty()) return false
         if (!shelf.eraseEvery()) return false
         shelf.store(Place.FIRST).writeMarker(Marker.Empty)
         forgetScans()
@@ -531,7 +539,7 @@ class Wallets internal constructor(
         withContext(Dispatchers.Default) { book.sync() }
         if (!book.ownedByKnown()) return KeyRemoval.NotErased
         if (!ownerCheck()) return KeyRemoval.Refused
-        if (moveOldGuards { p, _ -> p == place }.isNotEmpty()) return KeyRemoval.NotErased
+        if (moveOldGuards(erasing = true) { p, _ -> p == place }.isNotEmpty()) return KeyRemoval.NotErased
         if (savedAt(place).forget() !is EraseResult.Erased) return KeyRemoval.NotErased
         if (probeBook() != VaultsProbe.Empty) shelf.store(Place.FIRST).writeMarker(Marker.Kept)
         synchronized(oldGuardsLock) { oldGuards = oldGuards - place }

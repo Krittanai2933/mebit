@@ -66,6 +66,7 @@ import com.mebit.app.imageOfCard
 import com.mebit.app.rememberCopier
 import com.mebit.app.rememberSharer
 import com.mebit.app.resources.Res
+import com.mebit.app.resources.ic_bitcoin
 import com.mebit.app.resources.ic_triangle_alert
 import com.mebit.app.resources.ic_warning
 import com.mebit.app.resources.mebit_logo_on_navy
@@ -77,7 +78,6 @@ import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.components.rememberFullSheetState
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbBorder
-import com.mebit.app.ui.theme.MbBtcOrange
 import com.mebit.app.ui.theme.MbEyebrow
 import com.mebit.app.ui.theme.MbChip
 import com.mebit.app.ui.theme.MbIconWash
@@ -458,9 +458,7 @@ private fun ReceiveCard(address: String, modifier: Modifier = Modifier) {
             modifier = Modifier.height(28.dp).background(SharePictureBadge, RoundedCornerShape(14.dp)).padding(start = 8.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.size(18.dp).background(MbBtcOrange, CircleShape), contentAlignment = Alignment.Center) {
-                Text("₿", color = MbWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
+            Image(painterResource(Res.drawable.ic_bitcoin), contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text("Bitcoin", color = SlipNavy, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }

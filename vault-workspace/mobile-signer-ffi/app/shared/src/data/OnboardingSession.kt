@@ -30,8 +30,7 @@ enum class SaveState { NotSaved, Staged, Saved }
  * guards outlive it. [newKey] and [restoreKey] make the key, and [forgetScans] drops the core's scan of every wallet, and tests
  * replace them because the host JVM has no native library.
  * [place] is this wallet's place on the phone, read only for its name, because [wallet] is already bound to that place.
- * [onPhone] says whether another wallet on the phone holds a fingerprint. [onTestnet] says whether a testnet wallet of this phone does, asked on mainnet only. [others] gives the other wallets' fingerprints, for the clear
- * of a damaged guard file, null while a wallet this run could not read may be on the phone. [hardwareWith] names the Jade or Trezor
+ * [onPhone] says whether another wallet on the phone holds a fingerprint. [onTestnet] says whether a testnet wallet of this phone does, asked on mainnet only. [hardwareWith] names the Jade or Trezor
  * wallet with a fingerprint in an address type, whose addresses a phone wallet of that key and type would share, or gives null.
  * [heldBack] gives an older guard of a fingerprint that a record which did not install holds and the guard file could not take yet.
  * [givenName] is the name the user gave the key of [place], whichever key that was.
@@ -46,7 +45,6 @@ class OnboardingSession(
     val place: Place = Place.FIRST,
     private val onPhone: (String) -> Boolean = { false },
     private val onTestnet: (String) -> Boolean = { false },
-    private val others: () -> List<String>? = { emptyList() },
     private val hardwareWith: (fingerprint: String, type: AddressType) -> String? = { _, _ -> null },
     private val heldBack: (String) -> SingleSigWallet.UnconfirmedSend? = { null },
     private val givenName: () -> PhoneKeyName? = { null },
@@ -411,13 +409,13 @@ class OnboardingSession(
     /**
      * The payment [guard] is out, refused, listed by the explorer, or cleared by the user, so its guard leaves the phone: every copy or
      * none, the record's first and then the file's, its signed bytes with it. False, with every copy kept, when the record could not be
-     * saved without it, or while a [repostUnconfirmedSend] of it runs in this process. A damaged guard file stays damaged for [others].
+     * saved without it, or while a [repostUnconfirmedSend] of it runs in this process. A damaged guard file stays damaged for every other wallet.
      * False too for a [heldBack] guard the file still cannot take, which lives on in a record no key opens and comes back at each launch.
      */
     fun clearUnconfirmedSend(guard: SingleSigWallet.Unsettled): Boolean {
         if (guard is SingleSigWallet.UnconfirmedSend && heldBack(fingerprint)?.txid == guard.txid) return false
         if (guard is SingleSigWallet.UnconfirmedSend && guard.txid == recordGuard?.txid && !persist(dropRecordGuard = true)) return false
-        return payments.settle(fingerprint, guard, others())
+        return payments.settle(fingerprint, guard)
     }
 
     /** The wallet is about to post [next], which replaces its guard [earlier]. Swaps this wallet's line in the guard file ([PendingPayments.swap]). */
@@ -428,15 +426,15 @@ class OnboardingSession(
 
     /**
      * After the user confirmed. Erases the saved wallet and the core's scan files, then clears memory. A failed erase keeps them and
-     * returns false. The pay-twice guards stay, a damaged guard file included: they hold no key and are keyed by fingerprint, so the
+     * returns false. The pay-twice guards stay, and a damaged guard file still stops every wallet: they hold no key and are keyed by fingerprint, so the
      * same words imported again take their guard back and refuse until it settles, and another wallet never meets them.
      * The record may hold the only copy of an older guard (flag 8). That is this session's own, or [oldGuard], which the gate read from
-     * a record it did not install, with that record's fingerprint. The guard moves to the guard file first, and while it cannot,
-     * nothing is erased and this returns false, as after a failed erase.
+     * a record it did not install, with that record's fingerprint. The guard moves to the guard file first, a damaged one
+     * included ([PendingPayments.keptForErase]), and while it cannot, nothing is erased and this returns false, as after a failed erase.
      */
     fun forgetSavedWallet(oldGuard: Pair<String, SingleSigWallet.UnconfirmedSend>? = null): Boolean {
         val (heldFor, guard) = oldGuard ?: (fingerprint to recordGuard)
-        if (guard != null && !payments.moved(heldFor, guard)) return false
+        if (guard != null && !payments.keptForErase(heldFor, guard)) return false
         return when (val r = wallet?.forget() ?: EraseResult.Erased) {
             EraseResult.Erased -> {
                 forgetScans()

@@ -66,13 +66,12 @@ import com.mebit.app.formatThaiDateTime
 import com.mebit.app.imageOfCard
 import com.mebit.app.rememberSharer
 import com.mebit.app.resources.Res
-import com.mebit.app.resources.ic_slip_btc
+import com.mebit.app.resources.ic_bitcoin
 import com.mebit.app.resources.ic_slip_wallet
 import com.mebit.app.resources.ic_slip_watermark
 import com.mebit.app.resources.mebit_logo_slip
 import com.mebit.app.ui.components.DebugLink
 import com.mebit.app.ui.theme.MbBody
-import com.mebit.app.ui.theme.MbBtcOrange
 import com.mebit.app.ui.theme.MbEyebrow
 import com.mebit.app.ui.theme.MbIconWash
 import com.mebit.app.ui.theme.MbNavy
@@ -235,9 +234,7 @@ private fun Slip(
                 }
             }
             Row {
-                Box(Modifier.size(48.dp).background(MbBtcOrange, CircleShape), contentAlignment = Alignment.Center) {
-                    Image(painterResource(Res.drawable.ic_slip_btc), contentDescription = null, modifier = Modifier.size(width = 17.dp, height = 30.dp))
-                }
+                Image(painterResource(Res.drawable.ic_bitcoin), contentDescription = null, modifier = Modifier.size(48.dp))
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(groupedLines(destination, 6), color = MbNavy, fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp, modifier = Modifier.testTag("slip_to"))

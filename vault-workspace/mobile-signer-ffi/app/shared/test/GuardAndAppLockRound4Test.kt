@@ -70,7 +70,6 @@ class GuardAndAppLockRound4Test {
                 if (w == failWords) error("core failed")
                 SoftwareAccountKey(w, fp(w), "tpub-${fp(w)}", "m/48'/1'/0'/2'")
             },
-            bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
@@ -112,11 +111,12 @@ class GuardAndAppLockRound4Test {
         val core = DescribedCore(
             snapshot = { _, net -> HotWalletSnapshot("tb1q", 80_000uL, 75_000uL, net, HotScan.COMPLETE) },
             history = { _, _ -> emptyList() },
+            detail = { _, _, _ -> null },
             lastReceive = { _, _ -> "tb1q" },
             postHex = { _, hex, txid -> posts += hex; HotSendResult(txid) },
         )
         return SingleSigWallets(
-            book, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, guardKeys = wallets::guardKeys, core = core, nowSeconds = { 2_000L },
+            book, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, core = core, nowSeconds = { 2_000L },
             quoteSend = { _, _, _, _, _, _, _ -> error("unused") },
             prepareAtRate = { _, _, _, _, _, _, _ -> val h = txHex(n++); PreparedSend(txidOf(h)!!, h, 500uL, 10_000uL) },
             prepareAll = { _, _, _, _, _, _ -> error("unused") },

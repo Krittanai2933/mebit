@@ -94,7 +94,6 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
             payments = PendingPayments(guards),
             forgetBook = { storage.delete() },
             forgetScans = {},
-            bookGuardKeys = { book.guardKeys() },
             bookHardware = { book.current.hardware },
             bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
@@ -111,10 +110,10 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
             phoneKeys = { wallets.listed },
             notKept = wallets::notKept,
             payments = wallets.payments,
-            guardKeys = wallets::guardKeys,
             core = DescribedCore(
                 snapshot = { _, n -> HotWalletSnapshot("tb1qreceive", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
+                detail = { _, _, _ -> null },
                 postHex = { _, _, _ ->
                     posts++
                     HotSendResult(SIGNED_TXID)

@@ -1155,7 +1155,7 @@ class SingleSigWalletBroadcastTest {
 
     // N1c. A damaged guard file read as no guard at the bind, so Send let a payment start, and its claim then failed as a plain failure
     // with no reason and no way out. It is a payment of unknown outcome now, offered to the user's clear at once, and only that clear
-    // deletes it.
+    // replaces it. The file then stops every wallet but this one (issue #119).
     @Test
     fun aDamagedGuardFileIsAnUnsettledPaymentUntilTheUserClearsItAndThenAPaymentPostsWithAFreshGuard() {
         val hot = FakeHot()
@@ -1172,7 +1172,8 @@ class SingleSigWalletBroadcastTest {
         assertEquals("garbage\n", hot.guards.text, "the damaged file before the user's clear")
         assertTrue(hot.wallet.clearUnconfirmedSend(session, DamagedGuard), "the user's clear")
         assertNull(hot.wallet.unconfirmedSend)
-        assertNull(hot.guards.text, "the clear deleted the damaged file")
+        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "what the next cold start restores")
+        assertEquals(DamagedGuard, hot.guards.guardOf(OTHER_CHECK), "a wallet whose user has not cleared it")
         var onThePhone: Unsettled? = null
         hot.postResult = {
             onThePhone = hot.guards.guardOf()
@@ -1181,10 +1182,10 @@ class SingleSigWalletBroadcastTest {
         assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "a payment after the clear")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), onThePhone, "the fresh guard on the phone when the post ran")
         assertEquals(1, hot.posts.size)
-        assertNull(hot.guards.text, "the payment is out, so its guard is gone")
+        assertNull(hot.guards.guardOf(), "the payment is out, so its guard is gone")
     }
 
-    // N1c. One damaged file stops every wallet on the phone and one clear frees them all, and a wallet that clears the damaged guard
+    // N1c. One damaged file stops every wallet on the phone until its own user clears it, and a wallet that clears the damaged guard
     // late never drops the guard another wallet wrote since.
     @Test
     fun aDamagedGuardFileStopsEveryWalletAndALateClearKeepsANewerGuard() {
