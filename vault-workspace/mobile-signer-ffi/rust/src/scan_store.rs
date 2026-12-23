@@ -190,7 +190,8 @@ impl ScanStore {
 
     /// The spent coins as of `now` after `change`, written to the folder when that differs from what was held. A time
     /// after `now` was taken before the clock moved back, so it counts from `now`: that keeps the coin, but for no longer
-    /// than `SPENT_FOR`. A failed write leaves the coins in memory.
+    /// than `SPENT_FOR`. A clock set an hour or more back and then right again frees a coin early. A failed write leaves
+    /// the coins in memory.
     fn update_spent(
         &self,
         now: SystemTime,

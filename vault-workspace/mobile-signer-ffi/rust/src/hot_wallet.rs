@@ -1233,7 +1233,7 @@ pub(crate) fn history_by<K: Owner>(
 /// The latest transactions of the `used` addresses, each once and read against `own`, every address the wallet counts:
 /// the mempool first, then confirmed transactions newest first. No request when nothing is used, else one page per used
 /// address, the tip and `forget_lost_blocks`'s looks. The tail a one-key wallet and a several-key wallet share, so both
-/// net and order by one rule. The coins of `own` that an unconfirmed one spends are recorded as spent, because the server
+/// net and order by one rule. The coins of `own` that a recent one spends are recorded as spent, because the server
 /// that lists coins may lag behind the one that listed the payment, and the app stops guarding a payment it sees here.
 fn history_over(
     source: &dyn ChainSource,
@@ -1248,8 +1248,12 @@ fn history_over(
     let (mut pages, tip) = source.history(used)?;
     forget_lost_blocks(source, pages.iter_mut().flatten(), tip);
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
-    let unconfirmed = pages.iter().flatten().filter(|tx| tx.confirmed.is_none());
-    store.record_spent(unconfirmed.flat_map(|tx| own_coins(tx, &own)), clock());
+    let recent = pages.iter().flatten().filter(|tx| {
+        tx.confirmed
+            .as_ref()
+            .is_none_or(|block| tip.saturating_sub(block.height) < BELIEVED_DEPTH)
+    });
+    store.record_spent(recent.flat_map(|tx| own_coins(tx, &own)), clock());
     merge_history(&pages, tip, &own)
 }
 
