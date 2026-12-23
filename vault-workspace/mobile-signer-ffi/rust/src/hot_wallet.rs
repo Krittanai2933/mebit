@@ -3093,6 +3093,7 @@ pub(crate) mod tests {
     use bitcoin::sighash::EcdsaSighashType;
     use std::fs;
 
+    mod spent_coins;
     mod two_reads;
 
     const OWN_SPEND: InputWeightPrediction = AddressType::NativeSegwit.input_weight();
@@ -4664,6 +4665,7 @@ pub(crate) mod tests {
                 }),
                 &ready.hex,
                 &ready.txid,
+                &|| self.now(),
                 &self.store,
             )
         }
@@ -9696,7 +9698,13 @@ pub(crate) mod tests {
             post: &post,
             lookup: &lookup,
         };
-        let result = broadcast_via(&EsploraSource(&no_host), &good.hex, &good.txid, &fake.store);
+        let result = broadcast_via(
+            &EsploraSource(&no_host),
+            &good.hex,
+            &good.txid,
+            &|| fake.now(),
+            &fake.store,
+        );
         match result {
             Err(MobileSignerError::InvalidPsbtJson(m)) => {
                 assert!(m.starts_with("esplora get: no testnet4 host"), "{m}")
@@ -9710,7 +9718,13 @@ pub(crate) mod tests {
             post: &post,
             lookup: &lookup,
         };
-        let result = broadcast_via(&EsploraSource(&second), &good.hex, &good.txid, &fake.store);
+        let result = broadcast_via(
+            &EsploraSource(&second),
+            &good.hex,
+            &good.txid,
+            &|| fake.now(),
+            &fake.store,
+        );
         assert_eq!(result.unwrap().txid, good.txid);
         assert_eq!(*posted_to.lock().unwrap(), vec![HOSTS[1]]);
     }
