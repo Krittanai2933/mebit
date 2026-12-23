@@ -6,8 +6,9 @@
 
 use std::collections::HashSet;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitcoin::block::Header;
 use bitcoin::consensus::encode::deserialize_hex;
@@ -864,7 +865,7 @@ impl Http {
 impl Transport for Http {
     fn get(&self, url: &str) -> Result<String, MobileSignerError> {
         let base = self.base()?;
-        let url = on_host_from(canonical_base(self.network), url, base);
+        let url = past_caches(on_host_from(canonical_base(self.network), url, base));
         let net = net_of(self.network);
         get_forgetting(
             &|| {
@@ -1695,6 +1696,22 @@ pub(crate) fn on_host_from(canonical: &str, url: &str, base: &str) -> String {
         Some(rest) => format!("{base}{rest}"),
         None => url.to_string(),
     }
+}
+
+/// `url` with a query no earlier read used when it asks about an address, so the answer is the host's and not a
+/// cache's. blockstream.info keeps such an answer for 10 seconds in several caches that expire apart, so just after a
+/// payment one address could answer from before it and the next from after it. Measured on 2026-12-23: a request header
+/// `Cache-Control: no-cache` still got cached answers, and a new query got none in 12 reads.
+fn past_caches(url: String) -> String {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    if !url.contains("/address/") {
+        return url;
+    }
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let read = READS.fetch_add(1, Ordering::Relaxed);
+    format!("{url}?read={since}-{read}")
 }
 
 // The connect and each read get the host's whole-probe limit too: a host that cannot say its block 0

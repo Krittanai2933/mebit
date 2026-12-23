@@ -59,6 +59,9 @@ const PUBLIC_FULL_PASS: Duration = Duration::from_secs(6 * 60 * 60);
 /// to a used address that holds nothing shows at the next full pass; raise it when a wallet is seen handing
 /// out that many addresses between two syncs.
 const LOOKAHEAD: usize = 5;
+/// Whole reads one sync makes at most while the balances keep changing. A payment that lands during the first takes
+/// three: the read it split, the one after it, and the one that agrees.
+const MAX_READS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct HotWalletSnapshot {
@@ -366,6 +369,11 @@ struct Synced {
 /// included, so a wallet with more funded addresses than a host serves in an hour still completes. Any other failed read fails the call. Either way what the sync learned is kept, the scan
 /// written to the wallet's file when the app named a folder and each balance in memory. Freshness counts from when
 /// a sync ends, and the period of full passes from when one starts.
+///
+/// A read asks one address after another, so a payment that lands during it can leave the coin it spent in one answer
+/// and its change in a later one, and their sum counts the money twice. So a read whose balances differ from the last
+/// whole read's is made again, by the routine part alone, until two in a row agree. A sync whose reads never agree
+/// ends `Continuing`.
 fn sync_scan(
     source: &dyn ChainSource,
     wallet: &dyn AddressSource,
@@ -407,37 +415,49 @@ fn sync_scan(
         scan.full = Some(FullPass::Running(unix_seconds(started)));
         entry.round = None;
     }
-    if entry.round.is_none() {
-        entry.balances = scan
-            .chains
-            .each_ref()
-            .map(|chain| vec![0; chain.seen.len()]);
-    }
-    let routine = entry.round.get_or_insert([0, 0]);
-    let pass = scan_chains(
-        source,
-        anchor,
-        wallet,
-        &mut scan.chains,
-        &mut entry.balances,
-        routine,
-    );
-    match &pass {
-        Ok(ScanStatus::Complete) => {
-            if let Some(FullPass::Running(at)) = scan.full {
-                scan.full = Some(FullPass::Ended(at));
-            }
-            entry.round = None;
+    let mut reads = 0;
+    let pass = loop {
+        if entry.round.is_none() {
+            entry.balances = scan
+                .chains
+                .each_ref()
+                .map(|chain| vec![0; chain.seen.len()]);
         }
-        // A host lied, so its claims go and the next sync asks every index again. Proofs do not depend on who served them.
-        Ok(ScanStatus::Unverified(_)) => {
-            for chain in &mut scan.chains {
-                chain.seen.clear();
-            }
-            scan.full = None;
-            entry.round = None;
+        let routine = entry.round.get_or_insert([0, 0]);
+        let pass = scan_chains(
+            source,
+            anchor,
+            wallet,
+            &mut scan.chains,
+            &mut entry.balances,
+            routine,
+        );
+        if !matches!(pass, Ok(ScanStatus::Complete)) {
+            break pass;
         }
-        _ => {}
+        if let Some(FullPass::Running(at)) = scan.full {
+            scan.full = Some(FullPass::Ended(at));
+        }
+        entry.round = None;
+        let found = holdings(&entry.balances);
+        if found == entry.holdings {
+            break pass;
+        }
+        entry.holdings = found;
+        reads += 1;
+        if reads == MAX_READS {
+            break Ok(ScanStatus::Continuing(
+                "the balances changed during every read".into(),
+            ));
+        }
+    };
+    // A host lied, so its claims go and the next sync asks every index again. Proofs do not depend on who served them.
+    if matches!(pass, Ok(ScanStatus::Unverified(_))) {
+        for chain in &mut scan.chains {
+            chain.seen.clear();
+        }
+        scan.full = None;
+        entry.round = None;
     }
     store.save(&id, &held, scan);
     entry.last = None;
@@ -692,6 +712,22 @@ fn held(scans: &[ChainScan; 2], balances: &[Vec<u64>; 2]) -> Result<u64, MobileS
                 "esplora balance: the sum over the wallet's addresses does not fit u64".into(),
             )
         })
+}
+
+/// Each index that holds something, as its chain, its place there and its sats, so two reads that asked different
+/// numbers of empty indices compare equal.
+fn holdings(balances: &[Vec<u64>; 2]) -> Vec<(usize, usize, u64)> {
+    balances
+        .iter()
+        .enumerate()
+        .flat_map(|(chain, balances)| {
+            balances
+                .iter()
+                .enumerate()
+                .map(move |(index, &sats)| (chain, index, sats))
+        })
+        .filter(|&(_, _, sats)| sats > 0)
+        .collect()
 }
 
 /// What the source says of `indices` of `chain`, in order.

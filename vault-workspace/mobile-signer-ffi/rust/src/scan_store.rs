@@ -51,6 +51,8 @@ pub(crate) struct Entry {
     /// one to the sync that ends Complete or Unverified: every index below it that the routine part asks was
     /// asked in the round. None when no round is in progress, so the next sync starts one.
     pub(crate) round: Option<[usize; 2]>,
+    /// What the last whole read of the wallet found, as `hot_wallet::holdings` gives it. Empty before the first one.
+    pub(crate) holdings: Vec<(usize, usize, u64)>,
     /// What the last sync found, while a call may still share it.
     pub(crate) last: Option<Last>,
     /// The receive index the last sync that answered handed out. A failed sync can clear `seen` for a full pass, and this keeps
