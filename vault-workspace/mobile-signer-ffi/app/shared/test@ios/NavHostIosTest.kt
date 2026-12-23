@@ -233,6 +233,9 @@ class NavHostIosTest {
         /** Where [tag]'s element starts and ends across the page. */
         fun across(tag: String): Pair<Float, Float> = node(tag).boundsInRoot.run { left to right }
 
+        /** How far down the page is scrolled. */
+        fun scrolled(): Float = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config[SemanticsProperties.VerticalScrollAxisRange].value()
+
         /** Scrolls the page to its end, or back to its top. It asks for just the way that is left, because a longer scroll goes on when the page grows. */
         suspend fun scroll(toEnd: Boolean) {
             val page = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config
@@ -275,6 +278,13 @@ class NavHostIosTest {
             until(tag)
             assertNotNull(node(tag).config.getOrNull(SemanticsActions.OnClick)?.action, "$tag takes a tap").invoke()
             frame()
+        }
+
+        /** Puts the cursor in [tag]'s field, as a tap on it does. */
+        suspend fun focus(tag: String) {
+            until(tag)
+            assertNotNull(node(tag).config.getOrNull(SemanticsActions.RequestFocus)?.action, "$tag takes the focus").invoke()
+            rest()
         }
 
         suspend fun type(tag: String, text: String) {
@@ -1040,11 +1050,11 @@ class NavHostIosTest {
         if (reviewing) review() else send { reviewing = true }
     }
 
-    /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. */
-    private suspend fun sendCases(guard: (guardKey: String) -> String): List<SendCase> {
+    /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. */
+    private suspend fun sendCases(online: Boolean = true, guard: (guardKey: String) -> String): List<SendCase> {
         val destination = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
         val core = DescribedCore(
-            snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
+            snapshot = { _, n -> if (online) HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) else error("no network") },
             history = { _, _ -> emptyList() },
             detail = { _, _, _ -> null },
             feeTiers = { error("no network") },
@@ -1126,13 +1136,14 @@ class NavHostIosTest {
         for (text in listOf("not a guard file", "* damaged\n0badc0de cleared\n")) {
             for (case in sendCases { text }) Screen(content = case.content).run {
                 val where = "${case.name}, $text"
+                fun says(lines: List<String>, why: String = where) = assertEquals(lines, saysFrom(lines[0]).takeWhile { it != "ส่งไปที่" }, why)
                 until("unconfirmed_clear")
                 settle()
                 val panel = listOf(
                     "PAYMENT RECORD DAMAGED",
                     "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้",
                 )
-                assertEquals(panel + "ไม่มีรายการค้าง ส่งต่อได้", saysFrom(panel[0]), where)
+                says(panel + "ไม่มีรายการค้าง ส่งต่อได้")
                 speaksOfNoEarlierPayment(where)
                 assertFalse(takesATap(case.review), "$where: ตรวจสอบ is off")
 
@@ -1143,13 +1154,13 @@ class NavHostIosTest {
                     "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
                     "ยืนยันและส่งต่อ",
                 )
-                assertEquals(panel + confirm + "ยกเลิก", saysFrom(panel[0]), where)
+                says(panel + confirm + "ยกเลิก")
                 assertEquals(confirm[0], text("unconfirmed_clear_damaged"), where)
                 speaksOfNoEarlierPayment(where)
 
                 tap("unconfirmed_clear_cancel")
                 settle()
-                assertEquals(panel + "ไม่มีรายการค้าง ส่งต่อได้", saysFrom(panel[0]), "$where: ยกเลิก clears nothing")
+                says(panel + "ไม่มีรายการค้าง ส่งต่อได้", "$where: ยกเลิก clears nothing")
                 assertEquals(text, case.guards.text, where)
 
                 tap("unconfirmed_clear")
@@ -1233,6 +1244,8 @@ class NavHostIosTest {
             until("unconfirmed_clear")
             rest()
             shows(panel + link)
+            assertEquals(0f, scrolled(), "$where: the page opens at its top and stays there")
+            assertTrue(top("unconfirmed_clear") < top("s4_address"), "$where: the panel stands above the form")
             assertTrue(across("unconfirmed_clear").first > across(case.review).first, "$where: the link is inside the panel")
 
             tap("unconfirmed_clear")
@@ -1258,18 +1271,85 @@ class NavHostIosTest {
         }
     }
 
-    // The page scrolls when the panel appears or grows, and at no other time.
     @Test
-    fun aPageTheUserMovedAwayFromADamagedRecordStaysThere(): Unit = runBlocking {
-        for (case in sendCases { "not a guard file" }) Screen(SMALL_PAGE, case.content).run {
+    fun aDamagedRecordNeverScrollsAPageTheUserMoved(): Unit = runBlocking {
+        for (case in sendCases { "not a guard file" }) Screen(IPHONE_15_PAGE - KEYBOARD, case.content).run {
             until("unconfirmed_clear")
             rest()
-            assertFalse(inView("s4_address"), "${case.name}: the page scrolled to the panel")
-            scroll(toEnd = false)
-            assertTrue(inView("s4_address"), "${case.name}: the user is back at the address")
+            scroll(toEnd = true)
+            val there = scrolled()
+            assertFalse(inView("unconfirmed_clear"), "${case.name}: the user left the panel")
             type("s4_amount", "0.0002")
             rest()
-            assertTrue(inView("s4_address"), "${case.name}: typing an amount leaves the page where it is")
+            assertEquals(there, scrolled(), "${case.name}: after another amount")
+            close()
+        }
+    }
+
+    // The panel once stood under the form, left while the address was wrong, and scrolled the page to itself when it came back.
+    @Test
+    fun theAddressStaysInViewWhileTheUserEditsItUnderADamagedRecord(): Unit = runBlocking {
+        for (height in listOf(IPHONE_15_PAGE - KEYBOARD, SMALL_PAGE)) for (case in sendCases { "not a guard file" }) Screen(height, case.content).run {
+            until("unconfirmed_clear")
+            rest()
+            scroll(toEnd = false)
+            focus("s4_address")
+            assertTrue(inView("s4_address"), "${case.name}, a page $height high: the address is in view when the user is in it")
+            for (text in listOf("t", "", ADDRESS.dropLast(1), ADDRESS)) {
+                type("s4_address", text)
+                rest()
+                assertTrue(inView("s4_address"), "${case.name}, a page $height high: the address is in view after the field became '$text'")
+            }
+            close()
+        }
+    }
+
+    // A several-key wallet reads the record after its Send opened, so the panel can push the form down under a user who just tapped the address.
+    @Test
+    fun aDamagedRecordReadAfterTheUserIsInTheAddressLeavesTheAddressInView(): Unit = runBlocking {
+        val case = sendCases { "not a guard file" }.last()
+        val read = CompletableDeferred<Unit>()
+        case.guards.onRead = { runBlocking { read.await() } }
+        Screen(SMALL_PAGE, case.content).run {
+            focus("s4_address")
+            assertFalse("unconfirmed_clear" in tags(), "the record is not read yet")
+            read.complete(Unit)
+            until("unconfirmed_clear")
+            rest()
+            assertTrue(inView("s4_address"), "the address is in view once the panel shows")
+            assertEquals(0f, scrolled(), "the page did not move")
+            close()
+        }
+    }
+
+    @Test
+    fun aDamagedRecordShowsOnceAboveTheFormWhateverElseStopsThePayment(): Unit = runBlocking {
+        for (online in listOf(true, false)) for (case in sendCases(online) { "not a guard file" }) Screen(content = case.content).run {
+            val where = "${case.name}, " + if (online) "online" else "offline"
+            fun shows(under: String?, why: String) {
+                assertEquals(
+                    listOfNotNull("PAYMENT RECORD DAMAGED", under), texts().filter { it in listOf("PAYMENT RECORD DAMAGED", "PAYMENT UNCONFIRMED", "INVALID ADDRESS", "BALANCE UNAVAILABLE") },
+                    "$where, $why: from the top down",
+                )
+                assertTrue(top("unconfirmed_clear") < top("s4_address"), "$where, $why: the way on stands above the form")
+                assertFalse(takesATap(case.review), "$where, $why: ตรวจสอบ is off")
+            }
+            until("unconfirmed_clear")
+            settle()
+            shows("BALANCE UNAVAILABLE".takeUnless { online }, "a good address")
+            type("s4_address", ADDRESS.dropLast(1))
+            settle()
+            shows("INVALID ADDRESS", "a wrong address")
+
+            tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            settle()
+            assertFalse("PAYMENT RECORD DAMAGED" in texts(), "$where: the clear removes the panel, not ${texts()}")
+            assertTrue("INVALID ADDRESS" in texts(), "$where: the address is still wrong")
+            assertFalse(takesATap(case.review), "$where: ตรวจสอบ is off until the address is right")
+            type("s4_address", ADDRESS)
+            settle()
+            assertEquals(online, takesATap(case.review), "$where: ตรวจสอบ once the address is right")
             close()
         }
     }
@@ -1289,7 +1369,8 @@ class NavHostIosTest {
             assertTrue(inView("s4_address"), "$where: the page opens at its top")
             scroll(toEnd = true)
             val controls = listOfNotNull("send_issue", "unconfirmed_repost", "unconfirmed_cancel".takeIf { case.replace.isNotEmpty() }, "unconfirmed_clear")
-            assertEquals(controls, controls.sortedBy { top(it) }, "$where: from the top down")
+            val page = listOf("s4_address") + controls
+            assertEquals(page, page.sortedBy { top(it) }, "$where: from the top down")
             for (control in controls.drop(1)) assertEquals(across(case.review), across(control), "$where: $control is as wide as the page, not inside the panel")
 
             tap("unconfirmed_clear")
@@ -1497,6 +1578,12 @@ private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
 /** What an iPhone 15 leaves a page between its status bar and its home indicator, in dp, and the smaller page of the other small-screen tests. */
 private const val IPHONE_15_PAGE = 759
 private const val SMALL_PAGE = 640
+
+/** What an iPhone 15's keyboard takes from that page. */
+private const val KEYBOARD = 302
+
+/** A good testnet address, which is a wrong one without its last letter. */
+private const val ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
 
 /** The phone clock of a device's or a several-key wallet's send. */
 private const val NOW = 1_790_000_000L
