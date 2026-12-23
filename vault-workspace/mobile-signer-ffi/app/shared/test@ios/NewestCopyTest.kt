@@ -199,7 +199,7 @@ internal abstract class FakePhone(private val build: Build) : TwoSlotPhone {
     /** Which of two copies a read opens. It deletes the other. */
     protected fun settled(): Slot {
         val newest = (if (build == Build.NoNote) null else Slot.entries.firstOrNull { it.name == noted }) ?: pickNewest(held.mapValues { it.value.second })
-        settledOn(newest, note = { if (build == Build.KeepsTheNote) noCall() else note(it) }, ::delete)
+        leftAlone(newest, ::note, ::delete)
         return newest
     }
 
@@ -315,6 +315,37 @@ class NewestCopyTest {
         }
     }
 
+    @Test
+    fun aLaunchWhoseDeleteFailsLeavesTheNoteAsItWas() = listOf(FakeWallet(Build.Today), FakeBook(Build.Today)).forEach { phone ->
+        for (seed in SEEDS.filter { it.beside }) for (fault in listOf(Fault.Refused, Fault.WrongAnswer)) {
+            phone.reset(seed, FaultScript(listOf(fault)))
+            phone.launchAndRead()
+            assertEquals(seed.note, phone.noted, "$seed $fault")
+            assertEquals(if (fault == Fault.Refused) 2 else 1, phone.copies, "$seed $fault")
+        }
+    }
+
+    /**
+     * The clock moves forward, so the dates are right, and the first launch that differs from the build that kept its notes opens a newer copy.
+     * After that launch the copies lie in other slots, so the script's later faults may meet other calls.
+     */
+    @Test
+    fun withTheClockRightNoLaunchOpensAnOlderCopyThanWhenNotesStayed() {
+        val (forward, _) = clocks
+        val phones = listOf<(Build) -> FakePhone>(::FakeWallet, ::FakeBook).map { it(Build.Today) to it(Build.KeepsTheNote) }
+        for ((today, before) in phones) {
+            fun compare(seed: Seed, acts: String, most: Int) = everyScript(most, listOf(Fault.Refused, Fault.Killed)) { faults ->
+                val now = runActs(today, seed, acts, faults, forward)
+                val then = runActs(before, seed, acts, faults, forward)
+                val (new, old) = now.opened.zip(then.opened).firstOrNull { (new, old) -> new != old } ?: (null to null)
+                if (new != null && old != null) assertTrue(new > old, "$seed $acts $faults opened ${now.opened}, was ${then.opened}")
+                maxOf(now.steps, then.steps)
+            }
+            for (seed in SEEDS) for (acts in actsUpTo(2)) compare(seed, acts, most = 2)
+            for (held in Slot.entries) compare(Seed(held, null), "SS", most = 3) // a save cut off, a launch whose delete fails, and a save cut off
+        }
+    }
+
     /** Save 1's delete is refused, so its slot is noted. A launch leaves copy 1 alone, and save 2 dies after its add to the other slot. */
     @Test
     fun aNoteLeftBehindMadeTheseRunsOpenTheOlderCopy() {
@@ -344,6 +375,18 @@ class NewestCopyTest {
                 val notes = mutableListOf<Slot?>()
                 assertEquals(noted || left != errSecNotAvailable, settledOn(Slot.B, { notes += it; noted }, { left }), "noted $noted, delete $left")
                 assertEquals(listOf(if (left == errSecNotAvailable) Slot.B else null), notes, "noted $noted, delete $left")
+            }
+        }
+    }
+
+    @Test
+    fun aCopyIsLeftAloneOnlyWhenTheOlderOneIsGone() {
+        for (removed in listOf(true, false)) {
+            for (left in listOf(errSecSuccess, errSecItemNotFound, errSecNotAvailable)) {
+                val calls = mutableListOf<String>()
+                val gone = left != errSecNotAvailable
+                assertEquals(gone, leftAlone(Slot.B, { calls += "note $it"; removed }, { calls += "delete $it"; left }), "removed $removed, delete $left")
+                assertEquals(listOf("delete A") + if (gone) listOf("note null") else emptyList(), calls, "removed $removed, delete $left")
             }
         }
     }
