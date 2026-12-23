@@ -261,8 +261,7 @@ private fun SendForm(
                 }
                 SendIssue.PaymentUnconfirmed -> {
                     Spacer(modifier = Modifier.height(20.dp))
-                    GuardPanel(wallet.unconfirmedSend, "การส่งครั้งก่อนยังยืนยันไม่ได้ รอสักครู่ แล้วเปิดหน้าแรกเพื่อตรวจยอดก่อนส่งอีกครั้ง")
-                    unconfirmed(quote)
+                    GuardPanel(wallet.unconfirmedSend, "การส่งครั้งก่อนยังยืนยันไม่ได้ รอสักครู่ แล้วเปิดหน้าแรกเพื่อตรวจยอดก่อนส่งอีกครั้ง") { unconfirmed(quote) }
                 }
                 is SendIssue.Insufficient -> {
                     Spacer(modifier = Modifier.height(20.dp))
@@ -561,10 +560,10 @@ private fun FeeCard(tile: FeeTile, selected: Boolean, quote: FiatQuote?, modifie
 internal fun invalidAddressLine(canScan: Boolean) = "ที่อยู่ไม่ถูกต้อง — ตรวจตัวอักษรและเครือข่าย (รองรับ Bitcoin เท่านั้น) แล้ว" + if (canScan) "วางหรือสแกนใหม่" else "วางใหม่"
 
 @Composable
-internal fun IssuePanel(label: String, message: String) {
+internal fun IssuePanel(label: String, message: String, modifier: Modifier = Modifier, exits: @Composable () -> Unit = {}) {
     val shape = RoundedCornerShape(16.dp)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(MbWhite)
@@ -574,5 +573,6 @@ internal fun IssuePanel(label: String, message: String) {
         Text(label, color = MbEyebrow, fontSize = 11.sp, fontWeight = FontWeight.Bold, lineHeight = 15.sp)
         Spacer(modifier = Modifier.height(6.dp))
         Text(message, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.testTag("send_issue"))
+        exits()
     }
 }

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,9 +24,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.EARLIER_UNSETTLED
@@ -125,6 +129,15 @@ internal fun UnconfirmedClearControl(
         replacements(pending)
     }
     if (!offered || repost.running) return
+    ClearExit(pending) { exits.clearUnconfirmedSend(pending) }
+}
+
+/**
+ * The text link that opens the clear of the guard [pending], then the confirm in its place ([clearConfirm]). [clear] answers false when the
+ * phone could not finish it, which the confirm says. The confirm scrolls into view as it opens, because its warning is what stops a second payment.
+ */
+@Composable
+internal fun ClearExit(pending: SingleSigWallet.Unsettled, clear: () -> Boolean) {
     var confirming by remember(pending) { mutableStateOf(false) }
     var stuck by remember(pending) { mutableStateOf(false) }
     val text = clearConfirm(pending)
@@ -134,19 +147,25 @@ internal fun UnconfirmedClearControl(
         return
     }
     val shape = RoundedCornerShape(16.dp)
-    Column(modifier = Modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
+    Column(modifier = Modifier.keptInView().fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
         Text(text.named, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag))
         Spacer(modifier = Modifier.height(6.dp))
         Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta(text.confirm, "unconfirmed_clear_confirm", { stuck = !exits.clearUnconfirmedSend(pending) }, height = 44.dp)
-        if (stuck) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(text.failed, color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = Modifier.testTag("unconfirmed_clear_failed"))
-        }
+        PrimaryCta(text.confirm, "unconfirmed_clear_confirm", { stuck = !clear() }, height = 44.dp)
+        if (stuck) Note(text.failed, "unconfirmed_clear_failed")
         Spacer(modifier = Modifier.height(4.dp))
         LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) { confirming = false }
     }
+}
+
+/** Scrolls the page to show all of this when it appears and whenever its size changes. */
+@Composable
+private fun Modifier.keptInView(): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(size) { if (size != IntSize.Zero) requester.bringIntoView() }
+    return bringIntoViewRequester(requester).onSizeChanged { size = it }
 }
 
 /** The words of the retry of a guard's own bytes, a draft awaiting design review. */
@@ -204,14 +223,16 @@ internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = wh
 
 /**
  * Why Send stops for [guard]: [unconfirmed] for a payment that may be out. A damaged guard file stops every wallet, one that never paid
- * included, so its words speak of the phone's record and not of an earlier payment. A draft awaiting design review.
+ * included, so its words speak of the phone's record and not of an earlier payment. Those words say the user can go on, so [exits], the ways
+ * out, sit inside its panel, and the page scrolls to show them. Under any other guard they follow the panel. A draft awaiting design review.
  */
 @Composable
-internal fun GuardPanel(guard: SingleSigWallet.Unsettled?, unconfirmed: String) {
+internal fun GuardPanel(guard: SingleSigWallet.Unsettled?, unconfirmed: String, exits: @Composable () -> Unit) {
     if (guard == SingleSigWallet.DamagedGuard) {
-        IssuePanel("PAYMENT RECORD DAMAGED", "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้")
+        IssuePanel("PAYMENT RECORD DAMAGED", "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้", Modifier.keptInView(), exits)
     } else {
         IssuePanel("PAYMENT UNCONFIRMED", unconfirmed)
+        exits()
     }
 }
 
