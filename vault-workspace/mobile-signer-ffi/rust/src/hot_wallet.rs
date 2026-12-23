@@ -30,7 +30,7 @@ use crate::chain::{
 };
 use crate::proof::{Anchor, NotProven, prove_use, verify};
 use crate::scan::{ChainScan, Event, GAP, Proof, ScanStatus, Seen, Step, step};
-use crate::scan_store::{FullPass, Last, ScanStore, WalletId, WalletScan};
+use crate::scan_store::{FullPass, Last, Round, ScanStore, WalletId, WalletScan};
 use crate::script::Described;
 use crate::{KeyNetwork, MobileSignerError};
 use bip39::Mnemonic;
@@ -55,9 +55,8 @@ const OWN_NODE_FULL_PASS: Duration = Duration::from_secs(30 * 60);
 /// from the design. A full pass asks each index below the frontier plus `GAP` once and proves nothing again.
 const PUBLIC_FULL_PASS: Duration = Duration::from_secs(6 * 60 * 60);
 /// Unused indices after the last used one that a routine sync asks about. shortcut: a coin paid to an
-/// index further out, to an unused index below the last used one that the wallet does not hand out, or again
-/// to a used address that holds nothing shows at the next full pass; raise it when a wallet is seen handing
-/// out that many addresses between two syncs.
+/// index further out, or again to a used address that holds nothing, shows at the next full pass; raise it when
+/// a wallet is seen handing out that many addresses between two syncs.
 const LOOKAHEAD: usize = 5;
 /// Whole reads one sync makes at most while the balances keep changing. A payment that lands during the first takes
 /// three: the read it split, the one after it, and the one that agrees.
@@ -356,8 +355,8 @@ struct Synced {
 ///
 /// - Shared: a sync of this wallet ended under `SHARE_TTL` ago and no payment went out or host was lost
 ///   since it started. Its answer is returned with no request, so the app's snapshot then history is one sync.
-/// - Routine: the funded and pending indices, the proven index, the index handed out and the `LOOKAHEAD` indices after
-///   the last used one of each chain are asked again, so balances are fresh, and the proofs stand while the host calls
+/// - Routine: the funded and pending indices, the proven index, the index handed out and the unused indices up to
+///   `LOOKAHEAD` past the last used one of each chain are asked again, so balances are fresh, and the proofs stand while the host calls
 ///   their indices used. A lookahead index that turned out used, a pass cut short, and a wallet never scanned go on by
 ///   `crate::scan::step` from what is known. The index the file holds as proven for a chain is proven again first.
 /// - Full: when the last full pass started `full_pass_every` ago or longer, every index below each chain's
@@ -371,7 +370,7 @@ struct Synced {
 /// a sync ends, and the period of full passes from when one starts.
 ///
 /// A read asks one address after another, so a payment that lands during it can leave the coin it spent in one answer
-/// and its change in a later one, and their sum counts the money twice. So a read whose balances differ from the last
+/// and its change in a later one, and their sum counts the money twice. So a read whose `holdings` differ from the last
 /// whole read's is made again, by the routine part alone, until two in a row agree. A sync whose reads never agree
 /// ends `Continuing`.
 fn sync_scan(
@@ -415,6 +414,9 @@ fn sync_scan(
         scan.full = Some(FullPass::Running(unix_seconds(started)));
         entry.round = None;
     }
+    if entry.round.is_some_and(|round| round.epoch != epoch) {
+        entry.round = None;
+    }
     let mut reads = 0;
     let pass = loop {
         if entry.round.is_none() {
@@ -423,14 +425,17 @@ fn sync_scan(
                 .each_ref()
                 .map(|chain| vec![0; chain.seen.len()]);
         }
-        let routine = entry.round.get_or_insert([0, 0]);
+        let round = entry.round.get_or_insert(Round {
+            epoch,
+            asked: [0, 0],
+        });
         let pass = scan_chains(
             source,
             anchor,
             wallet,
             &mut scan.chains,
             &mut entry.balances,
-            routine,
+            &mut round.asked,
         );
         if !matches!(pass, Ok(ScanStatus::Complete)) {
             break pass;
@@ -439,7 +444,7 @@ fn sync_scan(
             scan.full = Some(FullPass::Ended(at));
         }
         entry.round = None;
-        let found = holdings(&entry.balances);
+        let found = holdings(&scan.chains, &entry.balances);
         if found == entry.holdings {
             break pass;
         }
@@ -714,19 +719,21 @@ fn held(scans: &[ChainScan; 2], balances: &[Vec<u64>; 2]) -> Result<u64, MobileS
         })
 }
 
-/// Each index that holds something, as its chain, its place there and its sats, so two reads that asked different
-/// numbers of empty indices compare equal.
-fn holdings(balances: &[Vec<u64>; 2]) -> Vec<(usize, usize, u64)> {
-    balances
+/// Each used index, as its chain, its place there and its sats, so two reads that asked different numbers of unused
+/// indices compare equal, and an index paid and emptied between them does not.
+fn holdings(scans: &[ChainScan; 2], balances: &[Vec<u64>; 2]) -> Vec<(usize, usize, u64)> {
+    scans
         .iter()
+        .zip(balances)
         .enumerate()
-        .flat_map(|(chain, balances)| {
-            balances
+        .flat_map(|(chain, (scan, balances))| {
+            scan.seen
                 .iter()
+                .zip(balances)
                 .enumerate()
-                .map(move |(index, &sats)| (chain, index, sats))
+                .filter(|(_, (seen, _))| seen.used)
+                .map(move |(index, (_, &sats))| (chain, index, sats))
         })
-        .filter(|&(_, _, sats)| sats > 0)
         .collect()
 }
 
@@ -752,9 +759,9 @@ fn lookup(
 }
 
 /// The routine part of a sync. It asks again the funded and pending indices of `scan`, its proven index, so a host
-/// that no longer shows that payment has it shown again, the index the chain hands out, which a gap below the frontier
-/// puts below the last used one, and the `LOOKAHEAD` indices after the last used one, each answer setting its index's
-/// balance in `balances`. It asks `WINDOW` at a time from `routine`, the first index the
+/// that no longer shows that payment has it shown again, the index the chain hands out, and every unused index up to
+/// `LOOKAHEAD` past the last used one, because a payment to one below it can show later than one above it. Each answer
+/// sets its index's balance in `balances`. It asks `WINDOW` at a time from `routine`, the first index the
 /// round has not asked, and moves `routine` past each part answered, so a throttled part ends it `Continuing` and
 /// the next sync goes on from there. Every other index keeps what it was, and holds nothing, because every index
 /// that held coins is asked. When a lookahead index turned out used the chain ends at the lookahead, so the pass
@@ -779,7 +786,7 @@ fn refresh(
     let asked: Vec<usize> = (*routine..edge)
         .filter(|&i| {
             let seen = scan.seen[i];
-            i >= after_last_used || seen.funded || seen.pending || Some(i) == proven || i == issued
+            !seen.used || seen.funded || seen.pending || Some(i) == proven || i == issued
         })
         .collect();
     for part in asked.chunks(WINDOW) {

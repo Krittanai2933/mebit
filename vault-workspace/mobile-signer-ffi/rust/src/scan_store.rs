@@ -50,7 +50,7 @@ pub(crate) struct Entry {
     /// How far the routine part of each chain got in the round in progress, which runs from a sync that starts
     /// one to the sync that ends Complete or Unverified: every index below it that the routine part asks was
     /// asked in the round. None when no round is in progress, so the next sync starts one.
-    pub(crate) round: Option<[usize; 2]>,
+    pub(crate) round: Option<Round>,
     /// What the last whole read of the wallet found, as `hot_wallet::holdings` gives it. Empty before the first one.
     pub(crate) holdings: Vec<(usize, usize, u64)>,
     /// What the last sync found, while a call may still share it.
@@ -58,6 +58,16 @@ pub(crate) struct Entry {
     /// The receive index the last sync that answered handed out. A failed sync can clear `seen` for a full pass, and this keeps
     /// the address it would have lost.
     pub(crate) handed_out: Option<u32>,
+}
+
+/// A round of syncs in progress.
+#[derive(Clone, Copy)]
+pub(crate) struct Round {
+    /// The store's epoch when the round began. A payment or a lost host since then drops the round, so no answer from
+    /// before a payment is summed with one from after it.
+    pub(crate) epoch: u64,
+    /// How far the routine part of each chain got.
+    pub(crate) asked: [usize; 2],
 }
 
 /// The answer of a wallet's last sync, which no file holds.
