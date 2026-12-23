@@ -3,6 +3,8 @@ package com.mebit.app.data
 import com.mebit.app.data.SingleSigWallet.DamagedGuard
 import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.data.SingleSigWallet.Unsettled
+import com.mebit.ffi.signer.HotTx
+import com.mebit.ffi.signer.HotTxDetail
 
 /**
  * The guards kept for a whole key, under its master fingerprint, by a build before [SingleSigRecord]. The guard file alone
@@ -30,10 +32,39 @@ internal class OneKeyGuard(
 
     fun ofKey(): Unsettled? = keys.of(fingerprint)
 
+    /**
+     * What a wallet that shows [shown] must show now: [shown] while the phone still keeps it, on this wallet's line or the key's, else what
+     * it keeps instead. Damage does not say that a payment is gone, so the wallet goes on showing the txid its user must look up.
+     */
+    fun heldAfter(shown: Unsettled?): Unsettled? {
+        val kept = listOfNotNull(payments.of(guardKey), ofKey())
+        val still = shown != null && kept.any { it == DamagedGuard || it == shown || it is UnconfirmedSend && it.txid == (shown as? UnconfirmedSend)?.txid }
+        return if (still) shown else kept.firstOrNull()
+    }
+
     fun claim(send: UnconfirmedSend): Claim = when (val earlier = ofKey()) {
         null -> payments.claim(guardKey, send)
         is UnconfirmedSend -> Claim.Taken(earlier)
         DamagedGuard -> Claim.Damaged
+    }
+
+    /**
+     * Whether the chain shows [guard] settled: this wallet's [history] does, or for the key's older guard [lookUp] finds a payment of its
+     * chain by txid. The older one may be of any wallet of the key, one that no list on the phone names included, so no one wallet's
+     * history can speak for it. A payment found that way needs a block, because an explorer still answers a txid whose block went stale, as
+     * unconfirmed. A failed [lookUp] settles nothing.
+     */
+    fun settledBy(guard: UnconfirmedSend, history: List<HotTx>, lookUp: (txid: String) -> HotTxDetail?): Boolean {
+        if (guard.settledBy(history)) return true
+        if ((ofKey() as? UnconfirmedSend)?.txid != guard.txid) return false
+        val found = (guard.replaces + guard.txid).filter { it.isNotEmpty() }.mapNotNull { txid ->
+            try {
+                lookUp(txid)?.tx
+            } catch (e: Exception) {
+                null
+            }
+        }
+        return guard.settledBy(found.filter { it.confirmations > 0u })
     }
 
     /** The guard file's key for the line that holds [guard]: the fingerprint for an older one, else this wallet's own. */

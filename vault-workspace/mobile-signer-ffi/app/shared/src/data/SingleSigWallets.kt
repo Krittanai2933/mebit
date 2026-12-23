@@ -280,10 +280,10 @@ class PhoneSingleSigChain internal constructor(
         withContext(io) {
             lastError = null
             lastFailure = null
-            // The wallets of one key share its older guard, so another of them may have cleared it since.
-            val held = unconfirmedSend
-            val kept = guards.held()
-            if (unconfirmedSend == held && (held == null || kept == null)) unconfirmedSend = kept
+            // The wallets of one key share its older guard, so another of them may have cleared or replaced it since.
+            val shown = unconfirmedSend
+            val held = guards.heldAfter(shown)
+            if (unconfirmedSend == shown) unconfirmedSend = held
             try {
                 show(core.snapshot(wallet.descriptor, network))
                 val judged = unconfirmedSend as? UnconfirmedSend
@@ -294,7 +294,7 @@ class PhoneSingleSigChain internal constructor(
                     null
                 }
                 history = loaded ?: emptyList()
-                if (loaded != null && judged?.settledBy(loaded) == true) clearUnconfirmedSend(judged)
+                if (loaded != null && judged != null && guards.settledBy(judged, loaded) { core.detail(wallet.descriptor, network, it) }) clearUnconfirmedSend(judged)
             } catch (e: Exception) {
                 mode = WalletMode.Unavailable
                 lastError = readErrorThai(e.message)
