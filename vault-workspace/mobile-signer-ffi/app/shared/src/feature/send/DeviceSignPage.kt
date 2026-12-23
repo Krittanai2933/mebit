@@ -364,7 +364,12 @@ internal fun DeviceSignPage(
         onBack = onBack,
         onOpenCatalog = onOpenCatalog,
         bottom = bottom,
-        lead = { failed?.failure?.block?.let { ScanSettingsButton(it) } },
+        lead = {
+            failed?.failure?.block?.let {
+                ScanSettingsButton(it)
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        },
         middle = {
             if (run.asked && run.kind == WalletKind.TREZOR_SAFE7 && stage == SignStage.Connecting) {
                 Spacer(modifier = Modifier.height(16.dp))
