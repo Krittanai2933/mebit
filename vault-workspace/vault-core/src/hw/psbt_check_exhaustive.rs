@@ -7,7 +7,7 @@
 use std::fmt;
 use std::sync::{LazyLock, Mutex};
 
-use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint};
+use bitcoin::bip32::{DerivationPath, Fingerprint};
 use bitcoin::hashes::Hash;
 use bitcoin::key::TapTweak;
 use bitcoin::psbt::raw;
@@ -207,7 +207,6 @@ enum Path {
     Jade,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct Case {
     path: Path,
     inputs: [Input; 2],
@@ -303,21 +302,11 @@ fn public(input: usize, number: usize) -> PublicKey {
     KEYS[input][number]
 }
 
-fn path(purpose: u32) -> DerivationPath {
-    let hardened = |index| ChildNumber::Hardened { index };
-    let normal = |index| ChildNumber::Normal { index };
-    match purpose {
-        86 => vec![hardened(86), hardened(1), hardened(0), normal(0), normal(0)],
-        _ => vec![
-            hardened(48),
-            hardened(1),
-            hardened(0),
-            hardened(2),
-            normal(0),
-            normal(0),
-        ],
-    }
-    .into()
+const BIP48: &str = "m/48'/1'/0'/2'/0/0";
+const BIP86: &str = "m/86'/1'/0'/0/0";
+
+fn path(text: &str) -> DerivationPath {
+    text.parse().unwrap()
 }
 
 /// The host PSBT with no key origins or signatures, for one pair of input
@@ -527,14 +516,18 @@ impl Fixture {
                     for number in 0..2 {
                         let key = public(index, number);
                         if let Some(owner) = owners[number] {
-                            filled.bip32_derivation.insert(key.inner, (owner, path(48)));
+                            filled
+                                .bip32_derivation
+                                .insert(key.inner, (owner, path(BIP48)));
                         }
                         if let Some(sig) = self.ecdsa_sig(index, number, sigs[number]) {
                             filled.partial_sigs.insert(key, sig);
                         }
                     }
+                    if !answered {
+                        continue;
+                    }
                     match extra {
-                        _ if !answered => {}
                         Extra::Nothing => {}
                         Extra::UnlistedKey => {
                             let sig = self.ecdsa_sig(index, 2, Sig::Valid).unwrap();
@@ -563,7 +556,7 @@ impl Fixture {
                     let internal = filled.tap_internal_key.unwrap();
                     filled
                         .tap_key_origins
-                        .insert(internal, (Vec::new(), (owner, path(86))));
+                        .insert(internal, (Vec::new(), (owner, path(BIP86))));
                     filled.tap_key_sig =
                         self.schnorr_sig(index, if answered { after } else { before });
                     if answered && extra == Extra::OtherAlgorithm {
@@ -618,20 +611,20 @@ impl Fixture {
             Change::UnlistedKeyClaimed(at) => {
                 psbt.inputs[at]
                     .bip32_derivation
-                    .insert(public(at, 2).inner, (device(), path(48)));
+                    .insert(public(at, 2).inner, (device(), path(BIP48)));
             }
             Change::CosignerKeyClaimed(at) => {
                 if self.taproot[at] {
                     let internal = psbt.inputs[at].tap_internal_key.unwrap();
-                    // A path the host did not write, so the change is one
-                    // whoever owns the key.
+                    // The host wrote BIP86. Another path makes this a change
+                    // even when the device already owns the key.
                     psbt.inputs[at]
                         .tap_key_origins
-                        .insert(internal, (Vec::new(), (device(), path(48))));
+                        .insert(internal, (Vec::new(), (device(), path(BIP48))));
                 } else {
                     psbt.inputs[at]
                         .bip32_derivation
-                        .insert(public(at, 1).inner, (device(), path(86)));
+                        .insert(public(at, 1).inner, (device(), path(BIP86)));
                 }
             }
             Change::SighashType(at) => {
@@ -649,7 +642,7 @@ impl Fixture {
             Change::OutputKeyOrigin => {
                 psbt.outputs[1]
                     .bip32_derivation
-                    .insert(public(0, 2).inner, (device(), path(48)));
+                    .insert(public(0, 2).inner, (device(), path(BIP48)));
             }
             Change::OutputWitnessScript => psbt.outputs[1].witness_script = Some(ScriptBuf::new()),
             Change::UnknownGlobalField => {
@@ -739,6 +732,23 @@ fn crossed_with_changes(input: &Input) -> bool {
     }
 }
 
+fn cases(inputs: [Input; 2]) -> impl Iterator<Item = Case> {
+    let changes: &[Change] = if inputs.iter().all(crossed_with_changes) {
+        &CHANGES
+    } else {
+        &[]
+    };
+    std::iter::once(Change::Nothing)
+        .chain(changes.iter().copied())
+        .flat_map(move |change| {
+            [Path::Safe7, Path::Jade].map(|path| Case {
+                path,
+                inputs,
+                change,
+            })
+        })
+}
+
 fn distance(case: &Case) -> usize {
     let sig = |sig: Sig| usize::from(sig != Sig::Absent) + usize::from(sig as usize > 1);
     let extra = |extra: Extra| usize::from(extra != Extra::Nothing);
@@ -820,26 +830,11 @@ fn walk(taproot: [bool; 2]) -> Tally {
                     let Some(first) = next.lock().unwrap().next() else {
                         break;
                     };
-                    for second in &seconds {
-                        let changes: &[Change] =
-                            if crossed_with_changes(first) && crossed_with_changes(second) {
-                                &CHANGES
-                            } else {
-                                &[]
-                            };
-                        for change in std::iter::once(&Change::Nothing).chain(changes) {
-                            for path in [Path::Safe7, Path::Jade] {
-                                let case = Case {
-                                    path,
-                                    inputs: [*first, *second],
-                                    change: *change,
-                                };
-                                mine.walked += 1;
-                                mine.accepted += usize::from(must_accept(&case));
-                                if let Some(what) = fixture.violation(&case) {
-                                    mine.violated(distance(&case), || format!("{what}: {case}"));
-                                }
-                            }
+                    for case in seconds.iter().flat_map(|second| cases([*first, *second])) {
+                        mine.walked += 1;
+                        mine.accepted += usize::from(must_accept(&case));
+                        if let Some(what) = fixture.violation(&case) {
+                            mine.violated(distance(&case), || format!("{what}: {case}"));
                         }
                     }
                 }
