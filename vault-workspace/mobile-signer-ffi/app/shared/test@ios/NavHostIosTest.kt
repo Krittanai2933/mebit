@@ -212,6 +212,35 @@ class NavHostIosTest {
 
         fun top(tag: String): Float = node(tag).boundsInRoot.top
 
+        /** Draws frames until nothing on the screen moved for ten of them, so an animated scroll is over. */
+        suspend fun rest() {
+            val began = TimeSource.Monotonic.markNow()
+            var last = emptyList<Float>()
+            var still = 0
+            while (still < 10) {
+                assertTrue(began.elapsedNow() < 10.seconds, "the screen never came to rest")
+                frame()
+                val now = nodes().map { it.positionInRoot.y }
+                still = if (now == last) still + 1 else 0
+                last = now
+            }
+        }
+
+        /** The texts of the page and its buttons that are wholly in view, in reading order. */
+        fun textsInView(): List<String> = nodes().filter { it.size.height > 0 && it.boundsInRoot.height >= it.size.height - 1 }
+            .mapNotNull { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } }
+
+        /** Where [tag]'s element starts and ends across the page. */
+        fun across(tag: String): Pair<Float, Float> = node(tag).boundsInRoot.run { left to right }
+
+        /** Scrolls the page to its end, or back to its top. It asks for just the way that is left, because a longer scroll goes on when the page grows. */
+        suspend fun scroll(toEnd: Boolean) {
+            val page = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config
+            val way = page[SemanticsProperties.VerticalScrollAxisRange].run { (if (toEnd) maxValue() else 0f) - value() }
+            assertNotNull(page[SemanticsActions.ScrollBy].action).invoke(0f, way)
+            rest()
+        }
+
         fun text(tag: String): String = node(tag).config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
 
         /** What a screen reader reads for [tag]'s element: its own texts and its merged children's. */
@@ -1184,6 +1213,98 @@ class NavHostIosTest {
         }
     }
 
+    // On an iPhone 15 the link sat below the edge of Send, under a panel that says the user can go on.
+    @Test
+    fun aDamagedRecordShowsItsWayOnAndThenTheWholeWarningWithoutAScroll(): Unit = runBlocking {
+        val panel = listOf(
+            "PAYMENT RECORD DAMAGED",
+            "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้",
+        )
+        val link = "ไม่มีรายการค้าง ส่งต่อได้"
+        val confirm = listOf(
+            "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
+            "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
+            "ยืนยันและส่งต่อ",
+            "ยกเลิก",
+        )
+        for (height in listOf(IPHONE_15_PAGE, SMALL_PAGE)) for (case in sendCases { "not a guard file" }) Screen(height, case.content).run {
+            val where = "${case.name}, a page $height high"
+            fun shows(lines: List<String>) = assertEquals(lines, textsInView().filter { it in lines }, "$where: in view, not only ${textsInView()}")
+            until("unconfirmed_clear")
+            rest()
+            shows(panel + link)
+            assertTrue(across("unconfirmed_clear").first > across(case.review).first, "$where: the link is inside the panel")
+
+            tap("unconfirmed_clear")
+            rest()
+            shows(confirm)
+
+            tap("unconfirmed_clear_cancel")
+            rest()
+            shows(panel + link)
+            assertEquals("not a guard file", case.guards.text, where)
+
+            tap("unconfirmed_clear")
+            rest()
+            case.guards.failWrite = true
+            tap("unconfirmed_clear_confirm")
+            rest()
+            shows(confirm.dropLast(1) + "บันทึกไม่สำเร็จ ลองใหม่ภายหลัง" + "ยกเลิก")
+
+            case.guards.failWrite = false
+            tap("unconfirmed_clear_confirm")
+            goesOnToReview(case, where)
+            close()
+        }
+    }
+
+    // The page scrolls when the panel appears or grows, and at no other time.
+    @Test
+    fun aPageTheUserMovedAwayFromADamagedRecordStaysThere(): Unit = runBlocking {
+        for (case in sendCases { "not a guard file" }) Screen(SMALL_PAGE, case.content).run {
+            until("unconfirmed_clear")
+            rest()
+            assertFalse(inView("s4_address"), "${case.name}: the page scrolled to the panel")
+            scroll(toEnd = false)
+            assertTrue(inView("s4_address"), "${case.name}: the user is back at the address")
+            type("s4_amount", "0.0002")
+            rest()
+            assertTrue(inView("s4_address"), "${case.name}: typing an amount leaves the page where it is")
+            close()
+        }
+    }
+
+    @Test
+    fun aPaymentThatMayBeOutKeepsItsControlsUnderThePanelAndShowsTheWholeWarning(): Unit = runBlocking {
+        val confirm = listOf(
+            "txid ${SIGNED_TXID.take(4)} … ${SIGNED_TXID.takeLast(4)}",
+            "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ",
+            "ยืนยันส่งใหม่",
+            "ยกเลิก",
+        )
+        for (height in listOf(IPHONE_15_PAGE, SMALL_PAGE)) for (case in sendCases { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }) Screen(height, case.content).run {
+            val where = "${case.name}, a page $height high"
+            until("unconfirmed_clear")
+            rest()
+            assertTrue(inView("s4_address"), "$where: the page opens at its top")
+            scroll(toEnd = true)
+            val controls = listOfNotNull("send_issue", "unconfirmed_repost", "unconfirmed_cancel".takeIf { case.replace.isNotEmpty() }, "unconfirmed_clear")
+            assertEquals(controls, controls.sortedBy { top(it) }, "$where: from the top down")
+            for (control in controls.drop(1)) assertEquals(across(case.review), across(control), "$where: $control is as wide as the page, not inside the panel")
+
+            tap("unconfirmed_clear")
+            rest()
+            assertEquals(confirm, textsInView().filter { it in confirm }, "$where: in view, not only ${textsInView()}")
+
+            // The line that says the clear failed makes the card taller, and it must not push the last button off the page.
+            case.guards.failDelete = true
+            tap("unconfirmed_clear_confirm")
+            rest()
+            for (tag in listOf("unconfirmed_clear_failed", "unconfirmed_clear_cancel")) assertTrue(inView(tag), "$where: $tag is in view")
+            close()
+        }
+    }
+
     @Test
     fun appLockAfterAFirstImportOffersNoWayBack(): Unit = runBlocking {
         val phone = Phone()
@@ -1372,6 +1493,10 @@ private object SourceResources : ResourceReader {
 }
 
 private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
+
+/** What an iPhone 15 leaves a page between its status bar and its home indicator, in dp, and the smaller page of the other small-screen tests. */
+private const val IPHONE_15_PAGE = 759
+private const val SMALL_PAGE = 640
 
 /** The phone clock of a device's or a several-key wallet's send. */
 private const val NOW = 1_790_000_000L
