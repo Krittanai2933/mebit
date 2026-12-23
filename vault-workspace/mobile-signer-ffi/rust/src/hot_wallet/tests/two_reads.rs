@@ -76,6 +76,19 @@ impl World {
         self
     }
 
+    /// Each of `addresses` was paid in a block and emptied again.
+    fn emptied(mut self, addresses: &[&Address]) -> Self {
+        for address in addresses {
+            self.fake.touch(&address.to_string());
+            let held = Held {
+                confirmed: true,
+                ..Held::default()
+            };
+            self.after[0].insert((*address).clone(), held);
+        }
+        self
+    }
+
     /// The next payment: it spends every coin of `from` and pays `to`, and lands at answer `lands`.
     fn pay(&mut self, from: &[&Address], to: &[(&Address, u64)], lands: usize) {
         let mut next = self.after.last().unwrap().clone();
@@ -107,14 +120,6 @@ impl World {
             .sum()
     }
 
-    /// The most the wallet held at any moment between answers `from` and `to`.
-    fn most_between(&self, from: usize, to: usize) -> u64 {
-        (self.version(from)..=self.version(to))
-            .map(|version| self.truth(version))
-            .max()
-            .unwrap()
-    }
-
     /// Whether the wallet held `sats` in all at some moment between answers `from` and `to`.
     fn held_between(&self, sats: u64, from: usize, to: usize) -> bool {
         (self.version(from)..=self.version(to)).any(|version| self.truth(version) == sats)
@@ -134,6 +139,9 @@ impl World {
             let failed = self.fails.borrow().is_some_and(|(at, _)| at <= n);
             if failed {
                 let (_, text) = self.fails.take().unwrap();
+                if text == TIMED_OUT {
+                    self.fake.store.mark_stale();
+                }
                 return Err(MobileSignerError::InvalidPsbtJson(text.into()));
             }
             let newest = self.version(n);
@@ -308,7 +316,7 @@ static DERIVED: LazyLock<Derived> = LazyLock::new(|| {
     )
     .unwrap();
     Derived([Chain::External, Chain::Internal].map(|chain| {
-        (0..60)
+        (0..130)
             .map(|index| account.key(chain, index).unwrap().address)
             .collect()
     }))
@@ -333,7 +341,9 @@ fn change(index: usize) -> &'static Address {
 
 const LIMITED: &str =
     "esplora get: https://blockstream.info/testnet4/api: HTTP status 429, limited for 60 s more";
+/// It loses the host, which marks every scan stale.
 const TIMED_OUT: &str = "esplora get: timed out";
+const OUTAGE: &str = "esplora get: HTTP status 503, gave up after 3 attempts";
 
 // Issue #139, as the POCO showed it on 23 Dec 2026: 7,847 sats, which is the 2,847 of change and the 5,000 just spent.
 #[test]
@@ -413,30 +423,6 @@ const EVERY_PAYMENT: [Moves; 5] = [
 ];
 
 impl World {
-    /// Whether every payment can be told from the balances a routine sync asks. Not in two cases, which can leave money out until a
-    /// later sync: two payments that open two addresses of one chain, whose lower one a routine sync never asks once the
-    /// higher one is used, and one that empties an address another opened, whose balance reads 0 before and after both.
-    fn plain(&self) -> bool {
-        let opened = |chain: usize, version: usize| {
-            DERIVED.0[chain].iter().filter(move |&address| {
-                self.after[version].contains_key(address)
-                    && !self.after[version - 1].contains_key(address)
-            })
-        };
-        let versions = 1..self.after.len();
-        let one_per_chain = [0, 1].iter().all(|&chain| {
-            versions
-                .clone()
-                .map(|v| opened(chain, v).count())
-                .sum::<usize>()
-                <= 1
-        });
-        let emptied = versions
-            .flat_map(|v| opened(0, v).chain(opened(1, v)))
-            .any(|address| self.after.last().unwrap()[address].coins.is_empty());
-        one_per_chain && !emptied
-    }
-
     fn next_unused(&self, chain: usize) -> &'static Address {
         let last = self.after.last().unwrap();
         DERIVED.0[chain]
@@ -572,41 +558,39 @@ fn one_payment_landing_at_any_answer_of_a_sync_leaves_a_true_balance_and_always_
     }
 }
 
-#[test]
-fn two_payments_landing_at_any_two_answers_of_a_sync_leave_a_true_balance() {
+/// The wallet `wallet_of_three` holds, with no proof to make, just before a routine sync.
+fn quick_wallet() -> World {
     let held = [
         (receive(0), 50_000),
         (receive(1), 7_000),
         (change(0), 30_000),
     ];
-    for first in EVERY_PAYMENT {
-        for second in EVERY_PAYMENT {
-            for a in 0..32 {
-                for b in a..32 {
-                    let mut world = World::new(&held).unconfirmed();
-                    world = started(world, Start::Routine);
-                    let now = world.answers.get();
-                    world.make(first, now + a);
-                    world.make(second, now + b);
-                    let case = (first, second, a, b);
-                    if !world.plain() {
-                        let (status, sats) = world.sync().unwrap();
-                        let most = world.most_between(now, world.answers.get() - 1);
-                        assert!(
-                            status != ScanStatus::Complete || sats <= most,
-                            "{case:?}: shows {sats} of {most}"
-                        );
-                    } else {
-                        shows_a_true_balance(&world, &case);
-                    }
-                }
-            }
-        }
-    }
+    started(World::new(&held).unconfirmed(), Start::Routine)
 }
 
-// Up to five payments over several syncs, some of them cut short by a request limit or a lost connection. A round cut short
-// goes on in the next sync, so its total may be one the wallet held when that round began.
+#[test]
+fn two_payments_landing_at_any_two_answers_of_a_sync_leave_a_true_balance() {
+    std::thread::scope(|scope| {
+        for first in EVERY_PAYMENT {
+            scope.spawn(move || {
+                for second in EVERY_PAYMENT {
+                    for a in 0..32 {
+                        for b in a..32 {
+                            let mut world = quick_wallet();
+                            let now = world.answers.get();
+                            world.make(first, now + a);
+                            world.make(second, now + b);
+                            shows_a_true_balance(&world, &(first, second, a, b));
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+// Up to five payments over several syncs, some of them cut short. A round a request limit or an outage cut short goes on in
+// the next sync, so its total may be one the wallet held when that round began.
 #[test]
 fn random_payments_and_cut_short_syncs_leave_a_true_balance() {
     let mut shown = 0;
@@ -619,11 +603,10 @@ fn random_payments_and_cut_short_syncs_leave_a_true_balance() {
             at += random(30) as usize;
             world.make(EVERY_PAYMENT[random(5) as usize], at);
         }
-        let exact = world.plain();
         let mut round = world.answers.get();
         for _ in 0..6 {
             if random(3) == 0 {
-                let text = [LIMITED, TIMED_OUT][random(2) as usize];
+                let text = [LIMITED, TIMED_OUT, OUTAGE][random(3) as usize];
                 let at = world.answers.get() + random(40) as usize;
                 world.cut_short_at(at, text);
             }
@@ -631,10 +614,7 @@ fn random_payments_and_cut_short_syncs_leave_a_true_balance() {
             let to = world.answers.get() - 1;
             if let Ok((ScanStatus::Complete, sats)) = result {
                 assert!(
-                    match exact {
-                        true => world.held_between(sats, round, to),
-                        false => sats <= world.most_between(round, to),
-                    },
+                    world.held_between(sats, round, to),
                     "seed {seed}: shows {sats}"
                 );
                 shown += 1;
@@ -644,20 +624,42 @@ fn random_payments_and_cut_short_syncs_leave_a_true_balance() {
         }
         world.fails.take();
         world.lands.iter_mut().for_each(|at| *at = 0);
-        world.fake.tick(PUBLIC_FULL_PASS);
         assert_eq!(
             world.sync().unwrap(),
             (ScanStatus::Complete, world.truth(world.lands.len())),
-            "seed {seed}: once nothing moves the next full pass shows the balance"
+            "seed {seed}: once nothing moves the next sync shows the balance"
         );
     }
     assert!(shown > 6_000, "only {shown} syncs showed a balance");
 }
 
+// Two sends in a row, whose change goes to change 1 and 2. The answer for change 1 comes from before both and the one for
+// change 2 from after them, so change 1 is an unused address below a used one.
+#[test]
+fn change_whose_address_answered_before_a_later_change_address_is_found_by_the_same_sync() {
+    let mut world = quick_wallet();
+    let now = world.answers.get();
+    // Answers 0 to 6 are receive 0 to 6, then change 0, 1 and 2.
+    world.make(Moves::Send, now + 9);
+    world.make(Moves::Send, now + 9);
+    let holds = world.truth(2);
+    assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, holds));
+}
+
+// Change 0 pays receive 2, whose answer came just before, and by its next answer everything went out, so it reads 0 both times.
+#[test]
+fn an_address_paid_and_emptied_between_two_reads_makes_the_reads_differ() {
+    let mut world = quick_wallet();
+    let now = world.answers.get();
+    world.make(Moves::ToSelf, now + 3);
+    world.make(Moves::SendAll, now + 15);
+    assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 0));
+}
+
 // The spent coin answered before the limit or the lost connection, its change after it.
 #[test]
 fn a_sync_cut_short_before_a_payment_and_gone_on_with_after_it_does_not_count_it_twice() {
-    for why in [LIMITED, TIMED_OUT] {
+    for why in [LIMITED, TIMED_OUT, OUTAGE] {
         let mut world = World::new(&[(receive(0), 5_000)]);
         assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 5_000));
         world.later();
@@ -672,6 +674,72 @@ fn a_sync_cut_short_before_a_payment_and_gone_on_with_after_it_does_not_count_it
             "{why}"
         );
     }
+}
+
+/// A sync cut short at answer `cut` by `why`, and then `payment`, `offset` answers into the next sync.
+fn cut_short_then(payment: Moves, cut: usize, why: &'static str, offset: usize) -> World {
+    let mut world = quick_wallet();
+    world.cut_short_at(world.answers.get() + cut, why);
+    assert!(!matches!(world.sync(), Ok((ScanStatus::Complete, _))));
+    world.later();
+    assert!(world.make(payment, world.answers.get() + offset));
+    world
+}
+
+// The app's own payment, or a lost host, marks every scan stale. No answer from before it is in a balance shown after it.
+#[test]
+fn a_round_cut_short_before_this_apps_payment_is_started_over_after_it() {
+    for payment in EVERY_PAYMENT {
+        for cut in 0..13 {
+            for offset in 0..20 {
+                let world = cut_short_then(payment, cut, LIMITED, offset);
+                world.fake.store.mark_stale();
+                let case = (payment, cut, offset);
+                assert_eq!(
+                    shows_a_true_balance(&world, &case),
+                    ScanStatus::Complete,
+                    "{case:?}"
+                );
+            }
+        }
+    }
+}
+
+// A payment the app did not make can land while a round waits for a host's limit to end. The round may still end on the balance
+// from before it, which the wallet held when the round began, and the next sync shows the payment.
+#[test]
+fn a_round_gone_on_with_after_an_outside_payment_shows_a_balance_it_held_and_the_next_sync_the_new_one()
+ {
+    let mut older = 0;
+    for payment in EVERY_PAYMENT {
+        for why in [LIMITED, OUTAGE] {
+            for cut in 0..13 {
+                for offset in 0..20 {
+                    let world = cut_short_then(payment, cut, why, offset);
+                    let resumed = world.answers.get();
+                    let (status, sats) = world.sync().unwrap();
+                    let case = (payment, why, cut, offset);
+                    assert_eq!(status, ScanStatus::Complete, "{case:?}");
+                    assert!(
+                        [world.truth(0), world.truth(1)].contains(&sats),
+                        "{case:?}: shows {sats}"
+                    );
+                    let landed = world.version(world.answers.get() - 1);
+                    assert!(world.version(resumed) == 0 || landed == 1);
+                    older += usize::from(offset == 0 && sats == world.truth(0));
+                    world.later();
+                    if landed == 1 {
+                        let now = (ScanStatus::Complete, world.truth(1));
+                        assert_eq!(world.sync().unwrap(), now, "{case:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        older > 0,
+        "no round ended on the balance from before the payment"
+    );
 }
 
 #[test]
@@ -732,6 +800,20 @@ fn the_first_sync_after_a_restart_does_not_count_a_payment_twice() {
         world.answers.get() + 1,
     );
     assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 2_847));
+}
+
+// The one coin is on a change address, and it pays a receive address whose answer came before it, so every balance read is 0.
+#[test]
+fn the_first_sync_after_a_restart_that_reads_only_zeros_from_used_addresses_reads_again() {
+    let folder = Folder::new("two-reads-zeros");
+    let mut world = World::new(&[(change(0), 5_000)]);
+    world.fake.store.use_dir(folder.0.clone());
+    assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 5_000));
+    world.fake.store = ScanStore::default();
+    world.fake.store.use_dir(folder.0.clone());
+    let start = world.answers.get();
+    world.pay(&[change(0)], &[(receive(0), 4_800)], start + 5);
+    assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 4_800));
 }
 
 // Inside ten seconds a second call shares the first one's answer, right or `Continuing`, unless a payment went out.
@@ -828,4 +910,35 @@ fn a_balance_read_from_replicas_that_lag_is_right_once_they_caught_up() {
         world.later();
         assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 2_847));
     }
+}
+
+// A routine sync asks each unused address below the last used one, so a payment there shows, and no emptied one.
+#[test]
+fn a_routine_sync_asks_the_unused_addresses_below_the_last_used_one_and_not_the_emptied_ones() {
+    for (every, unused) in [(1, 0), (5, 80)] {
+        let emptied: Vec<&Address> = (0..100).step_by(every).map(receive).collect();
+        let world = World::new(&[(receive(100), 7_000)]).emptied(&emptied);
+        assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 7_000));
+        world.later();
+        let before = world.answers.get();
+        assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 7_000));
+        assert_eq!(
+            world.answers.get() - before,
+            unused + 1 + 2 * LOOKAHEAD,
+            "every {every}: the unused ones, receive 100 and the lookahead of each chain"
+        );
+    }
+}
+
+// A payment no block took can be dropped, and then the coins it spent are the wallet's again.
+#[test]
+fn a_dropped_payment_gives_its_coins_back_at_the_next_sync() {
+    let mut world = World::new(&[(receive(0), 5_000), (receive(1), 7_000)]);
+    assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 12_000));
+    world.later();
+    world.make(Moves::SendAll, 0);
+    assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 0));
+    world.later();
+    world.replica = Some(Box::new(|_, _| 0));
+    assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 12_000));
 }

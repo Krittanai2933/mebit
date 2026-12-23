@@ -12682,9 +12682,10 @@ pub(crate) mod tests {
             (addr(Chain::External, 4), 7_000),
             "the honest host's picture, none of the liar's claims"
         );
+        // The agreeing read asks receive 0 to 8, of which only 3 is used, and change 0 to 4.
         assert_eq!(
             fake.requests(),
-            24 + PROOF_READS + GAP as usize + 11 + 1,
+            24 + PROOF_READS + GAP as usize + 14 + 1,
             "the next host is asked both chains from index 0, then the routine read that agrees"
         );
     }
@@ -12757,8 +12758,9 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(snapshot.receive_address, receive(1));
-        // The receive window, the proof, the one index it opened, and the change window.
-        assert_eq!(calls.lock().unwrap().len(), 20 + PROOF_READS + 1 + 20);
+        // The receive window, the proof, the one index it opened, the change window, and the read that agrees, of receive 0
+        // to 5 and change 0 to 4.
+        assert_eq!(calls.lock().unwrap().len(), 20 + PROOF_READS + 1 + 20 + 11);
     }
 
     // No partial balance, the user's decision 2. A pass that has not finished finding the wallet answers
