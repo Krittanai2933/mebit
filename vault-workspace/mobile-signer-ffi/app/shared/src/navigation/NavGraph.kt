@@ -84,6 +84,7 @@ import com.mebit.app.data.Replacement
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.StartNotice
+import com.mebit.app.data.VaultCreate
 import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultRemoval
 import com.mebit.app.data.VaultSend
@@ -119,7 +120,7 @@ import com.mebit.app.feature.onboarding.KeySourceScreen
 import com.mebit.app.feature.onboarding.LockMode
 import com.mebit.app.feature.onboarding.VerifyWordsScreen
 import com.mebit.app.feature.onboarding.WelcomeScreen
-import com.mebit.app.feature.onboarding.notSavedText
+import com.mebit.app.feature.onboarding.keyNotKeptText
 import com.mebit.app.feature.onboarding.saveNoticeText
 import com.mebit.app.feature.vault.CREATE_FAILED_LINE
 import com.mebit.app.feature.vault.ChooseKeyScreen
@@ -249,12 +250,12 @@ internal fun MebitNavHost(
         KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = pairings, openLink = openLink)
     }
     val singleSigs = remember(vaults, wallets) {
-        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, payments = wallets.payments)
+        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments)
     }
     val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, openLink = openLink, scan = scan, keyGuards = wallets.keyGuards) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
-    val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults) }
+    val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(wallets::notKept, vaults) }
     // The key or wallet the rename sheet is open for.
     var naming by remember { mutableStateOf<NameTarget?>(null) }
     val quotes = remember { liveQuoteCache() }
@@ -449,7 +450,7 @@ internal fun MebitNavHost(
                 null
             }
             is SingleSigAdd.Duplicate -> duplicateLine(added.name)
-            SingleSigAdd.KeyNotSaved -> notSavedText(phone.session.notSavedBecause)
+            SingleSigAdd.KeyNotSaved -> keyNotKeptText(phone.session)
             is SingleSigAdd.Unreadable, SingleSigAdd.NotSaved -> CREATE_FAILED_LINE
         }
     }
@@ -899,12 +900,17 @@ internal fun MebitNavHost(
                         draft = createDraft,
                         keys = keyring.keys,
                         onCreate = { plan ->
-                            val made = createDraft.create(plan)
-                            if (made == null) {
-                                navigate(MovieRoute.T18BackendError)
-                            } else {
-                                vaultDraft.noteCreated(made)
-                                land(stackAfterCreate(backStack))
+                            when (val made = createDraft.create(plan)) {
+                                is VaultCreate.Made -> {
+                                    vaultDraft.noteCreated(made.vault)
+                                    land(stackAfterCreate(backStack))
+                                    null
+                                }
+                                is VaultCreate.KeyNotSaved -> keyNotKeptText(made.key.session)
+                                VaultCreate.Refused -> {
+                                    navigate(MovieRoute.T18BackendError)
+                                    null
+                                }
                             }
                         },
                         onBack = onBack,

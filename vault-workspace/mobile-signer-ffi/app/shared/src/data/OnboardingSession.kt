@@ -182,6 +182,9 @@ class OnboardingSession(
     /** A save that failed and has not been repeated yet. [flushPendingSave] and the next write point repeat it. State, so the gate sees it. */
     private var pendingSave by mutableStateOf(false)
 
+    /** The screen lock went away since the last write ([saveAgainLater]), so the copy on the phone may be sealed to a key that is gone. */
+    private var copyMayNotOpen = false
+
     /** Whether a save waits for [flushPendingSave]. */
     internal val savePending: Boolean get() = pendingSave
 
@@ -203,7 +206,8 @@ class OnboardingSession(
      * Penpot 1.4.2: re-derives the key just created from the same words with [passphrase], during first setup only, and
      * replaces the saved copy through the single write point. An empty passphrase gives the original key back. The words
      * do not change, but the new key has not been checked, so Verify Words runs again, and its address type waits for the
-     * user's confirm again. A failed Replace leaves the earlier copy on the phone, which [proveSavedCopy] catches at App Lock.
+     * user's confirm again. A failed Replace leaves the earlier copy on the phone, which [proveSavedCopy] catches at the first key's App Lock
+     * and [Wallets.notKept] before any wallet is made from the key.
      */
     fun changeNewKeyPassphrase(passphrase: String) {
         lastError = null
@@ -371,6 +375,7 @@ class OnboardingSession(
         notSavedBecause = null
         lastSaveFailed = false
         pendingSave = false
+        copyMayNotOpen = false
     }
 
     fun markBackupConfirmed() {
@@ -507,6 +512,7 @@ class OnboardingSession(
                 notSavedBecause = null
                 lastSaveFailed = false
                 pendingSave = false
+                copyMayNotOpen = false
                 return@synchronized true
             }
             SaveResult.Conflict -> {
@@ -543,12 +549,24 @@ class OnboardingSession(
     }
 
     /**
+     * Whether the copy on the phone holds this key and can still open, as far as this session knows. It does not when the key's first
+     * save failed, nor after a failed passphrase Replace, nor while the save that a removed screen lock owes has not worked. Ask
+     * [Wallets.notKept], which asks the store first.
+     */
+    internal val keptOnPhone: Boolean get() = vaultsOwner() == fingerprint && !copyMayNotOpen
+
+    /** Whether a later save of this key can work in this run. Not once another instance changed the phone or holds its place. */
+    internal val canSaveAgain: Boolean get() = pendingSave || held is Held.Copy
+
+    /**
      * The phone's lock went away, which deletes or invalidates the key the saved copy is sealed to, so that copy may no longer open. The
      * next flush saves the same record again, and the store seals it under a new key once the lock is back. A wallet with no copy has
      * nothing to save again.
      */
     internal fun saveAgainLater() {
-        if (held is Held.Copy) pendingSave = true
+        if (held !is Held.Copy) return
+        copyMayNotOpen = true
+        pendingSave = true
     }
 
     /** Create and Import never drop a key the user may have written down. Only a Staged import, which nothing has shown as final yet, gives way. */

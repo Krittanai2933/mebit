@@ -828,7 +828,7 @@ class WalletsTest {
         val bookWithSigStorage = FakeVaultsStorage()
         val initialWallets = phone.unlocked()
         val initialBook = book(bookWithSigStorage, initialWallets).apply { sync() }
-        val sig = assertIs<SingleSigAdd.Added>(SingleSigWallets(initialBook, phoneKeys = { initialWallets.listed }).add(type, key)).wallet
+        val sig = assertIs<SingleSigAdd.Added>(SingleSigWallets(initialBook, phoneKeys = { initialWallets.listed }, notKept = initialWallets::notKept).add(type, key)).wallet
 
         phone.place(P2).read = ReadResult.Unavailable(Why.TryLater)
         val walletsWithUnopened = phone.unlocked()

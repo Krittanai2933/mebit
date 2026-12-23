@@ -1,6 +1,7 @@
 package com.mebit.app.data
 
 import com.mebit.app.Place
+import com.mebit.app.SecureShelf
 import com.mebit.app.feature.send.WalletChoice
 import com.mebit.app.feature.send.walletChoices
 import com.mebit.app.navigation.Boot
@@ -25,6 +26,9 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
+/** [Wallets.notKept] of a phone that holds every key of its own, for a wizard test with no phone in it. */
+internal val EVERY_KEY_KEPT: (List<SavedKey>) -> OpenWallet? = { null }
+
 /** Twelve test words for phone key [n]. Never a real wallet, and no test prints them. */
 internal fun wordsOfKey(n: Int): List<String> = List(11) { "abandon" } + "word$n"
 
@@ -45,8 +49,11 @@ private fun fakeReview(psbt: String, txid: String = "d".repeat(64), signed: List
  * A phone whose secret store, saved book, guard files and pairings outlive the process. [open] starts the app on them, past the owner
  * check when it asks for one, wired as WalletGate and NavGraph wire it. The derivation and the core are fakes, so any made-up key works.
  */
-internal class NamedPhone {
+internal class NamedPhone(over: (FakeShelf) -> SecureShelf = { it }) {
     val shelf = FakeShelf()
+
+    /** The store the app sees: [shelf], or a phone's own rules over it. */
+    val store: SecureShelf = over(shelf)
     val book = FakeVaultsStorage()
     val guards = FakePlainFile()
     val vaultGuards = FakePlainFile()
@@ -111,7 +118,7 @@ internal class NamedApp(private val phone: NamedPhone) {
     )
 
     val wallets: Wallets = Wallets(
-        phone.shelf,
+        phone.store,
         payments = PendingPayments(phone.guards),
         vaultPayments = PendingPayments(phone.vaultGuards),
         forgetBook = { phone.book.delete() },
@@ -128,6 +135,7 @@ internal class NamedApp(private val phone: NamedPhone) {
     val singleSigs = SingleSigWallets(
         book,
         phoneKeys = { wallets.listed },
+        notKept = wallets::notKept,
         payments = wallets.payments,
         describe = ::fakeDescribe,
         core = core,
@@ -190,13 +198,18 @@ internal class NamedApp(private val phone: NamedPhone) {
     fun accountKey(fingerprint: String, type: AddressType) = HwAccountKey("tpub-$fingerprint-${type.name}", fingerprint, oneKeyPath(type, KeyNetwork.TEST))
 
     /** The create wizard over [book], as NavGraph makes one for each run of it. */
-    fun wizard() = CreateWalletDraft(book, ::fakeMultisigAddress, ::fakeDescribe)
+    fun wizard() = CreateWalletDraft(wallets::notKept, book, ::fakeMultisigAddress, ::fakeDescribe)
+
+    /** The 2-of-3 of [keys] on Review, picked in [draft]. */
+    fun planOf(keys: List<SavedKey>, draft: CreateWalletDraft): ReadyPlan {
+        keys.forEach { draft.toggle(it.id, keys) }
+        return assertNotNull(draft.ready(keys), "three confirmed keys")
+    }
 
     /** A 2-of-3 of [keys], made by the create wizard. */
     fun addVault(keys: List<SavedKey> = keyring.keys.filter { it.verified }.take(3)): CreatedVault {
         val draft = wizard()
-        keys.forEach { draft.toggle(it.id, keys) }
-        return assertNotNull(draft.create(assertNotNull(draft.ready(keys), "three confirmed keys"))).also { vaults.noteCreated(it) }
+        return assertIs<VaultCreate.Made>(draft.create(planOf(keys, draft))).vault.also { vaults.noteCreated(it) }
     }
 
     fun fingerprintAt(key: NameTarget.PhoneKey): String = wallets.at(key.place).session.fingerprint

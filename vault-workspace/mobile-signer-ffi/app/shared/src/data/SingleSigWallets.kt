@@ -107,6 +107,8 @@ enum class SingleSigRemoval {
 class SingleSigWallets internal constructor(
     private val book: SavedVaults,
     private val phoneKeys: () -> List<OpenWallet>,
+    /** [Wallets.notKept]. No default, as in [CreateWalletDraft]. */
+    private val notKept: (List<SavedKey>) -> OpenWallet?,
     private val payments: PendingPayments = PendingPayments(null),
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     private val core: DescribedCore = DescribedCore(),
@@ -156,10 +158,8 @@ class SingleSigWallets internal constructor(
         } catch (e: Exception) {
             return@withContext SingleSigAdd.Unreadable(e.message ?: e.toString())
         }
-        // vaultsOwner is the key the phone's copy holds, still the earlier one after a failed passphrase change.
-        (keyLink(wallet) as? PhoneKeyLink.Present)?.key?.session?.let {
-            if (it.vaultsOwner() != it.fingerprint) return@withContext SingleSigAdd.KeyNotSaved
-        }
+        val phoneKey = (keyLink(wallet) as? PhoneKeyLink.Present)?.key?.session?.ownKey()
+        if (notKept(listOfNotNull(phoneKey)) != null) return@withContext SingleSigAdd.KeyNotSaved
         var outcome: SingleSigAdd = SingleSigAdd.NotSaved
         val saved = book.editSaved { b ->
             val (next, added) = b.withSingleSig(wallet)

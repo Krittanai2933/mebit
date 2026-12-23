@@ -74,11 +74,14 @@ private val storeLock = Any()
  *   is adopted from the envelope the first prompt unwrapped, so that wallet's file is never rewritten to get a shared key and an
  *   older build can still open it. Lives beside the words in memory, for the same lifetime.
  * - [keyJob]: the running or last key generation, and what it threw.
+ * - [sealedToLostKey]: the places whose file was there when a write found the key gone. The new key opens none of them, and once it is
+ *   made the Keystore no longer shows that, so the probe says KeyGone until each is written again or its file is deleted.
  */
 private class NetworkState {
     val copies: Map<Place, CopyCounter> = Place.all.associateWith { CopyCounter() }
     var phoneKey: PhoneKey? = null
     var keyJob: Future<Throwable?>? = null
+    val sealedToLostKey = mutableSetOf<Place>()
 }
 
 internal class PhoneKey(val dataKey: ByteArray, val wrapped: ByteArray)
@@ -239,7 +242,7 @@ private class KeystoreShelf(private val context: Context, override val network: 
 
         override fun probe(): StoreProbe = synchronized(storeLock) {
             val fileExists = Place.all.any(::walletFileExists)
-            val present = if (fileExists) aliasPresent(alias) else false
+            val present = if (fileExists && state.sealedToLostKey.none(::walletFileExists)) aliasPresent(alias) else false
             val probe = androidProbeOutcome(fileExists, present, if (present == true) privateHalfFailure(alias) else null, deviceSecure())
             if (probe == StoreProbe.Empty) startKey()
             probe
@@ -266,6 +269,7 @@ private class KeystoreShelf(private val context: Context, override val network: 
             if (certificate == null) {
                 // The pair is gone or invalidated, as after a screen lock was removed, so the phone key's wrapped copy can never be opened again. A new key must not reuse it.
                 forgetPhoneKey()
+                state.sealedToLostKey += Place.all.filter(::walletFileExists)
                 return keyNotReady()
             }
             val envelope = try {
@@ -290,6 +294,7 @@ private class KeystoreShelf(private val context: Context, override val network: 
             }
             // finishWrite logs a failed sync, close or rename instead of throwing, so only a read-back proves the envelope is in place.
             if (!androidWriteLanded(envelope) { file.readFully() }) return WriteResult.Unavailable(Why.Other)
+            state.sealedToLostKey -= place
             WriteResult.Written(copy.advance())
         }
 

@@ -10,6 +10,7 @@ import com.mebit.ffi.signer.generateSoftwareMultisigKey
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -33,7 +34,7 @@ class CreateWalletDraftTest {
         book: SavedVaults = SavedVaults.memoryOnly(),
         derive: (List<String>, UByte) -> String = fake,
         describe: (String, KeyNetwork) -> WalletShape = describeAny,
-    ) = CreateWalletDraft(book, derive, describe)
+    ) = CreateWalletDraft(EVERY_KEY_KEPT, book, derive, describe)
 
     private fun key(n: Int, verified: Boolean = true, mock: Boolean = false) =
         SavedKey("key_$n", "Key $n", "aaaa000$n", "xpub-$n", "m/48'/1'/0'/2'", KeySourceLabel.Jade, verified, isMock = mock)
@@ -173,7 +174,7 @@ class CreateWalletDraftTest {
         val draft = draft(book)
         draft.pick(3, 1, 2)
         val plan = draft.ready(keys)!!
-        val made = assertNotNull(draft.create(plan))
+        val made = assertIs<VaultCreate.Made>(draft.create(plan)).vault
         assertEquals("vault_1", made.id)
         assertEquals("Wallet 1", made.name)
         assertEquals(2 to 3, made.m to made.n)
@@ -181,7 +182,7 @@ class CreateWalletDraftTest {
         assertEquals(listOf("aaaa0001", "aaaa0002", "aaaa0003"), made.keyFingerprints)
         assertEquals(listOf("key_1", "key_2", "key_3"), made.keyIds, "the picked keys, in the fingerprints' order")
         assertEquals(plan.bsms(made.address), made.bsms)
-        assertSame(made, draft.create(plan), "the second tap returns the first wallet")
+        assertSame(made, assertIs<VaultCreate.Made>(draft.create(plan)).vault, "the second tap returns the first wallet")
         assertEquals(listOf(made), book.current.vaults)
         assertEquals(1, calls.size, "and asks the core nothing more")
     }
@@ -193,7 +194,7 @@ class CreateWalletDraftTest {
         book.edit { it.copy(vaults = listOf(old)) }
         val draft = draft(book)
         draft.pick(1, 2, 3)
-        val made = draft.create(draft.ready(keys)!!)!!
+        val made = assertIs<VaultCreate.Made>(draft.create(draft.ready(keys)!!)).vault
         assertEquals("vault_2", made.id)
         assertEquals("Wallet 2", made.name)
         assertEquals(listOf(old, made), book.current.vaults)
@@ -204,7 +205,7 @@ class CreateWalletDraftTest {
         val book = SavedVaults.memoryOnly()
         fun create(vararg picks: Int): CreatedVault = draft(book).run {
             pick(*picks)
-            create(ready(keys)!!)!!
+            assertIs<VaultCreate.Made>(create(ready(keys)!!)).vault
         }
         val first = create(1, 2, 3)
         create(1, 2, 4)
@@ -221,7 +222,7 @@ class CreateWalletDraftTest {
         fun opened() = SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(TEST_CHECK), everyPlaceOpened = true) }, deriveAddress = fake).apply { sync() }
         fun SavedVaults.made(vararg picks: Int): CreatedVault = draft(this).run {
             pick(*picks)
-            create(ready(keys)!!)!!
+            assertIs<VaultCreate.Made>(create(ready(keys)!!)).vault
         }
         val book = opened()
         book.made(1, 2, 3)
@@ -240,20 +241,20 @@ class CreateWalletDraftTest {
         val draft = draft(book)
         draft.choose(Preset.ThreeOfFive)
         draft.pick(1, 2, 3, 4, 5)
-        val made = draft.create(draft.ready(keys.map { if (it.id == "key_4") key(4, mock = true) else it })!!)!!
+        val made = assertIs<VaultCreate.Made>(draft.create(draft.ready(keys.map { if (it.id == "key_4") key(4, mock = true) else it })!!)).vault
         assertEquals(3 to 5, made.m to made.n)
         assertTrue(made.hasMockKey)
         assertEquals(3.toUByte(), calls.single().second)
     }
 
     @Test
-    fun aCoreThatRefusesTheKeysSavesNothingAndReturnsNull() {
+    fun aCoreThatRefusesTheKeysSavesNothingAndSaysSo() {
         val book = SavedVaults.memoryOnly()
         val draft = draft(book) { _, _ -> error("DuplicateXpub") }
         draft.pick(1, 2, 3)
-        assertNull(draft.create(draft.ready(keys)!!))
+        assertEquals(VaultCreate.Refused, draft.create(draft.ready(keys)!!))
         assertEquals(emptyList(), book.current.vaults)
-        assertNull(draft.create(draft.ready(keys)!!), "a retry asks the core again")
+        assertEquals(VaultCreate.Refused, draft.create(draft.ready(keys)!!), "a retry asks the core again")
     }
 
     @Test
@@ -327,13 +328,13 @@ class CreateWalletDraftTest {
         val book = SavedVaults.memoryOnly()
         val refusing = draft(book, describe = { _, _ -> throw MobileSignerException.InvalidPsbtJson("descriptor: key 1 is the same key as key 0") })
         refusing.pick(1, 2, 3)
-        assertNull(refusing.create(refusing.ready(keys)!!))
+        assertEquals(VaultCreate.Refused, refusing.create(refusing.ready(keys)!!))
         assertEquals(emptyList(), book.current.vaults)
 
         val reading = draft(book)
         reading.pick(1, 2, 3)
         val plan = reading.ready(keys)!!
-        assertNotNull(reading.create(plan))
+        assertIs<VaultCreate.Made>(reading.create(plan))
         assertEquals(listOf(plan.descriptor), described)
     }
 
@@ -344,9 +345,9 @@ class CreateWalletDraftTest {
             SavedKey("key_$i", "Key $i", k.masterFingerprint, k.xpub, k.derivationPath, KeySourceLabel.ThisDevice, verified = true)
         }
         val book = SavedVaults.memoryOnly()
-        val draft = CreateWalletDraft(book)
+        val draft = CreateWalletDraft(EVERY_KEY_KEPT, book)
         real.forEach { draft.toggle(it.id, real) }
-        val made = assertNotNull(draft.create(draft.ready(real)!!))
+        val made = assertIs<VaultCreate.Made>(draft.create(draft.ready(real)!!)).vault
         assertEquals(computeVaultAddressMultisig(real.map { it.xpub }, 2u), made.address)
         assertTrue(made.address.startsWith("tb1q"), made.address)
         assertTrue(made.bsms.contains("receive[0]=${made.address}"))

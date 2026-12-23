@@ -79,6 +79,12 @@ internal class FakeSecureStore(
         return EraseResult.Erased
     }
 
+    /** The OS deletes the item by itself, as iOS does when the passcode is removed. No call of the app's, so no copy is counted. */
+    fun osDeletes() {
+        held = null
+        probe = StoreProbe.Empty
+    }
+
     override fun marker(): Marker = marker
 
     private var markerCalls = 0

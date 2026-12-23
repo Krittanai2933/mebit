@@ -108,6 +108,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
         val singleSigs = SingleSigWallets(
             book,
             phoneKeys = { wallets.listed },
+            notKept = wallets::notKept,
             payments = wallets.payments,
             core = DescribedCore(
                 snapshot = { _, n -> HotWalletSnapshot("tb1qreceive", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },

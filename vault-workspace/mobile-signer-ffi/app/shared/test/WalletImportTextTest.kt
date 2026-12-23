@@ -22,7 +22,7 @@ class WalletImportTextTest {
     private fun saved(id: String, source: KeySourceLabel, i: Int, mock: Boolean = false, xpub: String = "tpub$i") =
         SavedKey(id, "k$i", fp(i), xpub, "m/48'/1'/0'/2'", source, true, isMock = mock)
 
-    private fun draft(book: SavedVaults = SavedVaults.memoryOnly()) = CreateWalletDraft(book)
+    private fun draft(book: SavedVaults = SavedVaults.memoryOnly()) = CreateWalletDraft(EVERY_KEY_KEPT, book)
 
     @Test
     fun theNameIsTheFilesWithoutItsExtensionAndUnderscoresAsSpaces() {

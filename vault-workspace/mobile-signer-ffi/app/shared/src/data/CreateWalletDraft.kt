@@ -52,6 +52,17 @@ class ReadyPlan private constructor(val preset: Preset, val keys: List<SavedKey>
     }
 }
 
+/** How [CreateWalletDraft.create] ended. */
+sealed interface VaultCreate {
+    data class Made(val vault: CreatedVault) : VaultCreate
+
+    /** The phone holds [key] in memory only, so the saved wallet would outlive it. Nothing is written. */
+    data class KeyNotSaved(val key: OpenWallet) : VaultCreate
+
+    /** The core refused the keys, a duplicate key for one, or could not read the descriptor back. Nothing is written. */
+    data object Refused : VaultCreate
+}
+
 /** How [CreateWalletDraft.import] ended. */
 sealed interface ImportSaved {
     data class Added(val vault: CreatedVault) : ImportSaved
@@ -75,6 +86,8 @@ data class SamePhrase(val picked: SavedKey, val blocked: SavedKey) {
  * [preset] and [picks] are kept while [signing] is single-sig, so a switch back loses nothing.
  */
 class CreateWalletDraft(
+    /** [Wallets.notKept]. No default, because a caller that left it out would make wallets that outlive their key. */
+    private val notKept: (List<SavedKey>) -> OpenWallet?,
     private val book: SavedVaults = SavedVaults.memoryOnly(),
     // Injected so logic tests need no core.
     private val derive: (List<String>, UByte) -> String = { xpubs, m -> computeVaultAddressMultisig(xpubs, m) },
@@ -153,18 +166,19 @@ class CreateWalletDraft(
 
     /**
      * Saves this draft's wallet once and returns it. A second call, such as a double tap on "สร้าง Wallet", returns the same vault and
-     * writes nothing. Null, with nothing saved, when the core refuses the keys (a duplicate key, for one), or wallet_describe refuses the
-     * descriptor, so no wallet the app could not read back is ever made. Named "Wallet <n>" with id "vault_<n>", n one past the highest
+     * writes nothing. Nothing is saved for a phone key the phone does not hold, nor when the core refuses the keys or wallet_describe
+     * refuses the descriptor, so no wallet the app could not read back is ever made. Named "Wallet <n>" with id "vault_<n>", n one past the highest
      * number this book ever gave ([nextNumber]), so a removed wallet's id and name never come back, and a saved "Vault 1" is followed by "Wallet 2".
      * A name another wallet was given is skipped ([vaultName]).
      */
-    fun create(ready: ReadyPlan): CreatedVault? {
-        made?.let { return it }
+    fun create(ready: ReadyPlan): VaultCreate {
+        made?.let { return VaultCreate.Made(it) }
+        notKept(ready.keys)?.let { return VaultCreate.KeyNotSaved(it) }
         val address = try {
             describe(ready.descriptor, network)
             derive(ready.keys.map { it.xpub }, ready.preset.m.toUByte())
         } catch (e: Exception) {
-            return null
+            return VaultCreate.Refused
         }
         // Built here, not inside the edit, because an edit can run again later over a newer book.
         val vault = CreatedVault(
@@ -179,7 +193,7 @@ class CreateWalletDraft(
             hasMockKey = ready.keys.any { it.isMock },
             keyIds = ready.keys.map { it.id },
         )
-        return add(vault) { vaultName(it) }.also { made = it }
+        return VaultCreate.Made(add(vault) { vaultName(it) }.also { made = it })
     }
 
     /**

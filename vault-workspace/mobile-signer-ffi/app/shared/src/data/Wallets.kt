@@ -624,6 +624,18 @@ class Wallets internal constructor(
     fun ownKeys(): List<SavedKey> = listed.mapNotNull { it.session.ownKey() }
 
     /**
+     * The first phone key among [keys] that the phone does not hold, or null. A wallet made from such a key would outlive it, so every
+     * create asks this first. A device's key of the same words is not one. Asks the store and tries every owed save once more
+     * ([saveOwed]). A store that cannot answer now has proved nothing, so no phone key counts as held then. Never prompts.
+     */
+    fun notKept(keys: List<SavedKey>): OpenWallet? {
+        val picked = listed.filter { w -> keys.any { it.id == w.session.ownKey()?.id } }
+        if (picked.isEmpty()) return null
+        val answered = saveOwed()
+        return picked.firstOrNull { !answered || !it.session.keptOnPhone }
+    }
+
+    /**
      * Every phone key and every key [book] saves, or null while one could be missing: [book] cannot be judged, or a place did not open.
      * Unlike [KeyringStore.keys] it keeps a phone key whose fingerprint a saved key shares, because that one may be at another account.
      */
@@ -633,20 +645,28 @@ class Wallets internal constructor(
     /**
      * Called when the app returns and whenever the gate reads the phone's lock again ([lockPresent]). While the lock is gone, every wallet
      * with a saved copy owes a save, because removing the lock deletes or invalidates the key that copy is sealed to, and nothing is
-     * written: no key can be made without the lock. With the lock, each session repeats its own failed save, after a probe that finds a
-     * copy without a working key marks every saved wallet too, for a lock removed and set again while the app was away. True while a save is
-     * still owed, so the caller tries again shortly.
+     * written: no key can be made without the lock. With the lock, every owed save is tried ([saveOwed]). True while one is still owed or
+     * the store could not answer, so the caller tries again shortly.
      */
     fun lockRead(lockPresent: Boolean): Boolean {
         if (!lockPresent) {
             all.forEach { it.session.saveAgainLater() }
             return false
         }
-        if (all.any { it.session.saved == SaveState.Saved } && shelf.store(Place.FIRST).probe() == StoreProbe.KeyGone) {
-            all.forEach { it.session.saveAgainLater() }
-        }
+        val answered = saveOwed()
+        return savesPending || !answered
+    }
+
+    /**
+     * Repeats each session's failed save. First marks every saved wallet when the store holds no copy that opens, for a lock removed and
+     * set again unseen: Android then keeps the files without their key (KeyGone), and iOS deletes the items (Empty). All of them at once,
+     * because the probe speaks for the whole store and answers Present again after the first save. False when the store could not answer.
+     */
+    private fun saveOwed(): Boolean {
+        val probe = if (all.any { it.session.saved == SaveState.Saved }) shelf.store(Place.FIRST).probe() else null
+        if (probe == StoreProbe.KeyGone || probe == StoreProbe.Empty) all.forEach { it.session.saveAgainLater() }
         all.forEach { it.session.flushPendingSave() }
-        return savesPending
+        return probe !is StoreProbe.Unavailable
     }
 
     /** Whether a wallet owes a save that failed. State, so the gate can try again when one fails. */
