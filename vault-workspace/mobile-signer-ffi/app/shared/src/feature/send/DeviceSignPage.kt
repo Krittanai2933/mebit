@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mebit.app.ScanSettingsButton
 import com.mebit.app.data.ANSWER_REFUSED_LINE
 import com.mebit.app.data.AnswerRefused
 import com.mebit.app.data.BAD_ANSWER_NOTE
@@ -50,6 +51,8 @@ import com.mebit.app.data.REGISTRATION_DECLINED_LINE
 import com.mebit.app.data.REGISTRATION_DECLINED_NOTE
 import com.mebit.app.data.SEVERAL_DEVICES_LINE
 import com.mebit.app.data.SEVERAL_DEVICES_NOTE
+import com.mebit.app.data.ScanBlock
+import com.mebit.app.data.ScanBlocked
 import com.mebit.app.data.SeveralDevices
 import com.mebit.app.data.cannotRegisterLine
 import com.mebit.app.data.fingerprintGroups
@@ -99,9 +102,24 @@ import com.mebit.app.ui.theme.amountFontFamily
  * How signing on the device went wrong: 5.3.2.1's refusal, 5.3.3.1's lost link, no device to reach, or a device that holds another key, and
  * the states of the approved proposal boards: several devices of the kind in range, a device not ready before it showed anything, an answer
  * mebit refused, a declined registration, and a Jade that cannot register the wallet. [OtherNetwork] is a Jade pinned to the other
- * network at its first unlock, which no board draws yet (awaiting design review).
+ * network at its first unlock, which no board draws yet (awaiting design review). One with a [block] is a search the phone did not allow.
  */
-internal enum class DeviceFailure { Rejected, Lost, WrongKey, NotFound, BluetoothOff, Several, NotReady, BadAnswer, RegistrationDeclined, RegistrationRefused, OtherNetwork }
+internal enum class DeviceFailure(val block: ScanBlock? = null) {
+    Rejected,
+    Lost,
+    WrongKey,
+    NotFound,
+    BluetoothOff,
+    Several,
+    NotReady,
+    BadAnswer,
+    RegistrationDeclined,
+    RegistrationRefused,
+    OtherNetwork,
+    BluetoothDenied(ScanBlock.BluetoothDenied),
+    LocationDenied(ScanBlock.LocationDenied),
+    LocationOff(ScanBlock.LocationOff),
+}
 
 /** How far a device signature got, which decides what a refusal means: nothing shown yet, the Jade's registration screen, or the payment. */
 internal enum class SignStep { Connecting, Registering, Showing }
@@ -167,7 +185,13 @@ internal fun deviceFailure(error: Throwable, at: SignStep): DeviceFailure = when
     is SeveralDevices -> DeviceFailure.Several
     is BleException.WrongKey, is BleException.WrongDevice -> DeviceFailure.WrongKey
     is BleException.NotFound -> DeviceFailure.NotFound
-    is BleException.BluetoothOff, is BleException.PermissionDenied, is BleException.Unsupported -> DeviceFailure.BluetoothOff
+    is BleException.BluetoothOff, is BleException.Unsupported -> DeviceFailure.BluetoothOff
+    is BleException.PermissionDenied -> DeviceFailure.BluetoothDenied
+    is ScanBlocked -> when (error.block) {
+        ScanBlock.BluetoothDenied -> DeviceFailure.BluetoothDenied
+        ScanBlock.LocationDenied -> DeviceFailure.LocationDenied
+        ScanBlock.LocationOff -> DeviceFailure.LocationOff
+    }
     else -> DeviceFailure.Lost
 }
 
@@ -212,6 +236,8 @@ internal fun deviceFailureText(failure: DeviceFailure, word: String, registratio
     DeviceFailure.RegistrationDeclined -> DeviceFailureText("ยังไม่ได้ลงทะเบียน Wallet", REGISTRATION_DECLINED_LINE, "ปฏิเสธ", null, REGISTRATION_DECLINED_NOTE)
     DeviceFailure.RegistrationRefused -> DeviceFailureText("ลงทะเบียนบน Jade ไม่ได้", cannotRegisterLine(registrationName), "ไม่ได้", null, CANNOT_REGISTER_NOTE)
     DeviceFailure.OtherNetwork -> DeviceFailureText("Jade ใช้กับเครือข่ายนี้ไม่ได้", "Jade เครื่องนี้ผูกกับอีกเครือข่ายตั้งแต่ปลดล็อกครั้งแรก", "ไม่ได้", null, NOT_READY_NOTE)
+    DeviceFailure.BluetoothDenied, DeviceFailure.LocationDenied, DeviceFailure.LocationOff ->
+        checkNotNull(failure.block).let { DeviceFailureText(it.title, it.message, "ไม่ได้", null, NOT_READY_NOTE) }
 }
 
 /**
@@ -351,6 +377,7 @@ internal fun DeviceSignPage(
             stage == SignStage.Registering && registration != null -> RegistrationCard(registration, word)
             review != null -> MatchCard(review, changeTo, BtcUnit.Btc)
         }
+        failed?.failure?.block?.let { ScanSettingsButton(it) }
         below()
     }
 }
