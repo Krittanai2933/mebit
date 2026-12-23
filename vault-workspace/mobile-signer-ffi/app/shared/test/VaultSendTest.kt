@@ -483,15 +483,16 @@ class VaultSendTest {
     }
 
     @Test
-    fun aDamagedGuardFileOffersTheClearAtOnceAndAClearLeavesADamagedLineForTheOtherWallets() {
+    fun aDamagedGuardFileOffersTheClearAtOnceAndAClearLeavesItDamagedForEveryOtherWallet() {
         val file = FakePlainFile().apply { text = "not a guard file" }
         val send = Rust().send(PendingPayments(file))
         send.load()
         assertEquals(DamagedGuard, send.guard)
         assertTrue(send.clearOffered())
-        assertTrue(send.clearGuard(listOf("0badc0de")))
+        assertTrue(send.clearGuard())
         assertNull(send.guard)
-        assertEquals("0badc0de damaged\n", file.text)
+        assertTrue(send.prepare(), "this wallet pays again")
+        assertEquals(DamagedGuard, file.guardOf("0badc0de"), "a several-key wallet deleted before the clear, once it is back")
     }
 
     @Test

@@ -349,12 +349,11 @@ class VaultSend internal constructor(
 
     /**
      * The user checked the explorer and found no such transaction: drops the guard here and in the file, so a payment can start. A damaged
-     * file gives way to a damaged line for each of [others], the guard keys of the phone's other several-key wallets, since any of them may
-     * have a payment out. False, with the guard kept, when the phone could not drop it.
+     * file stays damaged for every other several-key wallet, since any of them may have a payment out. False, with the guard kept, when the phone could not drop it.
      */
-    fun clearGuard(others: List<String>): Boolean = synchronized(lock) {
+    fun clearGuard(): Boolean = synchronized(lock) {
         val pending = guard ?: return@synchronized true
-        if (!guards.settle(guardKey, pending, others)) return@synchronized false
+        if (!guards.settle(guardKey, pending)) return@synchronized false
         guard = null
         true
     }

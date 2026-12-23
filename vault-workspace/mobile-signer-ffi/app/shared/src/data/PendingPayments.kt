@@ -16,7 +16,7 @@ sealed interface Claim {
     /** The wallet already has a guard on the phone, [earlier], which stays. That payment may be out, so this one must not go. */
     class Taken(val earlier: UnconfirmedSend) : Claim
 
-    /** The file is on the phone but cannot be read or decoded, or holds this wallet's "damaged" line ([DamagedGuard]), so this wallet may have a payment out and this one must not go. Nothing is written. */
+    /** The file is on the phone but cannot be read or decoded, or was once and this wallet's user has not cleared that ([DamagedGuard]), so this wallet may have a payment out and this one must not go. Nothing is written. */
     data object Damaged : Claim
 
     /** There is no file to keep the guard in, or the write failed, so the phone may not hold the guard and the payment must not go. */
@@ -47,38 +47,45 @@ sealed interface Swap {
  * The file holds one line per wallet, "fingerprint txid seconds" or "fingerprint txid seconds hex", and a newline, the txid empty or
  * 64 lowercase hex, and the hex a transaction whose txid is the line's ([txidOf]). A replacement's line ([swap]) adds the txids it
  * replaces, "fingerprint txid seconds hex replaced,replaced", each 64 lowercase hex, distinct and not the line's own, and "cancel"
- * after them once its chain holds a cancel. "fingerprint damaged" is a wallet whose user has not cleared a damaged file that
- * another wallet's user cleared, so it is [DamagedGuard] for that wallet alone. A file that cannot be read, or holds anything
- * else, is damaged. It may hide any wallet's guard, so it is [DamagedGuard] for every wallet, refuses every claim, and only a
- * user's clear replaces it ([settle]). A build before the "damaged" line reads the line as a damaged file, which refuses every claim.
+ * after them once its chain holds a cancel. A file that cannot be read, or holds anything else, is damaged. It may hide any
+ * wallet's guard, so it is [DamagedGuard] for every wallet, refuses every claim, and only a user's clear replaces it ([settle]).
+ * One user's clear speaks for one wallet, and the lost guard may be of a wallet deleted since, which no list on the phone names. So
+ * the new file starts with "* damaged", which is [DamagedGuard] for every wallet but those with a "fingerprint cleared" line, a wallet
+ * made or imported later included. It stays for good, because nothing can say which guards were lost. "fingerprint damaged" is what an
+ * earlier build wrote for each wallet it knew of. A build before "* damaged" reads the file as damaged, which refuses every claim.
  * Only a wallet's own settle deletes its guard, never a forget of the wallet, so the same words imported again still refuse until
  * that payment settles.
  */
 class PendingPayments internal constructor(private val file: PlainFile?) {
-    /** The guard of the wallet [fingerprint]: null when it has none or there is no [file], and [DamagedGuard] while the file is damaged or holds its "damaged" line. */
+    /** The guard of the wallet [fingerprint]: null when it has none or there is no [file], and [DamagedGuard] while the file is damaged, or was and this wallet is not cleared. */
     fun of(fingerprint: String): Unsettled? = synchronized(guardLock) {
         val f = file ?: return@synchronized null
         val guards = f.guards() ?: return@synchronized DamagedGuard
-        guards[fingerprint]
+        guards.of(fingerprint)
     }
 
     /** Writes [send] as the guard of [fingerprint], unless that wallet already has one, or the file is damaged or cannot take it. */
     fun claim(fingerprint: String, send: UnconfirmedSend): Claim = synchronized(guardLock) {
         val f = file ?: return@synchronized Claim.NotSaved
         val guards = f.guards() ?: return@synchronized Claim.Damaged
-        guards[fingerprint]?.let { return@synchronized if (it is UnconfirmedSend) Claim.Taken(it) else Claim.Damaged }
-        val written = FINGERPRINT.matches(fingerprint) && send.writable() && f.write(encode(guards + (fingerprint to send)))
-        if (written) Claim.Written else Claim.NotSaved
+        guards.of(fingerprint)?.let { return@synchronized if (it is UnconfirmedSend) Claim.Taken(it) else Claim.Damaged }
+        if (f.add(guards, fingerprint, send)) Claim.Written else Claim.NotSaved
     }
 
     /**
      * Whether the file holds [send] for [fingerprint] now, written by this call or by an earlier move that the record's save did not
      * follow. A damaged file, one that cannot take it, or another payment of that wallet in the file all leave it in the record alone.
+     * A file that was damaged takes it for a wallet not cleared too, unlike a [claim]: it is an older payment, not a new one, and once it
+     * settles the wallet is [DamagedGuard] again.
      */
-    fun moved(fingerprint: String, send: UnconfirmedSend): Boolean = when (val claim = claim(fingerprint, send)) {
-        Claim.Written -> true
-        is Claim.Taken -> claim.earlier.txid == send.txid
-        Claim.Damaged, Claim.NotSaved -> false
+    fun moved(fingerprint: String, send: UnconfirmedSend): Boolean = synchronized(guardLock) {
+        val f = file ?: return@synchronized false
+        val guards = f.guards() ?: return@synchronized false
+        when (val held = guards.lines[fingerprint]) {
+            null -> f.add(guards, fingerprint, send)
+            is UnconfirmedSend -> held.txid == send.txid
+            DamagedGuard -> false
+        }
     }
 
     /**
@@ -90,10 +97,10 @@ class PendingPayments internal constructor(private val file: PlainFile?) {
     fun swap(fingerprint: String, earlier: UnconfirmedSend, next: UnconfirmedSend): Swap = synchronized(guardLock) {
         val f = file ?: return@synchronized Swap.NotSaved
         val guards = f.guards() ?: return@synchronized Swap.Changed(DamagedGuard)
-        val now = guards[fingerprint]
+        val now = guards.of(fingerprint)
         if (now !is UnconfirmedSend || now.txid != earlier.txid) return@synchronized Swap.Changed(now)
         val follows = next.hex != null && next.replaces == earlier.replaces + earlier.txid && (next.holdsCancel || !earlier.holdsCancel)
-        if (follows && next.writable() && f.write(encode(guards + (fingerprint to next)))) Swap.Written else Swap.NotSaved
+        if (follows && next.writable() && f.write(encode(guards.copy(lines = guards.lines + (fingerprint to next))))) Swap.Written else Swap.NotSaved
     }
 
     /**
@@ -104,7 +111,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) {
      */
     fun <T> repost(fingerprint: String, guard: UnconfirmedSend, post: (hex: String) -> T): T? {
         val hex = synchronized(guardLock) {
-            (file?.guards()?.get(fingerprint) as? UnconfirmedSend)?.takeIf { it.txid == guard.txid }?.hex?.also { reposting += guard.txid }
+            (file?.guards()?.of(fingerprint) as? UnconfirmedSend)?.takeIf { it.txid == guard.txid }?.hex?.also { reposting += guard.txid }
         } ?: return null
         try {
             return post(hex)
@@ -115,25 +122,24 @@ class PendingPayments internal constructor(private val file: PlainFile?) {
 
     /**
      * Drops [guard] while the file still holds it: a payment's line while it still names that txid, so a late settle never drops a
-     * newer payment's guard, and the wallet's "damaged" line or a damaged file while it is still damaged, so a late clear never drops
-     * a file that reads again. A damaged file gives way to a "damaged" line for each of [others], the phone's other wallets, because
-     * one user's clear speaks for one wallet and any of them may have a payment out. With [others] null the damaged file stays.
-     * False, dropping nothing, while a [repost] of that payment runs in this process, or while [others] is null. False too when the
-     * write or the delete that drops it failed, so the guard may still be on the phone and the screen says the clear could not finish.
+     * newer payment's guard, and [DamagedGuard] while the wallet still has it, so a late clear never drops a file that reads again. A
+     * damaged file gives way to one that stays damaged for every other wallet, because one user's clear speaks for one wallet.
+     * False, dropping nothing, while a [repost] of that payment runs in this process. False too when the write or the delete that
+     * drops it failed, so the guard may still be on the phone and the screen says the clear could not finish.
      */
-    fun settle(fingerprint: String, guard: Unsettled, others: List<String>? = emptyList()): Boolean = synchronized(guardLock) {
+    fun settle(fingerprint: String, guard: Unsettled): Boolean = synchronized(guardLock) {
         val f = file ?: return@synchronized true
         val guards = f.guards()
         when (guard) {
             DamagedGuard -> when {
-                guards == null -> others != null && f.keep(others.associateWith { DamagedGuard })
-                guards[fingerprint] == DamagedGuard -> f.keep(guards - fingerprint)
+                guards == null -> f.keep(Guards(cleared = setOf(fingerprint)))
+                guards.of(fingerprint) == DamagedGuard -> f.keep(Guards(guards.lines - fingerprint, guards.cleared?.plus(fingerprint)))
                 else -> true
             }
             is UnconfirmedSend -> {
                 if (guard.txid in reposting) return@synchronized false
-                if (guards == null || (guards[fingerprint] as? UnconfirmedSend)?.txid != guard.txid) return@synchronized true
-                f.keep(guards - fingerprint)
+                if (guards == null || (guards.of(fingerprint) as? UnconfirmedSend)?.txid != guard.txid) return@synchronized true
+                f.keep(guards.copy(lines = guards.lines - fingerprint))
             }
         }
     }
@@ -150,12 +156,26 @@ private val TXID = Regex("(?:[0-9a-f]{64})?")
 private val REPLACED = Regex("[0-9a-f]{64}")
 private const val CANCEL_MARK = "cancel"
 private const val DAMAGED_MARK = "damaged"
+private const val CLEARED_MARK = "cleared"
+private const val EVERY_WALLET = "*"
+
+/**
+ * What a guard file that reads holds: each wallet's own line, and in a file that replaced a damaged one the wallets whose user [cleared]
+ * the damage. [cleared] is null in a file that was never damaged.
+ */
+private data class Guards(val lines: Map<String, Unsettled> = emptyMap(), val cleared: Set<String>? = null) {
+    fun of(fingerprint: String): Unsettled? = lines[fingerprint] ?: DamagedGuard.takeIf { cleared != null && fingerprint !in cleared }
+}
 
 /** The guards the file holds, or null when it is damaged: there but unreadable, or holding text [encode] never writes. */
-private fun PlainFile.guards(): Map<String, Unsettled>? = read()?.let(::decode)
+private fun PlainFile.guards(): Guards? = read()?.let(::decode)
 
-/** Writes [guards] as the whole file, or deletes it when none is left. */
-private fun PlainFile.keep(guards: Map<String, Unsettled>): Boolean = if (guards.isEmpty()) delete() else write(encode(guards))
+/** Writes [guards] as the whole file, or deletes it when it would say nothing. */
+private fun PlainFile.keep(guards: Guards): Boolean = if (guards == Guards()) delete() else write(encode(guards))
+
+/** Writes [guards] with [send] as the line of [fingerprint]. False when the file cannot hold it or the write failed. */
+private fun PlainFile.add(guards: Guards, fingerprint: String, send: UnconfirmedSend): Boolean =
+    FINGERPRINT.matches(fingerprint) && send.writable() && write(encode(guards.copy(lines = guards.lines + (fingerprint to send))))
 
 /**
  * Whether [encode] writes this guard so that [decode] reads it back the same. That needs the txid's shape, bytes that are its own
@@ -166,21 +186,32 @@ private fun UnconfirmedSend.writable(): Boolean =
         (replaces.isEmpty() || hex != null && replaces.all(REPLACED::matches) && replaces.toSet().size == replaces.size && txid !in replaces) &&
         (!holdsCancel || replaces.isNotEmpty())
 
-private fun encode(guards: Map<String, Unsettled>): String = guards.entries.joinToString("") { (fingerprint, guard) ->
-    val fields = when (guard) {
-        DamagedGuard -> listOf(DAMAGED_MARK)
-        is UnconfirmedSend -> listOfNotNull(guard.txid, "${guard.sinceSeconds}", guard.hex, guard.replaces.joinToString(",").ifEmpty { null }, CANCEL_MARK.takeIf { guard.holdsCancel })
+private fun encode(guards: Guards): String {
+    val damage = guards.cleared?.let { cleared -> listOf(listOf(EVERY_WALLET, DAMAGED_MARK)) + cleared.map { listOf(it, CLEARED_MARK) } }.orEmpty()
+    val lines = guards.lines.map { (fingerprint, guard) ->
+        listOf(fingerprint) + when (guard) {
+            DamagedGuard -> listOf(DAMAGED_MARK)
+            is UnconfirmedSend -> listOfNotNull(guard.txid, "${guard.sinceSeconds}", guard.hex, guard.replaces.joinToString(",").ifEmpty { null }, CANCEL_MARK.takeIf { guard.holdsCancel })
+        }
     }
-    (listOf(fingerprint) + fields).joinToString(" ") + "\n"
+    return (damage + lines).joinToString("") { it.joinToString(" ") + "\n" }
 }
 
 /** The guards [text] holds, or null when it is anything [encode] never writes. */
-private fun decode(text: String): Map<String, Unsettled>? {
+private fun decode(text: String): Guards? {
     if (text.isNotEmpty() && !text.endsWith('\n')) return null
+    val lines = text.split('\n').dropLast(1)
+    val wasDamaged = lines.firstOrNull() == "$EVERY_WALLET $DAMAGED_MARK"
+    val cleared = LinkedHashSet<String>()
     val guards = LinkedHashMap<String, Unsettled>()
-    for (line in text.split('\n').dropLast(1)) {
+    for (line in if (wasDamaged) lines.drop(1) else lines) {
         val fields = line.split(' ')
-        if (!FINGERPRINT.matches(fields[0]) || fields[0] in guards) return null
+        if (!FINGERPRINT.matches(fields[0])) return null
+        if (fields.size == 2 && fields[1] == CLEARED_MARK) {
+            if (!wasDamaged || !cleared.add(fields[0])) return null
+            continue
+        }
+        if (fields[0] in guards) return null
         if (fields.size == 2 && fields[1] == DAMAGED_MARK) {
             guards[fields[0]] = DamagedGuard
             continue
@@ -193,7 +224,7 @@ private fun decode(text: String): Map<String, Unsettled>? {
         if (!send.writable()) return null
         guards[fields[0]] = send
     }
-    return guards
+    return Guards(guards, cleared.takeIf { wasDamaged })
 }
 
 /**

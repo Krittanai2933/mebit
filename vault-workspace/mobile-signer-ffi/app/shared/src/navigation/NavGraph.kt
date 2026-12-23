@@ -88,7 +88,6 @@ import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultRemoval
 import com.mebit.app.data.VaultSend
 import com.mebit.app.data.keySigners
-import com.mebit.app.data.vaultGuardKey
 import com.mebit.app.data.Wallets
 import com.mebit.app.data.addRefusalLine
 import com.mebit.app.data.ownKey
@@ -250,9 +249,9 @@ internal fun MebitNavHost(
         KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = pairings, openLink = openLink)
     }
     val singleSigs = remember(vaults, wallets) {
-        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, payments = wallets.payments, guardKeys = wallets::guardKeys)
+        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, payments = wallets.payments)
     }
-    val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, wallets::guardKeys, openLink = openLink, scan = scan) }
+    val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, openLink = openLink, scan = scan) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
     val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults) }
@@ -1251,7 +1250,6 @@ internal fun MebitNavHost(
                         send = vaultSend,
                         quotes = quotes,
                         confirmRepost = confirmRepost,
-                        otherGuardKeys = { vaultDraft.created.filter { it.address != vaultSend?.vault?.address }.map(::vaultGuardKey) },
                         onReview = { navigate(MovieRoute.M2CollectSignatures) },
                         onReceive = { vaultSend?.vault?.let { openReceive(WalletChoice.Vault(it)) } },
                         onBack = onBack,

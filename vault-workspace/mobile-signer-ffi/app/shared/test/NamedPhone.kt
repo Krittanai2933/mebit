@@ -15,8 +15,10 @@ import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
 import com.mebit.ffi.signer.WalletShape
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -34,7 +36,8 @@ private fun fakeKey(words: List<String>, passphrase: String) =
 /** Address 0 of a descriptor: another address for every other descriptor, so a rename that touched one shows. */
 private fun fakeDescribe(descriptor: String, network: KeyNetwork) = WalletShape(1u, emptyList(), "addr0-${network.name}-" + descriptor.hashCode().toUInt(), 141uL)
 
-private fun fakeReview(psbt: String) = SpendReview(psbt, "d".repeat(64), listOf(SpendOutput("tb1qdest", 10_000uL)), 39_500uL, 500uL, emptyList(), 1u)
+private fun fakeReview(psbt: String, txid: String = "d".repeat(64), signed: List<String> = emptyList()) =
+    SpendReview(psbt, txid, listOf(SpendOutput("tb1qdest", 10_000uL)), 39_500uL, 500uL, signed, 1u)
 
 /**
  * A phone whose secret store, saved book, guard files and pairings outlive the process. [open] starts the app on them, past the owner
@@ -66,12 +69,26 @@ internal class NamedApp(private val phone: NamedPhone) {
     /** The words the next Create makes. */
     var nextWords = wordsOfKey(90)
 
+    /** The payment the next signature makes, whichever wallet signs it. */
+    var next = SIGNED_TXID to SIGNED_HEX
+
+    /** What the node answers a post. */
+    var post: (txid: String) -> HotSendResult = { HotSendResult(it) }
+
+    /** Every txid that reached the node, in order. */
+    val posts = mutableListOf<String>()
+
+    private fun signed(fee: ULong = 500uL) = PreparedSend(next.first, next.second, fee, 10_000uL)
+
     private val core = DescribedCore(
         snapshot = { _, n -> HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
         history = { _, _ -> emptyList() },
         draft = { _, _, _, _, _ -> fakeReview("unsigned") },
-        finish = { _, _, _, _ -> PreparedSend(SIGNED_TXID, SIGNED_HEX, 500uL, 10_000uL) },
-        postHex = { _, _, _ -> HotSendResult(SIGNED_TXID) },
+        finish = { _, _, _, _ -> signed() },
+        postHex = { _, _, txid ->
+            posts += txid
+            post(txid)
+        },
         lastReceive = { _, _ -> "tb1qoffline" },
     )
 
@@ -83,7 +100,6 @@ internal class NamedApp(private val phone: NamedPhone) {
         forgetScans = {},
         newKey = { p, _, _ -> fakeKey(nextWords, p) },
         restoreKey = { w, p, _, _ -> fakeKey(w, p) },
-        bookGuardKeys = { book.guardKeys() },
         bookHardware = { book.current.hardware },
         bookKeyName = { book.current.phoneKeyNames[it] },
         bookAnswersAppLock = { book.answersAppLock() },
@@ -95,13 +111,13 @@ internal class NamedApp(private val phone: NamedPhone) {
         book,
         phoneKeys = { wallets.listed },
         payments = wallets.payments,
-        guardKeys = wallets::guardKeys,
         describe = ::fakeDescribe,
         core = core,
         nowSeconds = { 1_000L },
-        prepareAtRate = { _, _, _, _, _, amount, rate -> PreparedSend(SIGNED_TXID, SIGNED_HEX, rate * 141uL, amount) },
+        prepareAtRate = { _, _, _, _, _, _, rate -> signed(rate * 141uL) },
+        bumpAtRate = { _, _, _, _, _, rate -> signed(rate * 141uL) },
     )
-    val hardware = HardwareWallets(book, phone.pairings, wallets.payments, wallets::guardKeys, describe = ::fakeDescribe, core = core, nowSeconds = { 1_000L })
+    val hardware = HardwareWallets(book, phone.pairings, wallets.payments, openLink = { device }, describe = ::fakeDescribe, core = core, nowSeconds = { 1_000L })
     val vaults = VaultDraft(book)
     val names = Names(book, wallets)
 
@@ -165,6 +181,48 @@ internal class NamedApp(private val phone: NamedPhone) {
     }
 
     fun fingerprintAt(key: NameTarget.PhoneKey): String = wallets.at(key.place).session.fingerprint
+
+    /** One 5.1 to 5.6 of [vault], as NavGraph makes one each time it opens. Rust reads the wallet the book holds, and each row signs as itself. */
+    fun vaultSend(vault: CreatedVault): VaultSend = VaultSend(
+        vault,
+        wallets.vaultPayments,
+        KeyNetwork.TEST,
+        nowSeconds = { 1_000L },
+        worker = EmptyCoroutineContext,
+        core = DescribedCore(
+            describe = { _, _ -> WalletShape(vault.m.toUByte(), vault.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
+            snapshot = { _, n -> HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
+            draft = { _, _, _, _, _ -> fakeReview("", next.first) },
+            signWithWords = { _, _, psbt, txid, words, _ -> "$psbt ${words.single()}".trim().let { fakeReview(it, txid, it.split(" ")) } },
+            finish = { _, _, _, _ -> signed() },
+            postHex = { _, _, txid ->
+                posts += txid
+                post(txid)
+            },
+        ),
+    )
+
+    /** Pays from [wallet] as Send, Review and the device do. True when the node took it. */
+    suspend fun pay(wallet: HardwareWallet): Boolean {
+        device = FakeDeviceLink(wallet.fingerprint, sign = { _, psbt, txid -> fakeReview("$psbt signed", txid, listOf(wallet.fingerprint)) })
+        val chain = hardware.chain(wallet).apply { refresh() }
+        return chain.draft("tb1qdest", 10_000L, 5L) && chain.sign(JADE_FOUND, NO_CODES, NO_STEPS) && chain.post()
+    }
+
+    suspend fun pay(wallet: SingleSigRecord): Boolean {
+        val chain = singleSigs.chain(wallet).apply { refresh() }
+        return chain.prepare(10_000L, 5L, "tb1qdest") && chain.post()
+    }
+
+    suspend fun pay(vault: CreatedVault): Boolean {
+        val send = vaultSend(vault)
+        send.draft.destination = "tb1qdest"
+        send.draft.setAmountInSats(10_000)
+        return send.prepare() && (0 until vault.m).all { i -> send.sign(KeySigner.Phone(i, listOf(vault.keyFingerprints[i].lowercase()), "")) { true } } && send.broadcast()
+    }
+
+    /** The guard keys of the book's one-key wallets. */
+    fun guardKeys(): List<String> = singleSigs.all.map { it.guardKey } + hardware.all.map { it.guardKey }
 
     /** The names of the lists of wallets, the Wallet list's and the รับ/ส่ง chooser's, in their order. */
     fun walletNames(): List<String> = walletChoices(singleSigs.all, hardware.all, vaults.created).map {

@@ -108,7 +108,6 @@ class SingleSigWallets internal constructor(
     private val book: SavedVaults,
     private val phoneKeys: () -> List<OpenWallet>,
     private val payments: PendingPayments = PendingPayments(null),
-    private val guardKeys: () -> List<String>? = { emptyList() },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     private val core: DescribedCore = DescribedCore(),
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
@@ -138,7 +137,6 @@ class SingleSigWallets internal constructor(
             saved = { all.find { it.descriptor == descriptor } },
             keyLink = { keyLink(wallet) },
             payments = payments,
-            others = { guardKeys()?.minus(wallet.guardKey) },
             core = core,
             nowSeconds = nowSeconds,
             io = io,
@@ -199,7 +197,6 @@ class PhoneSingleSigChain internal constructor(
     wallet: SingleSigRecord,
     private val keyLink: () -> PhoneKeyLink,
     private val payments: PendingPayments,
-    private val others: () -> List<String>?,
     private val core: DescribedCore = DescribedCore(),
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     private val io: CoroutineDispatcher = Dispatchers.Default,
@@ -546,9 +543,9 @@ class PhoneSingleSigChain internal constructor(
         if ((payments.of(wallet.fingerprint) as? UnconfirmedSend)?.txid == guard.txid) wallet.fingerprint else wallet.guardKey
 
     /** Drops [guard] from this wallet's line and from the key's, whichever holds it. A settle of a line that does not hold it changes nothing. */
-    private fun settle(guard: Unsettled): Boolean = payments.settle(wallet.guardKey, guard, others()) && when (guard) {
+    private fun settle(guard: Unsettled): Boolean = payments.settle(wallet.guardKey, guard) && when (guard) {
         is UnconfirmedSend -> keySession?.clearUnconfirmedSend(guard) ?: payments.settle(wallet.fingerprint, guard)
-        DamagedGuard -> payments.settle(wallet.fingerprint, guard, others())
+        DamagedGuard -> payments.settle(wallet.fingerprint, guard)
     }
 
     /** Forgets [guard] here, then takes the other guard the phone may still hold for this wallet. */
