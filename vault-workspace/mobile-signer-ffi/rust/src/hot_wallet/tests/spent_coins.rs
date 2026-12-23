@@ -8,6 +8,7 @@ use crate::script::tests::{WithMulti, one_key, two_of_three};
 use crate::spend::SpendReview;
 use crate::spend::tests::{drafted_on, funded};
 use bitcoin::Psbt;
+use std::sync::Arc;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const SECOND: Duration = Duration::from_secs(1);
@@ -352,4 +353,456 @@ fn forgetting_the_scans_frees_no_coin_just_spent() {
     sent(&fake, &fake.send(SOMEONE, 5_000, 2).unwrap());
     fake.store.forget();
     assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+}
+
+/// The app starts again and names `folder`, so what it knows is what the folder holds.
+fn restart(fake: &mut Fake, folder: &Folder) {
+    fake.store = ScanStore::default();
+    fake.store.use_dir(folder.0.clone());
+}
+
+/// The history lists `tx` with `status` on the page of each address whose coin it spends. The coin lists stay behind.
+fn list(fake: &mut Fake, tx: &Transaction, status: &str) {
+    let owner = |coin: &OutPoint| {
+        let listed = |(_, coins): &(&String, &String)| coins.contains(&coin.txid.to_string());
+        fake.utxos.iter().find(listed).unwrap().0.clone()
+    };
+    let spent_coin = |coin: &OutPoint| {
+        let txid = coin.txid.to_string();
+        spent_at(&txid, coin.vout, &owner(coin), 10_000)
+    };
+    let vin: Vec<String> = inputs_of(tx).iter().map(spent_coin).collect();
+    let owners: Vec<String> = inputs_of(tx).iter().map(owner).collect();
+    let txid = tx.compute_txid().to_string();
+    list_row(
+        fake,
+        &owners,
+        &tx_of(&txid, &vin, &[txo(SOMEONE, 5_000)], status),
+    );
+}
+
+/// The history page of each of `addresses` starts with `row`.
+fn list_row(fake: &mut Fake, addresses: &[String], row: &str) {
+    for address in addresses {
+        let page = fake.txs.get(address).or(PROOF.pages.get(address));
+        let page = match page.map_or("[]", String::as_str) {
+            "[]" => format!("[{row}]"),
+            page => page.replacen('[', &format!("[{row},"), 1),
+        };
+        fake.txs.insert(address.clone(), page);
+    }
+}
+
+/// What the app reads before it drops the guard of `tx`, which the history must list.
+fn seen(fake: &Fake, tx: &Transaction) {
+    let txid = tx.compute_txid().to_string();
+    assert!(fake.history().unwrap().iter().any(|row| row.txid == txid));
+}
+
+#[test]
+fn a_restart_inside_the_lag_frees_no_coin_just_spent() {
+    let folder = Folder::new("spent-restart");
+    let mut fake = holding(&[10_000, 8_000]);
+    fake.store.use_dir(folder.0.clone());
+    sent(&fake, &fake.send(SOMEONE, 5_000, 2).unwrap());
+    for _ in 0..3 {
+        restart(&mut fake, &folder);
+        assert_eq!(fake.snapshot("").unwrap().spendable_sats, 8_000);
+        let second = fake.send(SOMEONE, 5_000, 5).unwrap();
+        assert_eq!(coins(&second), [received(1)]);
+        fake.tick(60 * SECOND);
+    }
+    sent(&fake, &fake.send(SOMEONE, 5_000, 5).unwrap());
+    restart(&mut fake, &folder);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+    fake.tick(HOUR - 180 * SECOND);
+    restart(&mut fake, &folder);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 10_000);
+}
+
+#[test]
+fn a_restart_frees_no_coin_a_hardware_or_a_several_key_wallet_just_spent() {
+    for wallet in [one_key(AddressType::NativeSegwit), two_of_three()] {
+        let folder = Folder::new("spent-restart-described");
+        let mut fake = funded(&wallet);
+        fake.store.use_dir(folder.0.clone());
+        let draft = |fake: &Fake, rate| drafted_on(fake, &wallet, Exact(10_000), rate).unwrap();
+        let first = unsigned(&draft(&fake, 2));
+        sent(&fake, &first);
+        restart(&mut fake, &folder);
+        let second = unsigned(&draft(&fake, 9));
+        assert_ne!(coins(&second), coins(&first), "{wallet}");
+    }
+}
+
+// The app drops its guard of an unclear payment once the history lists it, and the user may pay again at once.
+#[test]
+fn an_unclear_payment_that_the_history_lists_keeps_its_coins_also_after_a_restart() {
+    let folder = Folder::new("spent-listed");
+    let mut fake = holding(&[10_000, 8_000, 6_000]);
+    fake.store.use_dir(folder.0.clone());
+    let first = fake.send(SOMEONE, 15_000, 2).unwrap();
+    assert_eq!(coins(&first), [received(0), received(1)]);
+    unclear(&fake, &first);
+    list(&mut fake, &first, MEMPOOL);
+    seen(&fake, &first);
+    for _ in 0..2 {
+        assert_eq!(fake.snapshot("").unwrap().spendable_sats, 6_000);
+        let second = fake.send(SOMEONE, 1_000, 5).unwrap();
+        assert_eq!(coins(&second), [received(2)]);
+        restart(&mut fake, &folder);
+    }
+}
+
+// Nothing here was posted from this phone, as when another holder of the same wallet pays from theirs.
+#[test]
+fn a_payment_only_the_history_knows_keeps_its_coins_from_a_hardware_and_a_several_key_wallet() {
+    let one_key_wallets = AddressType::ALL.map(one_key);
+    for wallet in one_key_wallets.into_iter().chain([two_of_three()]) {
+        let mut fake = funded(&wallet);
+        let draft =
+            |fake: &Fake, rate| unsigned(&drafted_on(fake, &wallet, Exact(10_000), rate).unwrap());
+        let first = draft(&fake, 2);
+        list(&mut fake, &first, MEMPOOL);
+        let rows = described_history(
+            &EsploraSource(&WithMulti(&fake)),
+            &wallet,
+            KeyNetwork::Test,
+            &|| fake.now(),
+            &fake.store,
+        );
+        assert_eq!(rows.unwrap()[0].txid, first.compute_txid().to_string());
+        assert_ne!(coins(&draft(&fake, 9)), coins(&first), "{wallet}");
+    }
+}
+
+// The server still names the block a reorg took, and the app reads the payment as unconfirmed, which drops its guard too.
+#[test]
+fn a_payment_whose_block_a_reorg_took_keeps_its_coins() {
+    let mut fake = holding(&[8_000, 10_000]);
+    let first = fake.send(SOMEONE, 5_000, 2).unwrap();
+    assert_eq!(coins(&first), [received(1)]);
+    unclear(&fake, &first);
+    let tip: u64 = TIP.parse().unwrap();
+    fake.best.insert(tip, BlockHash::from_byte_array([1; 32]));
+    let lost = BlockHash::from_byte_array([2; 32]);
+    let status = format!(r#"{{"confirmed":true,"block_height":{tip},"block_hash":"{lost}"}}"#);
+    list(&mut fake, &first, &status);
+    assert_eq!(fake.history().unwrap()[0].confirmations, 0);
+    let second = fake.send(SOMEONE, 5_000, 5).unwrap();
+    assert_eq!(coins(&second), [received(0)]);
+}
+
+// The network dropped the payment. The server listed it for almost three hours first and never shows its coins as spent.
+#[test]
+fn a_payment_the_history_no_longer_lists_frees_its_coins_an_hour_after_the_last_time_it_did() {
+    let folder = Folder::new("spent-dropped");
+    let mut fake = holding(&[10_000]);
+    fake.store.use_dir(folder.0.clone());
+    let first = fake.send(SOMEONE, 5_000, 2).unwrap();
+    sent(&fake, &first);
+    let before = fake.txs.clone();
+    list(&mut fake, &first, MEMPOOL);
+    for _ in 0..3 {
+        fake.tick(HOUR - SECOND);
+        seen(&fake, &first);
+        assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+    }
+    fake.txs = before;
+    restart(&mut fake, &folder);
+    fake.tick(HOUR - SECOND);
+    fake.history().unwrap();
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+    fake.tick(SECOND);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 10_000);
+}
+
+#[test]
+fn a_history_of_other_peoples_unconfirmed_payments_holds_no_coin_of_the_wallet() {
+    let mut fake = holding(&[10_000, 8_000]);
+    let to_us = tx_json(
+        'a',
+        &[spent_at(&id('b'), 0, SOMEONE, 9_000)],
+        &[txo(&addr(Chain::External, 0), 8_000)],
+        MEMPOOL,
+    );
+    list_row(&mut fake, &[addr(Chain::External, 0)], &to_us);
+    assert_eq!(fake.history().unwrap()[0].txid, id('a'));
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 18_000);
+}
+
+// Esplora names both parts of every coin. A server that leaves one out still gives a history, and the coins it names count.
+#[test]
+fn an_input_the_history_does_not_fully_name_costs_neither_the_rows_nor_the_other_inputs_coin() {
+    let whole = spent_at(&id('1'), 0, &addr(Chain::External, 0), 10_000);
+    for (from, to) in [
+        (r#""vout":0,"#, ""),
+        (r#""vout":0"#, r#""vout":null"#),
+        (r#""vout":0"#, r#""vout":"0""#),
+        (r#""vout":0"#, r#""vout":-1"#),
+        (r#""vout":0"#, r#""vout":4294967296"#),
+        (r#""txid":"#, r#""was":"#),
+        (r#""txid":"1"#, r#""txid":"x"#),
+    ] {
+        let partial = whole.replacen(from, to, 1);
+        assert_ne!(partial, whole);
+        let mut fake = holding(&[10_000, 8_000]);
+        let named = spent_at(&id('2'), 0, &addr(Chain::External, 1), 8_000);
+        let row = tx_json(
+            'c',
+            &[partial.clone(), named],
+            &[txo(SOMEONE, 17_000)],
+            MEMPOOL,
+        );
+        list_row(&mut fake, &[addr(Chain::External, 0)], &row);
+        assert_eq!(fake.history().unwrap()[0].txid, id('c'), "{partial}");
+        assert_eq!(
+            fake.snapshot("").unwrap().spendable_sats,
+            10_000,
+            "{partial}"
+        );
+    }
+}
+
+// After a restart the history may be all the app knows of a payment, and its bump or cancel must still spend its coins.
+#[test]
+fn a_fee_bump_and_a_cancel_of_a_payment_the_history_lists_are_the_ones_made_without_it() {
+    for amount in [Exact(15_000), All] {
+        let untouched = holding(&[10_000, 8_000]);
+        let earlier = untouched.sent(SOMEONE, amount, 1).unwrap().tx;
+        for kind in [Replacement::FeeBump, Replacement::Cancel] {
+            let mut fake = holding(&[10_000, 8_000]);
+            list(&mut fake, &earlier, MEMPOOL);
+            seen(&fake, &earlier);
+            assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+            let next = fake.replace(&earlier, 3, kind).unwrap();
+            assert_eq!(next, untouched.replace(&earlier, 3, kind).unwrap());
+        }
+    }
+}
+
+// The bump added a coin. A history that lags lists the payment it replaced, and then neither payment's coin is free.
+#[test]
+fn a_history_that_still_lists_a_replaced_payment_frees_no_coin_of_its_replacement() {
+    let mut fake = holding(&[10_000, 50_000, 7_000]);
+    fake.utxos.insert(addr(Chain::External, 1), "[]".into());
+    let (earlier, _) = fake.send_all_at(SOMEONE, 1).unwrap();
+    assert_eq!(coins(&earlier), [received(0), received(2)]);
+    list(&mut fake, &earlier, MEMPOOL);
+    fake.fund(&addr(Chain::External, 1), 50_000, '2');
+    let (bump, _) = fake.replace(&earlier, 9, Replacement::FeeBump).unwrap();
+    assert_eq!(coins(&bump), [received(0), received(1), received(2)]);
+    sent(&fake, &bump);
+    seen(&fake, &earlier);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+}
+
+#[test]
+fn a_payment_sent_while_the_clock_was_ahead_holds_its_coins_for_an_hour_of_the_right_clock() {
+    let ahead = 30 * 24 * HOUR;
+    let folder = Folder::new("spent-clock");
+    for restarts in [false, true] {
+        let mut fake = holding(&[10_000]);
+        fake.store.use_dir(folder.0.clone());
+        fake.tick(ahead);
+        sent(&fake, &fake.send(SOMEONE, 5_000, 2).unwrap());
+        *fake.now.lock().unwrap() -= ahead;
+        if restarts {
+            restart(&mut fake, &folder);
+        }
+        assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+        fake.tick(HOUR - SECOND);
+        assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+        fake.tick(SECOND);
+        assert_eq!(fake.snapshot("").unwrap().spendable_sats, 10_000);
+    }
+}
+
+#[test]
+fn a_payment_after_a_forget_is_known_after_a_restart() {
+    let folder = Folder::new("spent-forget");
+    let mut fake = holding(&[10_000, 8_000]);
+    fake.store.use_dir(folder.0.clone());
+    sent(&fake, &fake.send(SOMEONE, 5_000, 2).unwrap());
+    fake.store.forget();
+    assert!(folder.files().is_empty(), "{:?}", folder.files());
+    let second = fake.send(SOMEONE, 5_000, 2).unwrap();
+    assert_eq!(coins(&second), [received(1)]);
+    sent(&fake, &second);
+    restart(&mut fake, &folder);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+}
+
+// The app names another folder when the user switches the network, and the choice it starts with is the last one made.
+#[test]
+fn a_switch_to_another_networks_folder_and_back_frees_no_coin_just_spent() {
+    let (test, main) = (Folder::new("spent-test"), Folder::new("spent-main"));
+    let mut fake = holding(&[10_000, 8_000, 6_000]);
+    fake.store.use_dir(test.0.clone());
+    sent(&fake, &fake.send(SOMEONE, 5_000, 2).unwrap());
+    let posting = fake.send(SOMEONE, 5_000, 2).unwrap();
+    fake.store.use_dir(main.0.clone());
+    sent(&fake, &posting);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 6_000);
+    restart(&mut fake, &main);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 6_000);
+    fake.store.use_dir(test.0.clone());
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 6_000);
+}
+
+// The payment was posted again while the other folder was named, so the first folder's file has its older time.
+#[test]
+fn a_folder_named_again_does_not_take_back_the_later_time_of_a_coin() {
+    let now = Fake::new().now();
+    let (test, main) = (Folder::new("spent-again"), Folder::new("spent-between"));
+    let store = ScanStore::default();
+    store.use_dir(test.0.clone());
+    store.record_spent([received(0)], now);
+    store.use_dir(main.0.clone());
+    store.record_spent([received(0)], now + HOUR / 2);
+    store.use_dir(test.0.clone());
+    assert_eq!(store.spent(now + HOUR), [received(0)].into());
+}
+
+/// The coins the folder names to an app that starts at `now`.
+fn kept(folder: &Folder, now: SystemTime) -> HashSet<OutPoint> {
+    let store = ScanStore::default();
+    store.use_dir(folder.0.clone());
+    store.spent(now)
+}
+
+fn spent_file(folder: &Folder) -> PathBuf {
+    folder.0.join("spent.json")
+}
+
+#[test]
+fn a_spent_file_no_build_of_this_format_wrote_names_no_coin_and_the_next_payment_replaces_it() {
+    let now = Fake::new().now();
+    let folder = Folder::new("spent-damaged");
+    let store = ScanStore::default();
+    store.use_dir(folder.0.clone());
+    store.record_spent([received(0)], now);
+    assert_eq!(kept(&folder, now), [received(0)].into());
+    let good = fs::read_to_string(spent_file(&folder)).unwrap();
+    let edited = |from: &str, to: &str| {
+        let edited = good.replacen(from, to, 1);
+        assert_ne!(edited, good, "{from}");
+        edited.into_bytes()
+    };
+    let seconds = now
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        .to_string();
+    let mut damaged: Vec<Vec<u8>> = (0..good.len())
+        .map(|end| good.as_bytes()[..end].to_vec())
+        .collect();
+    damaged.extend([
+        edited(r#""version":1"#, r#""version":2"#),
+        edited(r#""version":1"#, r#""version":"1""#),
+        edited(r#""version":1"#, r#""format":1"#),
+        edited(":0\"", ":x\""),
+        edited(":0\"", "\""),
+        edited(":0\"", ":4294967296\""),
+        edited(&seconds, "-1"),
+        edited(&seconds, "null"),
+        edited(&seconds, &u64::MAX.to_string()),
+        b"null".to_vec(),
+        b"[]".to_vec(),
+        br#"{"version":1,"spent":[]}"#.to_vec(),
+        vec![0xff; 1_000],
+        vec![b'['; 10_000_000],
+    ]);
+    for text in damaged {
+        let start: String = String::from_utf8_lossy(&text).chars().take(120).collect();
+        fs::write(spent_file(&folder), &text).unwrap();
+        let store = ScanStore::default();
+        store.use_dir(folder.0.clone());
+        assert!(store.spent(now).is_empty(), "{start}");
+        store.record_spent([received(1)], now);
+        assert_eq!(kept(&folder, now), [received(1)].into(), "{start}");
+    }
+}
+
+#[test]
+fn a_coin_whose_hour_is_over_leaves_the_file_at_the_next_read() {
+    let now = Fake::new().now();
+    let folder = Folder::new("spent-expired");
+    let store = ScanStore::default();
+    store.use_dir(folder.0.clone());
+    store.record_spent([received(0)], now);
+    store.record_spent([received(1)], now + SECOND);
+    let named = |coin: OutPoint| {
+        let text = fs::read_to_string(spent_file(&folder)).unwrap();
+        text.contains(&coin.txid.to_string())
+    };
+    assert!(named(received(0)) && named(received(1)));
+    store.spent(now + HOUR);
+    assert!(!named(received(0)) && named(received(1)));
+    assert!(kept(&folder, now + HOUR + SECOND).is_empty());
+    assert!(!named(received(1)));
+}
+
+// A sync holds its wallet's lock while it asks for the spent coins and saves its scan. A deadlock fails at the timeout.
+#[test]
+fn payments_and_reads_at_once_all_end_and_every_coin_is_kept() {
+    let folder = Folder::new("spent-threads");
+    let fake = Arc::new(holding(&[10_000, 8_000]));
+    fake.store.use_dir(folder.0.clone());
+    let now = fake.now();
+    let coin = |thread: usize, n: u32| OutPoint::new(received(thread).txid, 1 + n);
+    let (ended, all) = std::sync::mpsc::channel();
+    for thread in 0..4 {
+        let (fake, ended, dir) = (fake.clone(), ended.clone(), folder.0.clone());
+        std::thread::spawn(move || {
+            for n in 0..50 {
+                fake.store.record_spent([coin(thread, n)], now);
+                match thread {
+                    0 => drop(fake.snapshot("").unwrap()),
+                    1 => drop(fake.history().unwrap()),
+                    2 => fake.store.mark_paid(),
+                    _ => fake.store.use_dir(dir.clone()),
+                }
+                assert!(fake.store.spent(now).contains(&coin(thread, n)));
+            }
+            ended.send(()).unwrap();
+        });
+    }
+    for _ in 0..4 {
+        all.recv_timeout(Duration::from_secs(60))
+            .expect("a thread is stuck");
+    }
+    let every: HashSet<OutPoint> = (0..4)
+        .flat_map(|t| (0..50).map(move |n| coin(t, n)))
+        .collect();
+    assert_eq!(fake.store.spent(now), every);
+    assert_eq!(kept(&folder, now), every);
+}
+
+// Each writes the whole file, so the one that writes last must hold the other's coin.
+#[test]
+fn two_payments_that_end_at_once_are_both_known_after_a_restart() {
+    let folder = Folder::new("spent-both");
+    let now = Fake::new().now();
+    for round in 0..200 {
+        let store = ScanStore::default();
+        store.use_dir(folder.0.clone());
+        let coin = |payment| OutPoint::new(received(payment).txid, round);
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for payment in 0..2 {
+                let (store, start) = (&store, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    store.record_spent([coin(payment)], now);
+                });
+            }
+        });
+        let kept = kept(&folder, now);
+        assert!(
+            kept.contains(&coin(0)) && kept.contains(&coin(1)),
+            "{round}"
+        );
+        store.forget();
+    }
 }
