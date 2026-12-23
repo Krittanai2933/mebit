@@ -13531,7 +13531,8 @@ pub(crate) mod tests {
 
     // The user approved the scan file on the condition that it holds no key, address or amount. A txid or a block
     // hash breaks that condition too, because any explorer turns either into the address, the amount and the
-    // wallet's history.
+    // wallet's history. This is about the scan file alone: the user approved `spent.json`, which names txids, as a second
+    // exception, and `spent_coins::the_spent_file_holds_nothing_but_coins_and_times` checks that one.
     #[test]
     fn the_scan_file_names_no_payment_address_or_amount_the_source_served() {
         let fake = three_used();

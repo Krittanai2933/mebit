@@ -493,6 +493,76 @@ fn a_payment_whose_block_a_reorg_took_keeps_its_coins() {
     assert_eq!(coins(&second), [received(0)]);
 }
 
+// The history says the payment is in a block, which drops the guard too, while the server that lists coins is behind that
+// block. The six newest blocks count, so a payment with six confirmations still holds its coins and one with seven does not.
+#[test]
+fn an_unclear_payment_in_one_of_the_six_newest_blocks_keeps_its_coins() {
+    let tip: u64 = TIP.parse().unwrap();
+    for (height, confirmations, held) in [
+        (tip + 1_000, 1, true),
+        (tip + 1, 1, true),
+        (tip, 1, true),
+        (tip - 1, 2, true),
+        (tip - 5, 6, true),
+        (tip - 6, 7, false),
+        (tip - 7, 8, false),
+    ] {
+        let mut fake = holding(&[8_000, 10_000]);
+        let first = fake.send(SOMEONE, 5_000, 2).unwrap();
+        assert_eq!(coins(&first), [received(1)]);
+        unclear(&fake, &first);
+        list(&mut fake, &first, &in_proof_block(&PROOF.header, height));
+        let rows = fake.history().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.txid == first.compute_txid().to_string());
+        assert_eq!(row.unwrap().confirmations, confirmations, "{height}");
+        let second = fake.send(SOMEONE, 5_000, 5).unwrap();
+        assert_eq!(coins(&second) != coins(&first), held, "{height}");
+    }
+}
+
+#[test]
+fn a_payment_in_a_block_keeps_its_coins_from_a_hardware_and_a_several_key_wallet_after_a_restart() {
+    for wallet in [one_key(AddressType::NativeSegwit), two_of_three()] {
+        let folder = Folder::new("spent-block");
+        let mut fake = funded(&wallet);
+        fake.store.use_dir(folder.0.clone());
+        let draft = |fake: &Fake| unsigned(&drafted_on(fake, &wallet, Exact(10_000), 2).unwrap());
+        let first = draft(&fake);
+        let status = format!(r#"{{"confirmed":true,"block_height":{TIP}}}"#);
+        list(&mut fake, &first, &status);
+        let rows = described_history(
+            &EsploraSource(&WithMulti(&fake)),
+            &wallet,
+            KeyNetwork::Test,
+            &|| fake.now(),
+            &fake.store,
+        );
+        let listed =
+            |row: &HotTx| row.txid == first.compute_txid().to_string() && row.confirmations == 1;
+        assert!(rows.unwrap().iter().any(listed), "{wallet}");
+        restart(&mut fake, &folder);
+        assert_ne!(coins(&draft(&fake)), coins(&first), "{wallet}");
+    }
+}
+
+// The payment gets a block, and its coins are held for an hour from the last time the history had it among the newest six.
+#[test]
+fn a_payment_that_goes_deeper_than_six_blocks_holds_its_coins_an_hour_more_and_no_longer() {
+    let mut fake = holding(&[10_000]);
+    let first = fake.send(SOMEONE, 5_000, 2).unwrap();
+    list(&mut fake, &first, &in_proof_block(&PROOF.header, 100));
+    seen(&fake, &first);
+    fake.tip = "106".into();
+    fake.tick(HOUR - SECOND);
+    seen(&fake, &first);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 0);
+    fake.tick(SECOND);
+    seen(&fake, &first);
+    assert_eq!(fake.snapshot("").unwrap().spendable_sats, 10_000);
+}
+
 // The network dropped the payment. The server listed it for almost three hours first and never shows its coins as spent.
 #[test]
 fn a_payment_the_history_no_longer_lists_frees_its_coins_an_hour_after_the_last_time_it_did() {
@@ -673,6 +743,27 @@ fn kept(folder: &Folder, now: SystemTime) -> HashSet<OutPoint> {
 
 fn spent_file(folder: &Folder) -> PathBuf {
     folder.0.join("spent.json")
+}
+
+// The user approved this file on 23 Dec 2026 knowing that it names txids. Anything more in it, such as an address, an amount
+// or which wallet paid, needs their word again.
+#[test]
+fn the_spent_file_holds_nothing_but_coins_and_times() {
+    let folder = Folder::new("spent-private");
+    let mut fake = holding(&[10_000, 8_000]);
+    fake.store.use_dir(folder.0.clone());
+    let seconds = |fake: &Fake| fake.now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let sent_at = seconds(&fake);
+    sent(&fake, &fake.send(SOMEONE, 5_000, 2).unwrap());
+    fake.tick(120 * SECOND);
+    let listed = fake.send(SOMEONE, 5_000, 2).unwrap();
+    list(&mut fake, &listed, MEMPOOL);
+    seen(&fake, &listed);
+    let text = fs::read_to_string(spent_file(&folder)).unwrap();
+    let file: Value = serde_json::from_str(&text).unwrap();
+    let (first, second) = (received(0).to_string(), received(1).to_string());
+    let coins = serde_json::json!({first: sent_at, second: seconds(&fake)});
+    assert_eq!(file, serde_json::json!({"version": 1, "spent": coins}));
 }
 
 #[test]
