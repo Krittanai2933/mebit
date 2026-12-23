@@ -149,12 +149,12 @@ class NavHostIosTest {
     }
 
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(height: Int = 1_400, content: @Composable () -> Unit) {
-        constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, {
+    private class Screen(height: Int = 1_400, width: Int = 393, fontScale: Float = 1f, content: @Composable () -> Unit) {
+        constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, content = {
             MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
         })
 
-        private val scene = ImageComposeScene(393, height, Density(1f)) {
+        private val scene = ImageComposeScene(width, height, Density(1f, fontScale)) {
             CompositionLocalProvider(LocalResourceReader provides SourceResources, content = content)
         }
 
@@ -208,6 +208,10 @@ class NavHostIosTest {
 
         /** Whether all of [tag]'s element is in view, not scrolled out of the window. */
         fun inView(tag: String): Boolean = node(tag).run { boundsInRoot.height >= size.height - 1 && size.height > 0 }
+
+        /** Whether all of the element that says [text] is in view. */
+        fun textInView(text: String): Boolean =
+            nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }.run { boundsInRoot.height >= size.height - 1 && size.height > 0 }
 
         fun top(tag: String): Float = node(tag).boundsInRoot.top
 
@@ -1232,48 +1236,94 @@ class NavHostIosTest {
         }
     }
 
+    /** A one-key Jade wallet's sign page with a payment ready, whose device [search] finds. */
+    private suspend fun oneKeySignPage(search: Search): @Composable () -> Unit {
+        val core = DescribedCore(
+            snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
+            history = { _, _ -> emptyList() },
+            draft = { _, _, _, _, _ -> reviewed },
+        )
+        val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(null), search.link, core, { 1_000L })
+        chain.refresh()
+        assertTrue(chain.draft("tb1qdestination", 10_000, 2))
+        return { HardwareSignScreen(chain, "Jade ของฉัน", { search.hardware.nearest(WalletKind.JADE) }, false, SendDraft(), { false }, {}, {}, {}) }
+    }
+
+    /** A 2-of-2 wallet's sign page of its Safe 7 with a payment ready, whose device [search] finds. */
+    private suspend fun severalKeySignPage(search: Search): @Composable () -> Unit {
+        val keys = listOf(PUBLIC_FINGERPRINT.uppercase(), "BBBB0000")
+        val vault = CreatedVault("vault_1", "Wallet 1", m = 2, n = 2, CustodyPolicy.PersonalCustody, "tb1qvaultreceive0", bsms = "", keyFingerprints = keys)
+        val send = VaultSend(
+            vault,
+            PendingPayments(null),
+            KeyNetwork.TEST,
+            nowSeconds = { 1_000L },
+            worker = EmptyCoroutineContext,
+            core = DescribedCore(
+                describe = { _, _ -> WalletShape(2u, keys.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
+                draft = { _, _, _, _, _ -> reviewed.copy(needed = 2u) },
+            ),
+            link = search.link,
+        )
+        send.draft.destination = "tb1qdestination"
+        send.draft.setAmountInSats(10_000)
+        assertTrue(send.prepare())
+        return { SignOnDeviceScreen(send, KeySigner.Device(0, WalletKind.TREZOR_SAFE7), emptyList(), search.hardware::nearest, { false }, sample = null, {}, {}, {}) }
+    }
+
     @Test
     fun aOneKeyWalletsSignPageSaysWhatBlocksTheSearchAndReachesTheDeviceOnceItIsLifted(): Unit = runBlocking {
-        signPageSaysEachBlock("on a one-key wallet's sign page", retry = "cta_hw_sign_retry") { search ->
-            val core = DescribedCore(
-                snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
-                history = { _, _ -> emptyList() },
-                draft = { _, _, _, _, _ -> reviewed },
-            )
-            val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(null), search.link, core, { 1_000L })
-            chain.refresh()
-            assertTrue(chain.draft("tb1qdestination", 10_000, 2))
-            val page: @Composable () -> Unit = {
-                HardwareSignScreen(chain, "Jade ของฉัน", { search.hardware.nearest(WalletKind.JADE) }, false, SendDraft(), { false }, {}, {}, {})
-            }
-            page
-        }
+        signPageSaysEachBlock("on a one-key wallet's sign page", retry = "cta_hw_sign_retry", ::oneKeySignPage)
     }
 
     @Test
     fun aSeveralKeyWalletsSignPageSaysWhatBlocksTheSearchAndReachesTheDeviceOnceItIsLifted(): Unit = runBlocking {
-        val keys = listOf(PUBLIC_FINGERPRINT.uppercase(), "BBBB0000")
-        val vault = CreatedVault("vault_1", "Wallet 1", m = 2, n = 2, CustodyPolicy.PersonalCustody, "tb1qvaultreceive0", bsms = "", keyFingerprints = keys)
-        signPageSaysEachBlock("on a several-key wallet's sign page", retry = "cta_m3_retry") { search ->
-            val send = VaultSend(
-                vault,
-                PendingPayments(null),
-                KeyNetwork.TEST,
-                nowSeconds = { 1_000L },
-                worker = EmptyCoroutineContext,
-                core = DescribedCore(
-                    describe = { _, _ -> WalletShape(2u, keys.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
-                    draft = { _, _, _, _, _ -> reviewed.copy(needed = 2u) },
-                ),
-                link = search.link,
-            )
-            send.draft.destination = "tb1qdestination"
-            send.draft.setAmountInSats(10_000)
-            assertTrue(send.prepare())
-            val page: @Composable () -> Unit = {
-                SignOnDeviceScreen(send, KeySigner.Device(0, WalletKind.TREZOR_SAFE7), emptyList(), search.hardware::nearest, { false }, sample = null, {}, {}, {})
-            }
-            page
+        signPageSaysEachBlock("on a several-key wallet's sign page", retry = "cta_m3_retry", ::severalKeySignPage)
+    }
+
+    /** What is left of a 360 x 640 dp phone's screen between a 24 dp status bar and a 48 dp navigation bar, with [content] at [fontScale]. */
+    private fun smallPhone(fontScale: Float, content: @Composable () -> Unit): Screen = Screen(height = 568, width = 360, fontScale = fontScale, content = content)
+
+    /** [block]'s words and the button to the settings are whole in view as the page opens, with nothing scrolled. */
+    private suspend fun Screen.opensOnTheBlock(block: ScanBlock, where: String) {
+        until("cta_scan_settings")
+        settle()
+        assertTrue(textInView(block.title), "$block $where: the title is in view")
+        assertTrue(textInView(block.message), "$block $where: the reason is in view")
+        assertTrue(inView("cta_scan_settings"), "$block $where: the button is in view")
+    }
+
+    @Test
+    fun aSmallPhoneOpensAddKeyOnWhatBlocksTheSearchAndTheWayToLiftIt(): Unit = runBlocking {
+        for (block in ScanBlock.entries) for (fontScale in listOf(1f, 1.3f)) {
+            val store = KeyringStore(scan = { throw ScanBlocked(block) })
+            val screen = smallPhone(fontScale) { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = {}, onOpenCatalog = {}) }
+            screen.opensOnTheBlock(block, "on Add Key at text x$fontScale")
+            assertTrue(screen.takesATap("cta_hw_rescan") && screen.inView("cta_hw_rescan"), "$block at text x$fontScale: search again is in view")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun aSmallPhoneOpensBothSignPagesOnWhatBlocksTheSearchAndTheWayToLiftIt(): Unit = runBlocking {
+        val pages = mapOf<String, suspend (Search) -> (@Composable () -> Unit)>("a one-key wallet's" to ::oneKeySignPage, "a several-key wallet's" to ::severalKeySignPage)
+        for ((whose, page) in pages) for (block in ScanBlock.entries) for (fontScale in listOf(1f, 1.3f)) {
+            val screen = smallPhone(fontScale, page(Search(block)))
+            screen.opensOnTheBlock(block, "on $whose sign page at text x$fontScale")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun aSearchThatFailedKeepsItsWordsUnderTheSteps(): Unit = runBlocking {
+        for ((error, banner) in listOf(BleException.BluetoothOff("off") to "hw_bt_off_banner", BleException.Link("lost") to "hw_scan_issue")) {
+            val store = KeyringStore(scan = { throw error })
+            val screen = Screen { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = null, onOpenCatalog = {}) }
+            screen.until(banner)
+            screen.settle()
+            assertTrue(screen.top(banner) > screen.top("hw_steps"), "$error")
+            assertFalse("cta_scan_settings" in screen.tags(), "$error")
+            screen.close()
         }
     }
 
