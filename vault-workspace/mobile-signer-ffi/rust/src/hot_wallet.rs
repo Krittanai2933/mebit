@@ -3060,6 +3060,8 @@ pub(crate) mod tests {
     use bitcoin::sighash::EcdsaSighashType;
     use std::fs;
 
+    mod two_reads;
+
     const OWN_SPEND: InputWeightPrediction = AddressType::NativeSegwit.input_weight();
 
     pub(crate) fn abandon_about() -> Vec<String> {
@@ -5638,8 +5640,12 @@ pub(crate) mod tests {
             (at(Chain::External, 301), 100_000, 100_000)
         );
         // 301 used receive indices and their gap, 10 used change indices and theirs, 3 coin lists,
-        // and one proof per window, of receive 19 to 299 by 20, then 300, and of change 9.
-        assert_eq!(fake.requests(), 321 + 30 + 3 + (15 + 1 + 1) * PROOF_READS);
+        // and one proof per window, of receive 19 to 299 by 20, then 300, and of change 9. Then the read that agrees: the
+        // three funded addresses and the lookahead of each chain.
+        assert_eq!(
+            fake.requests(),
+            321 + 30 + 3 + (15 + 1 + 1) * PROOF_READS + 13
+        );
     }
 
     // Finding 11. Funded 5,000 with tx_count 0 showed a balance that could not be spent.
@@ -6941,6 +6947,10 @@ pub(crate) mod tests {
         fake
     }
 
+    /// What the read that agrees with the first one costs on `three_used`: its four funded addresses and the lookahead of
+    /// each chain.
+    const AGREEING: usize = 4 + 2 * LOOKAHEAD;
+
     fn just_under(window: Duration) -> Duration {
         window - Duration::from_millis(1)
     }
@@ -6981,13 +6991,13 @@ pub(crate) mod tests {
         let fake = three_used();
         let coins = 4;
         assert_eq!(fake.snapshot("").unwrap().balance_sats, 4_000);
-        assert_eq!(fake.requests(), 54 + coins);
+        assert_eq!(fake.requests(), 54 + AGREEING + coins);
         fake.tick(just_under(SHARE_TTL));
         assert_eq!(fake.snapshot("").unwrap().balance_sats, 4_000);
         fake.history().unwrap();
         assert_eq!(
             fake.requests(),
-            58 + coins + 5,
+            58 + AGREEING + coins + 5,
             "shared: the coin lists, four pages and the tip"
         );
         fake.tick(Duration::from_millis(1));
@@ -6995,14 +7005,22 @@ pub(crate) mod tests {
             receive_and_balance(fake.snapshot("").unwrap()),
             (addr(Chain::External, 3), 4_000)
         );
-        assert_eq!(fake.requests(), 67 + 14 + coins, "incremental");
+        assert_eq!(
+            fake.requests(),
+            67 + AGREEING + 14 + coins,
+            "incremental: one read, which agrees with the last sync's"
+        );
         fake.history().unwrap();
-        assert_eq!(fake.requests(), 85 + 5, "shared with the incremental scan");
+        assert_eq!(
+            fake.requests(),
+            85 + AGREEING + 5,
+            "shared with the incremental scan"
+        );
         fake.tick(PUBLIC_FULL_PASS);
         assert_eq!(fake.snapshot("").unwrap().balance_sats, 4_000);
         assert_eq!(
             fake.requests(),
-            90 + 44 + coins,
+            90 + AGREEING + 44 + coins,
             "a full pass after PUBLIC_FULL_PASS asks every index again and proves nothing again"
         );
     }
@@ -7109,10 +7127,10 @@ pub(crate) mod tests {
         assert!(fake.asked_about(&addr(Chain::External, 23)));
         assert!(!fake.asked_about(&addr(Chain::External, 24)));
         // The full scan's two proofs, the proof of index 3 that moved the scan past it, and the coin
-        // lists of the four, then five, funded addresses.
+        // lists of the four, then five, funded addresses. Each sync makes one read more, which agrees.
         assert_eq!(
             fake.requests(),
-            44 + 2 * PROOF_READS + 4 + 30 + PROOF_READS + 5
+            44 + 2 * PROOF_READS + AGREEING + 4 + 30 + PROOF_READS + (AGREEING + 1) + 5
         );
     }
 
@@ -7167,9 +7185,9 @@ pub(crate) mod tests {
         let mut fake = Fake::new();
         fake.fund(&addr(Chain::External, 0), 10_000, '1');
         let ready = fake.ready(SOMEONE, 5_000, 2);
-        // Discovery with the proof of receive 0, and the one funded address's coin list that every snapshot and
+        // Discovery with the proof of receive 0 and the routine read that agrees with it, and the one funded address's coin list that every snapshot and
         // payment asks. A routine sync asks receive 0 and the five after it, and the first five of change.
-        let (full, routine, coins) = (41 + PROOF_READS, 6 + 5, 1);
+        let (full, routine, coins) = (41 + PROOF_READS + 11, 6 + 5, 1);
         assert_eq!(fake.requests(), full + coins);
 
         assert!(fake.broadcast(&ready, answer(400, NODE_REFUSES)).is_err());
@@ -7362,8 +7380,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             asked,
-            6 + 5 + 15 + 1 + 1,
-            "receive 0 and the five after it, change 0 to 4, then change 5 to 19 once 0 turned used, the change's coin list, and the change's parent"
+            6 + 5 + 15 + 12 + 1 + 1,
+            "receive 0 and the five after it, change 0 to 4, then change 5 to 19 once 0 turned used, the read that agrees (receive 0, change 0 and the five after each), the change's coin list, and the change's parent"
         );
         let next = fake.send(SOMEONE, 1_000, 1).unwrap();
         assert_eq!(next.input.len(), 1, "the change coin alone");
@@ -7396,7 +7414,8 @@ pub(crate) mod tests {
 
     // A cancel pays every coin back to the earlier payment's change script. The next routine sync asks the
     // funded receive addresses, the five past the last used one, change 0 to 4, then change 5 to 19 once
-    // 0 turned used, the two coin lists and the change's parent.
+    // 0 turned used, then the read that agrees (receive 1, change 0 and the five after each), the two coin lists and the
+    // change's parent.
     #[test]
     fn a_cancel_with_change_is_seen_by_the_next_routine_sync() {
         let mut fake = Fake::new();
@@ -7425,7 +7444,11 @@ pub(crate) mod tests {
             (snapshot.balance_sats, snapshot.spendable_sats),
             (30_000 - fee + 4_000, 30_000 - fee + 4_000)
         );
-        assert_eq!(asked, 7 + 5 + 15 + 2 + 1, "a routine sync, not a full pass");
+        assert_eq!(
+            asked,
+            7 + 5 + 15 + 12 + 2 + 1,
+            "a routine sync, not a full pass"
+        );
     }
 
     // A cancel of a payment with no change pays everything to the next unused change address.
@@ -7455,7 +7478,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             asked,
-            7 + 5 + 15 + 1 + 1,
+            7 + 5 + 15 + 12 + 1 + 1,
             "a routine sync with one coin list"
         );
     }
@@ -7487,7 +7510,11 @@ pub(crate) mod tests {
         );
         assert_eq!(snapshot.scan, HotScan::Complete);
         assert_eq!(snapshot.balance_sats, change + 4_000);
-        assert_eq!(asked, 7 + 5 + 15 + 2 + 1, "a routine sync, not a full pass");
+        assert_eq!(
+            asked,
+            7 + 5 + 15 + 12 + 2 + 1,
+            "a routine sync, not a full pass"
+        );
     }
 
     // A routine sync asks only up to LOOKAHEAD past the last used index, so a coin paid further out waits
@@ -7565,7 +7592,7 @@ pub(crate) mod tests {
         let store = ScanStore::default();
         store.use_dir(folder.0.clone());
         fake.snapshot_in(&store).unwrap();
-        assert_eq!(fake.requests(), 54 + 4);
+        assert_eq!(fake.requests(), 54 + AGREEING + 4);
         let restarted = ScanStore::default();
         restarted.use_dir(folder.0.clone());
         let snapshot = fake.snapshot_in(&restarted).unwrap();
@@ -7580,8 +7607,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             fake.requests(),
-            58 + 2 * PROOF_READS + 14 + 4,
-            "each chain's proven index proven again, a routine sync and the coin lists"
+            58 + AGREEING + 2 * PROOF_READS + 14 + AGREEING + 4,
+            "each chain's proven index proven again, a routine sync, the read that agrees and the coin lists"
         );
         // The file holds flags and each chain's proven index. No address, amount, key or txid.
         let [file] = folder.files().try_into().unwrap();
@@ -7606,7 +7633,7 @@ pub(crate) mod tests {
     fn a_lost_host_makes_the_next_call_a_routine_sync_that_proves_nothing_again() {
         let fake = three_used();
         fake.snapshot("").unwrap();
-        assert_eq!(fake.requests(), 54 + 4);
+        assert_eq!(fake.requests(), 54 + AGREEING + 4);
         let hosts = HostChoice::new(Some(HostVerdict::Chosen(HOSTS[0], Instant::now())));
         let lost = get_forgetting(&|| classify(Err(timed_out())), &|_| {}, &hosts, &|| {
             fake.store.mark_stale()
@@ -7619,7 +7646,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             fake.requests(),
-            58 + 14 + 4,
+            58 + AGREEING + 14 + 4,
             "inside the share window, a routine sync on the next host"
         );
     }
@@ -7677,7 +7704,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 fake.requests() - before,
-                54 + 4,
+                54 + AGREEING + 4,
                 "{case}: discovery from index 0 with its proofs"
             );
             let restarted = ScanStore::default();
@@ -7686,7 +7713,7 @@ pub(crate) mod tests {
             fake.snapshot_in(&restarted).unwrap();
             assert_eq!(
                 fake.requests() - before,
-                2 * PROOF_READS + 14 + 4,
+                2 * PROOF_READS + 14 + AGREEING + 4,
                 "{case}: the file was written again, so the next restart proves its indices again and is a routine sync"
             );
         }
@@ -7722,8 +7749,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             fake.requests() - before,
-            2 * PROOF_READS + 44 + 4,
-            "the proven indices proven again, then a full pass, which proves nothing else"
+            2 * PROOF_READS + 44 + AGREEING + 4,
+            "the proven indices proven again, then a full pass, which proves nothing else, and the read that agrees"
         );
     }
 
@@ -7763,7 +7790,7 @@ pub(crate) mod tests {
         assert_eq!(snapshots[0], snapshots[1]);
         assert_eq!(
             fake.requests(),
-            54 + 2 * 4,
+            54 + AGREEING + 2 * 4,
             "one sync, then each snapshot's own coin lists"
         );
     }
@@ -7843,12 +7870,13 @@ pub(crate) mod tests {
                 .unwrap()
             };
             snapshot();
-            assert_eq!(fake.requests(), 58, "{operator:?}: discovery");
+            let first = 58 + AGREEING;
+            assert_eq!(fake.requests(), first, "{operator:?}: discovery");
             fake.tick(every - Duration::from_secs(1));
             snapshot();
             assert_eq!(
                 fake.requests(),
-                58 + 18,
+                first + 18,
                 "{operator:?}: routine before the period"
             );
             // Past the share window of the routine sync, and so past the period too.
@@ -7860,14 +7888,14 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 fake.requests(),
-                76 + 44 + 4,
+                first + 18 + 44 + 4,
                 "{operator:?}: every index below each frontier plus the gap, and no proof"
             );
             fake.tick(every - Duration::from_secs(1));
             snapshot();
             assert_eq!(
                 fake.requests(),
-                124 + 18,
+                first + 18 + 48 + 18,
                 "{operator:?}: the period counts from when the full pass started"
             );
         }
@@ -7885,7 +7913,8 @@ pub(crate) mod tests {
         }
         fake.fund(&addr(Chain::External, 60), 60_000, 'a');
         // Uninterrupted: 81 receive indices and 20 change, and the proofs of receive 19, 39, 59 and 60.
-        let (summaries_whole, proofs_whole) = (81 + 20, 4);
+        // Then the read that agrees: receive 60 and the lookahead of each chain.
+        let (summaries_whole, proofs_whole) = (81 + 20 + 11, 4);
         let (limited, summaries) = (AtomicBool::new(true), AtomicUsize::new(0));
         let throttling = |url: &str| {
             let path = url.strip_prefix(ESPLORA_TESTNET4).unwrap();
@@ -8319,7 +8348,8 @@ pub(crate) mod tests {
     // Item 75. The public test phrase showed no balance on an iPhone over Tailscale while the same
     // scan passed on a Mac. 150 used receive and 100 used change addresses make a 290 lookup scan
     // and two coin lists, about the 299 the Mac measured, plus a proof per window (receive 19 to
-    // 139 by 20 and 149, change 19 to 99 by 20), and one of them loses its connection.
+    // 139 by 20 and 149, change 19 to 99 by 20) and the twelve lookups of the read that agrees, and one of them loses
+    // its connection.
     #[test]
     fn one_lost_connection_among_a_large_wallets_requests_still_loads_it_on_the_same_host() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -8391,10 +8421,10 @@ pub(crate) mod tests {
                 (100_000, 100_000, at(Chain::External, 150)),
                 "{loss}"
             );
-            assert_eq!(fake.requests(), 292 + 13 * PROOF_READS, "{loss}");
+            assert_eq!(fake.requests(), 292 + 13 * PROOF_READS + 12, "{loss}");
             assert_eq!(
                 attempts.load(SeqCst),
-                293 + 13 * PROOF_READS,
+                293 + 13 * PROOF_READS + 12,
                 "{loss}: the lost one is asked once more"
             );
             assert_eq!(
@@ -12647,8 +12677,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             fake.requests(),
-            24 + PROOF_READS + GAP as usize + 1,
-            "the next host is asked both chains from index 0"
+            24 + PROOF_READS + GAP as usize + 11 + 1,
+            "the next host is asked both chains from index 0, then the routine read that agrees"
         );
     }
 
@@ -13512,10 +13542,13 @@ pub(crate) mod tests {
             }
             fake.tick(Duration::from_secs(3600));
         }
+        // A full pass that falls due while a round is unfinished starts that round over, which can cost it one more hour.
+        let full_pass_due = |hour: u64| hour.is_multiple_of(PUBLIC_FULL_PASS.as_secs() / 3600);
         assert!(
             completed.first().is_some_and(|&first| first <= 2)
                 && completed.last().is_some_and(|&last| last >= 21)
-                && completed.windows(2).all(|pair| pair[1] - pair[0] <= 2),
+                && completed.windows(2).all(|pair| pair[1] - pair[0]
+                    <= 2 + u64::from((pair[0] + 1..=pair[1]).any(full_pass_due))),
             "complete at hours {completed:?}"
         );
     }

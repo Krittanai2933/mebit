@@ -2410,8 +2410,95 @@ mod node_choice_tests {
         );
     }
 
+    /// Held by each test that changes the mainnet hosts, which every test of this process shares.
+    static MAINNET_IN_USE: Mutex<()> = Mutex::new(());
+
+    /// What `Http` asked a host for each of `paths`, read at the same time, as the host saw them.
+    fn asked_of_a_host(paths: &[&str]) -> Vec<String> {
+        use std::io::{BufRead, BufReader, Write};
+        let _in_use = MAINNET_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base: &'static str = format!("http://{}/api", listener.local_addr().unwrap()).leak();
+        let net = net_of(KeyNetwork::Main);
+        {
+            let mut state = net.chosen.state();
+            state.hosts = vec![HostSpec {
+                base,
+                operator: Operator::Blockstream,
+            }]
+            .leak();
+            state.verdict = Some(HostVerdict::Chosen(base, Instant::now()));
+        }
+        let http = Http::new(KeyNetwork::Main, || {});
+        let asked = std::thread::scope(|scope| {
+            for path in paths {
+                let http = &http;
+                scope.spawn(move || http.get(&format!("{ESPLORA_MAINNET}{path}")).unwrap());
+            }
+            let answer = |_| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
+                let line = lines.next().unwrap().unwrap();
+                for header in lines {
+                    if header.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                socket.write_all(ok.as_bytes()).unwrap();
+                let path = line.split(' ').nth(1).unwrap();
+                path.strip_prefix("/api").unwrap().to_string()
+            };
+            paths.iter().map(answer).collect()
+        });
+        chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
+        asked
+    }
+
+    // blockstream.info answered an address from a cache up to 10 seconds old, and a query it had not seen from its index
+    // (issue #139). A path of its own, the same for a wallet's balance, coins and history.
+    #[test]
+    fn every_read_about_an_address_asks_for_a_url_no_read_asked_before() {
+        let paths = [
+            "/address/bc1qa",
+            "/address/bc1qa/utxo",
+            "/address/bc1qa/txs",
+        ];
+        let reads: Vec<&str> = paths.iter().copied().cycle().take(24).collect();
+        let asked = asked_of_a_host(&reads);
+        let urls: HashSet<&String> = asked.iter().collect();
+        assert_eq!(urls.len(), asked.len(), "{asked:?}");
+        for path in paths {
+            let same = asked
+                .iter()
+                .filter(|url| url.split_once('?').is_some_and(|(asked, _)| asked == path));
+            assert_eq!(same.count(), 8, "{path} with a query, in {asked:?}");
+        }
+    }
+
+    // What a block or a txid names does not change with a payment, and `answered_404` finds these paths in the error text.
+    #[test]
+    fn a_read_about_anything_but_an_address_asks_for_the_url_as_it_is() {
+        let paths = [
+            "/tx/ab",
+            "/tx/ab/hex",
+            "/tx/ab/merkle-proof",
+            "/block/cd/header",
+            "/block-height/0",
+            "/blocks/tip/height",
+            "/fee-estimates",
+            "/v1/fees/recommended",
+        ];
+        let mut asked = asked_of_a_host(&paths);
+        asked.sort();
+        let mut expected = paths.map(str::to_string);
+        expected.sort();
+        assert_eq!(asked, expected);
+    }
+
     #[test]
     fn a_switch_on_one_network_leaves_the_other_hosts_trust_and_limits_alone() {
+        let _in_use = MAINNET_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
         let main = net_of(KeyNetwork::Main);
         let test = net_of(KeyNetwork::Test);
         assert!(!std::ptr::eq(main, test));
