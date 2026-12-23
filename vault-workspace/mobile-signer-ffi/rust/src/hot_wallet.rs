@@ -1185,6 +1185,8 @@ pub(crate) fn described_history(
     history_by(
         source,
         &complete(wallet.synced(source, network, clock, store)?)?,
+        clock,
+        store,
     )
 }
 
@@ -1214,26 +1216,31 @@ fn history_of(
         }
         .synced(source, clock, store)?,
     )?;
-    history_by(source, &wallet)
+    history_by(source, &wallet, clock, store)
 }
 
 /// `history_of`'s rows for `wallet`, whose scan is complete.
 pub(crate) fn history_by<K: Owner>(
     source: &dyn ChainSource,
     wallet: &Wallet<K>,
+    clock: &dyn Fn() -> SystemTime,
+    store: &ScanStore,
 ) -> Result<Vec<HotTx>, MobileSignerError> {
     let used: Vec<&Address> = wallet.used().map(|(_, k)| k.address()).collect();
-    history_over(source, &used, &wallet.addresses())
+    history_over(source, &used, &wallet.addresses(), clock, store)
 }
 
 /// The latest transactions of the `used` addresses, each once and read against `own`, every address the wallet counts:
 /// the mempool first, then confirmed transactions newest first. No request when nothing is used, else one page per used
 /// address, the tip and `forget_lost_blocks`'s looks. The tail a one-key wallet and a several-key wallet share, so both
-/// net and order by one rule.
+/// net and order by one rule. The coins of `own` that an unconfirmed one spends are recorded as spent, because the server
+/// that lists coins may lag behind the one that listed the payment, and the app stops guarding a payment it sees here.
 fn history_over(
     source: &dyn ChainSource,
     used: &[&Address],
     own: &[String],
+    clock: &dyn Fn() -> SystemTime,
+    store: &ScanStore,
 ) -> Result<Vec<HotTx>, MobileSignerError> {
     if used.is_empty() {
         return Ok(Vec::new());
@@ -1241,7 +1248,18 @@ fn history_over(
     let (mut pages, tip) = source.history(used)?;
     forget_lost_blocks(source, pages.iter_mut().flatten(), tip);
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
+    let unconfirmed = pages.iter().flatten().filter(|tx| tx.confirmed.is_none());
+    store.record_spent(unconfirmed.flat_map(|tx| own_coins(tx, &own)), clock());
     merge_history(&pages, tip, &own)
+}
+
+/// The coins of the addresses `own` that `tx` spends, as far as the source named them.
+fn own_coins<'a>(tx: &'a TxView, own: &'a [&str]) -> impl Iterator<Item = OutPoint> + 'a {
+    tx.inputs.iter().filter_map(|input| {
+        let address = input.prevout.as_ref()?.address.as_deref()?;
+        own.contains(&address)
+            .then_some(OutPoint::new(input.prev_txid?, input.prev_vout?))
+    })
 }
 
 /// How many confirmations a block needs before the source's word that it holds a transaction is believed without a look.
@@ -1801,8 +1819,8 @@ pub fn hot_broadcast(
 
 /// `source`'s broadcast. Once the payment is out, or may be, every wallet's picture is stale (the call
 /// does not know which wallet paid), so the next call makes a routine sync, which asks the coins spent and
-/// the change address. A refusal posted nothing. Only a payment the source took has its coins recorded as spent: one
-/// that only may be out must share its coins with the next, so that at most one of the two can ever pay.
+/// the change address. A refusal posted nothing. Only a payment the source took has its coins recorded as spent. One that
+/// only may be out must share its coins with the next, so that at most one of the two can ever pay, until a history lists it.
 fn broadcast_via(
     source: &dyn ChainSource,
     hex: &str,
@@ -1814,7 +1832,7 @@ fn broadcast_via(
     if result.is_ok()
         && let Ok(payment) = deserialize_hex::<Transaction>(hex)
     {
-        store.record_spent(&payment, clock());
+        store.record_spent(payment.input.iter().map(|i| i.previous_output), clock());
     }
     if matches!(result, Ok(_) | Err(MobileSignerError::BroadcastUnknown(_))) {
         store.mark_paid();
