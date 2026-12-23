@@ -12,7 +12,13 @@ import com.mebit.ffi.signer.MobileSignerException
 import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -272,6 +278,46 @@ class DescribedWalletTest {
         assertNull(exits.unconfirmedSend)
         assertNull(PendingPayments(rig.guards).of(PUBLIC_JADE_WALLET.guardKey), "on the phone too")
         assertTrue(rig.chain.draft("tb1qdestination", 10_000, 2))
+    }
+
+    // R8 O1 for a device wallet, whose Send, Review and Sign post again through the same [RepostAttempt]. The screen goes while the node still
+    // answers, the payment goes out, and its form must go with it. A screen left while the owner is asked posts nothing.
+    @Test
+    fun leavingWhileADeviceWalletsRepostRunsLeavesNoFormOfThePaidPayment(): Unit = runBlocking {
+        val rig = Rig()
+        rig.chain.refresh()
+        assertTrue(rig.chain.draft("tb1qdestination", 10_000, 2) && rig.chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
+        rig.post = { throw MobileSignerException.BroadcastUnknown(SIGNED_TXID) }
+        assertFalse(rig.chain.post(), "the first post ends unknown")
+        val draft = SendDraft().apply { destination = "tb1qdestination" }
+        rig.calls.clear()
+
+        val asked = CompletableDeferred<Unit>()
+        val leftEarly = CoroutineScope(coroutineContext + Job())
+        val early = RepostAttempt().start(leftEarly, SIGNED_TXID, { asked.complete(Unit); awaitCancellation() }, draft) { rig.chain.repost() }
+        asked.awaitSoon()
+        leftEarly.cancel()
+        withTimeout(10_000) { early.join() }
+        assertEquals(emptyList<String>(), rig.calls, "left while the owner was asked")
+        assertIs<UnconfirmedSend>(rig.chain.unconfirmedSend, "the guard stays")
+        assertEquals("tb1qdestination", draft.destination)
+
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        rig.post = {
+            entered.complete(Unit)
+            runBlocking { release.awaitSoon() }
+            HotSendResult(SIGNED_TXID)
+        }
+        val send = CoroutineScope(coroutineContext + Job())
+        val repost = RepostAttempt().start(send, SIGNED_TXID, { true }, draft) { rig.chain.repost() }
+        entered.awaitSoon()
+        send.cancel()
+        release.complete(Unit)
+        withTimeout(10_000) { repost.join() }
+        assertNull(rig.chain.unconfirmedSend, "the repost put the payment out")
+        assertEquals("", draft.destination, "so no form of it may stay")
+        assertEquals(listOf("post $SIGNED_TXID"), rig.calls.filter { it.startsWith("post") })
     }
 
     @Test

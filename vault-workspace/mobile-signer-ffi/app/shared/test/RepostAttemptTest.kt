@@ -32,9 +32,12 @@ import com.mebit.ffi.signer.SoftwareAccountKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlin.test.Test
@@ -151,6 +154,54 @@ class RepostAttemptTest {
         assertNull(phone.wallet.unconfirmedSend, "the bump put the payment out")
         assertEquals("", phone.draft.destination, "a bump that put the payment out must leave Send with no draft of it")
         assertEquals(listOf(SIGNED_TXID, OTHER_SIGNED_TXID), phone.posts)
+    }
+
+    // The post cannot be cancelled once it began, so a cancel before that must still stop it: the owner refused, the user left while
+    // the owner was asked, or the system's sheet said yes after Send was gone.
+    @Test
+    fun aRepostWhoseOwnerRefusedOrWhoseScreenWasLeftBeforeItBeganPostsNothing() = runBlocking {
+        for ((case, leaves, confirm) in earlyEnds()) {
+            val phone = LostAnswer()
+            val send = CoroutineScope(coroutineContext + Job())
+            val asked = CompletableDeferred<Unit>()
+            val repost = RepostAttempt().start(send, SIGNED_TXID, { asked.complete(Unit); confirm() }, phone.draft) { phone.wallet.repost() }
+            withTimeout(10_000) { asked.await() }
+            if (leaves) send.cancel()
+            withTimeout(10_000) { repost.join() }
+            assertEquals(listOf(SIGNED_TXID), phone.posts, "only the first post, $case")
+            assertEquals(SIGNED_TXID, (phone.wallet.unconfirmedSend as? UnconfirmedSend)?.txid, "the guard stays, $case")
+            assertEquals("tb1qthepayee", phone.draft.destination, "the draft of a payment that is not known to be out stays, $case")
+        }
+    }
+
+    // The same for a replacement. The owner is asked before it is signed, and its card's confirm posts it, so each step is left once.
+    @Test
+    fun aReplacementWhoseOwnerRefusedOrWhoseScreenWasLeftBeforeItsPostPostsNothing() = runBlocking {
+        for (kind in Replacement.entries) {
+            for ((case, leaves, confirm) in earlyEnds()) {
+                val phone = LostAnswer()
+                val send = CoroutineScope(coroutineContext + Job())
+                val asked = CompletableDeferred<Unit>()
+                val signing = RepostAttempt().startReplacement(send, kind, SIGNED_TXID, { asked.complete(Unit); confirm() }) {
+                    phone.wallet.prepareReplacement(kind, 20)
+                    null
+                }
+                withTimeout(10_000) { asked.await() }
+                if (leaves) send.cancel()
+                withTimeout(10_000) { signing.join() }
+                assertNull(phone.wallet.heldReplacement, "nothing signed, $kind, $case")
+                assertEquals(listOf(SIGNED_TXID), phone.posts, "$kind, $case")
+            }
+            val phone = LostAnswer()
+            assertTrue(phone.wallet.prepareReplacement(kind, 20), "$kind")
+            val send = CoroutineScope(coroutineContext + Job())
+            val posting = RepostAttempt().postReplacement(send, assertNotNull(phone.wallet.heldReplacement), phone.draft) { phone.wallet.postReplacement() }
+            send.cancel() // Send leaves in the same frame as the tap on the card, before the post began
+            withTimeout(10_000) { posting.join() }
+            assertEquals(listOf(SIGNED_TXID), phone.posts, "a $kind left before its post")
+            assertEquals(SIGNED_TXID, (phone.wallet.unconfirmedSend as? UnconfirmedSend)?.txid, "the first payment's guard stays, $kind")
+            assertEquals("tb1qthepayee", phone.draft.destination, "$kind")
+        }
     }
 
     // R8 O1. Send waits while a repost runs, as Review does, so its back chip and its รับ switch go nowhere until the repost ends.
@@ -298,6 +349,13 @@ private const val TXID = "c5ed075ef44b807f51123cf0c6e53c75385a17a510f995b560bf73
 /** A replacement's txid. The attempt only carries it, so any 64 digits do. */
 private val BUMP_TXID = "b".repeat(64)
 
+/** Each way an owner check ends with nothing to post: its name, whether the screen is left while it asks, and the check. */
+private fun earlyEnds(): List<Triple<String, Boolean, suspend () -> Boolean>> = listOf(
+    Triple("the owner refused", false, { false }),
+    Triple("left while the owner is asked", true, { awaitCancellation() }),
+    Triple("the sheet said yes after the screen was left", true, { withContext(NonCancellable) { yield(); true } }),
+)
+
 /** A held [kind] replacement [BUMP_TXID] of the guard [TXID], as the card hands it to the attempt. */
 private fun held(kind: Replacement) = HeldReplacement(
     PreparedSend(BUMP_TXID, SIGNED_HEX, 2_820uL, 100_000uL),
@@ -338,6 +396,7 @@ private class LostAnswer {
         prepareAtRate = { _, _, _, _, _, _, _ -> PreparedSend(SIGNED_TXID, SIGNED_HEX, 1_128uL, 100_000uL) },
         prepareAll = { _, _, _, _, _, _ -> error("not used") },
         bumpAtRate = { _, _, _, _, _, _ -> PreparedSend(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX, 2_820uL, 100_000uL) },
+        cancelAtRate = { _, _, _, _, _, _ -> PreparedSend(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX, 2_200uL, 98_000uL) },
     )
     val draft = SendDraft().apply {
         destination = "tb1qthepayee"
