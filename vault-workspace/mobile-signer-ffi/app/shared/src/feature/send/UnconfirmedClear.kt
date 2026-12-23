@@ -222,18 +222,24 @@ internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = wh
 }
 
 /**
- * Why Send stops for [guard]: [unconfirmed] for a payment that may be out. A damaged guard file stops every wallet, one that never paid
- * included, so its words speak of the phone's record and not of an earlier payment. Those words say the user can go on, so [exits], the ways
- * out, sit inside its panel, and the page scrolls to show them. Under any other guard they follow the panel. A draft awaiting design review.
+ * Over the Send form while the guard file is damaged, where [IssueBanner] says a key is missing: no payment can start, so the form cannot
+ * either, and [exits], the ways out, sit in the panel whose words say the user can go on. A damaged file stops every wallet, one that never
+ * paid included, so the words speak of the phone's record and not of an earlier payment. A draft awaiting design review.
  */
 @Composable
-internal fun GuardPanel(guard: SingleSigWallet.Unsettled?, unconfirmed: String, exits: @Composable () -> Unit) {
-    if (guard == SingleSigWallet.DamagedGuard) {
-        IssuePanel("PAYMENT RECORD DAMAGED", "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้", Modifier.keptInView(), exits)
-    } else {
-        IssuePanel("PAYMENT UNCONFIRMED", unconfirmed)
-        exits()
-    }
+internal fun DamagedGuardPanel(guard: SingleSigWallet.Unsettled?, exits: @Composable () -> Unit) {
+    if (guard != SingleSigWallet.DamagedGuard) return
+    IssuePanel("PAYMENT RECORD DAMAGED", "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้", exits)
+    Spacer(modifier = Modifier.height(16.dp))
+}
+
+/** Under the Send form, why it stops for a payment that may be out ([message]), then [exits], the ways out. [DamagedGuardPanel] says the other reason. */
+@Composable
+internal fun UnconfirmedPanel(guard: SingleSigWallet.Unsettled?, message: String, exits: @Composable () -> Unit) {
+    if (guard == SingleSigWallet.DamagedGuard) return
+    Spacer(modifier = Modifier.height(20.dp))
+    IssuePanel("PAYMENT UNCONFIRMED", message)
+    exits()
 }
 
 private const val ONE_PAYMENT_WARNING = "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ"

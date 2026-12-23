@@ -168,6 +168,7 @@ fun VaultSendScreen(
         ) {
             ReceiveSendSwitch(sendSelected = true, onReceive = { if (send.busy == null) onReceive() }, onSend = {})
             Spacer(modifier = Modifier.height(20.dp))
+            DamagedGuardPanel(send.guard) { VaultGuardControl(send, confirmRepost) }
             SendFormFields(draft, entry, quote, spendable != null, spendable ?: 0L, issue, enter, onScan = if (cameraAvailable) ({ scanning = true }) else null)
             Spacer(modifier = Modifier.height(16.dp))
             SignaturesBanner(send.vault.m, send.vault.n)
@@ -181,8 +182,7 @@ fun VaultSendScreen(
                     IssuePanel("BALANCE UNAVAILABLE", BALANCE_UNKNOWN)
                 }
                 SendIssue.PaymentUnconfirmed -> {
-                    Spacer(modifier = Modifier.height(20.dp))
-                    GuardPanel(send.guard, PAYMENT_UNCONFIRMED) { VaultGuardControl(send, confirmRepost) }
+                    UnconfirmedPanel(send.guard, PAYMENT_UNCONFIRMED) { VaultGuardControl(send, confirmRepost) }
                 }
                 is SendIssue.Insufficient -> {
                     Spacer(modifier = Modifier.height(20.dp))
