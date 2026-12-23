@@ -58,6 +58,8 @@ class HardwareWallets internal constructor(
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     /** Lists the devices of one kind in range, as KeyringStore's scan does. Tests pass a fake, so they need no Bluetooth. */
     private val scan: suspend (WalletKind) -> List<FoundWallet> = { scanWallets(it) },
+    /** The older guards of the phone's keys ([Wallets.keyGuards]), which stop a device wallet of the same words too. No default, so no caller forgets them. */
+    private val keyGuards: KeyGuards,
 ) {
     /** Reads a device's key for a new wallet ([oneKeyPath]) and reaches the device of a saved one. */
     internal val link = HardwareLink(pairings, book.network, openLink)
@@ -77,7 +79,7 @@ class HardwareWallets internal constructor(
     /** The chain side of [wallet], one per wallet while this object lives, so Home, Send and the lists share its state. */
     fun chain(wallet: HardwareWallet): DescribedWallet = chains.getOrPut(wallet.descriptor) {
         val descriptor = wallet.descriptor
-        DescribedWallet(wallet, payments, link, core, nowSeconds, saved = { all.find { it.descriptor == descriptor } })
+        DescribedWallet(wallet, payments, link, core, nowSeconds, saved = { all.find { it.descriptor == descriptor } }, keyGuards = keyGuards)
     }
 
     /** The Send form of [wallet], priced at its address type's typical size. */

@@ -251,7 +251,7 @@ internal fun MebitNavHost(
     val singleSigs = remember(vaults, wallets) {
         SingleSigWallets(vaults, phoneKeys = { wallets.listed }, payments = wallets.payments)
     }
-    val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, openLink = openLink, scan = scan) }
+    val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, openLink = openLink, scan = scan, keyGuards = wallets.keyGuards) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
     val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(vaults) }

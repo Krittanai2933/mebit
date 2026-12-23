@@ -8,6 +8,7 @@ import com.mebit.app.navigation.WalletGateState
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotSendResult
+import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.HwAccountKey
 import com.mebit.ffi.signer.KeyNetwork
@@ -72,6 +73,9 @@ internal class NamedApp(private val phone: NamedPhone) {
     /** The payment the next signature makes, whichever wallet signs it. */
     var next = SIGNED_TXID to SIGNED_HEX
 
+    /** What the chain lists for every one-key wallet. */
+    var history: List<HotTx> = emptyList()
+
     /** What the node answers a post. */
     var post: (txid: String) -> HotSendResult = { HotSendResult(it) }
 
@@ -82,7 +86,7 @@ internal class NamedApp(private val phone: NamedPhone) {
 
     private val core = DescribedCore(
         snapshot = { _, n -> HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
-        history = { _, _ -> emptyList() },
+        history = { _, _ -> history },
         draft = { _, _, _, _, _ -> fakeReview("unsigned") },
         finish = { _, _, _, _ -> signed() },
         postHex = { _, _, txid ->
@@ -117,7 +121,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         prepareAtRate = { _, _, _, _, _, _, rate -> signed(rate * 141uL) },
         bumpAtRate = { _, _, _, _, _, rate -> signed(rate * 141uL) },
     )
-    val hardware = HardwareWallets(book, phone.pairings, wallets.payments, openLink = { device }, describe = ::fakeDescribe, core = core, nowSeconds = { 1_000L })
+    val hardware = HardwareWallets(book, phone.pairings, wallets.payments, openLink = { device }, describe = ::fakeDescribe, core = core, nowSeconds = { 1_000L }, keyGuards = wallets.keyGuards)
     val vaults = VaultDraft(book)
     val names = Names(book, wallets)
 
@@ -204,9 +208,15 @@ internal class NamedApp(private val phone: NamedPhone) {
 
     /** Pays from [wallet] as Send, Review and the device do. True when the node took it. */
     suspend fun pay(wallet: HardwareWallet): Boolean {
-        device = FakeDeviceLink(wallet.fingerprint, sign = { _, psbt, txid -> fakeReview("$psbt signed", txid, listOf(wallet.fingerprint)) })
         val chain = hardware.chain(wallet).apply { refresh() }
-        return chain.draft("tb1qdest", 10_000L, 5L) && chain.sign(JADE_FOUND, NO_CODES, NO_STEPS) && chain.post()
+        return signOnDevice(wallet) && chain.post()
+    }
+
+    /** Send, Review and the device's signature of [wallet], up to the post. */
+    suspend fun signOnDevice(wallet: HardwareWallet): Boolean {
+        device = FakeDeviceLink(wallet.fingerprint, sign = { _, psbt, txid -> fakeReview("$psbt signed", txid, listOf(wallet.fingerprint)) })
+        val chain = hardware.chain(wallet)
+        return chain.draft("tb1qdest", 10_000L, 5L) && chain.sign(if (wallet.kind == WalletKind.JADE) JADE_FOUND else SAFE7, NO_CODES, NO_STEPS)
     }
 
     suspend fun pay(wallet: SingleSigRecord): Boolean {

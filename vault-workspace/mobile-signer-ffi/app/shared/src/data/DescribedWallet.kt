@@ -115,7 +115,7 @@ sealed interface DevicePayment {
 /**
  * The chain side of a one-key hardware wallet: what [SingleSigWallet] is to a phone wallet, with the device signing in place of the
  * phone's key, and no fee bump or cancel. Every call that reaches Rust or the network suspends and runs on [io], off the main thread.
- * The pay-twice guard is the phone's one guard file, under [HardwareWallet.guardKey].
+ * The pay-twice guard is [OneKeyGuard], as a phone wallet's: this wallet's own, and an older one of a phone key of the same words.
  */
 class DescribedWallet internal constructor(
     wallet: HardwareWallet,
@@ -125,8 +125,10 @@ class DescribedWallet internal constructor(
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     private val io: CoroutineDispatcher = Dispatchers.Default,
     private val saved: () -> HardwareWallet? = { null },
+    keyGuards: KeyGuards,
 ) : HomeSource, GuardExits {
     private val made = wallet
+    private val guards = OneKeyGuard(payments, keyGuards, wallet.guardKey, wallet.fingerprint)
 
     /** The wallet as the book names it now ([saved], of the same descriptor), and as this was made with once it is removed. */
     val wallet: HardwareWallet get() = saved() ?: made
@@ -190,13 +192,16 @@ class DescribedWallet internal constructor(
 
     /**
      * Snapshot, then history, as [SingleSigWallet.bindSession] reads a phone wallet. A wallet with no guard takes the one the phone keeps
-     * under its key, and a history that lists that payment settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
+     * for it ([OneKeyGuard.held]), and a history that lists that payment settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
      */
     suspend fun refresh(): Unit = refreshLock.withLock {
         withContext(io) {
             lastError = null
             lastFailure = null
-            if (unconfirmedSend == null) unconfirmedSend = payments.of(wallet.guardKey)
+            // The wallets of one key share its older guard, so another of them may have cleared it since.
+            val held = unconfirmedSend
+            val kept = guards.held()
+            if (unconfirmedSend == held && (held == null || kept == null)) unconfirmedSend = kept
             try {
                 show(core.snapshot(wallet.descriptor, network))
                 // The history can speak only for the guard held as it begins to load.
@@ -330,7 +335,7 @@ class DescribedWallet internal constructor(
             prepared.hex,
             network,
             core.postHex,
-            claim = { send -> payments.claim(wallet.guardKey, send).also { if (it == Claim.Written) unconfirmedSend = send } },
+            claim = { send -> guards.claim(send).also { if (it == Claim.Written) unconfirmedSend = send } },
             clear = { clearUnconfirmedSend(it) },
         )
         when (posted) {
@@ -355,10 +360,10 @@ class DescribedWallet internal constructor(
     /** Posts the guarded payment's own bytes again, as [SingleSigWallet.repost] does: the same transaction, so it can never pay twice. Only [Repost.Out] drops the guard. */
     override suspend fun repost(): Repost = withContext(io) {
         val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = payments.repost(wallet.guardKey, pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
+        val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
         if (outcome == Repost.Out && !pending.holdsCancel) {
-            payments.settle(wallet.guardKey, pending)
-            if (unconfirmedSend == pending) unconfirmedSend = null
+            guards.settle(pending)
+            letGo(pending)
         }
         outcome
     }
@@ -368,8 +373,13 @@ class DescribedWallet internal constructor(
      * the phone, and only that one. False, with it kept, when the phone could not drop it.
      */
     override fun clearUnconfirmedSend(guard: Unsettled): Boolean {
-        if (!payments.settle(wallet.guardKey, guard)) return false
-        if (unconfirmedSend == guard) unconfirmedSend = null
+        if (!guards.settle(guard)) return false
+        letGo(guard)
         return true
+    }
+
+    /** Takes [settled] off this screen's state. Another guard the phone still keeps for this wallet shows in its place. */
+    private fun letGo(settled: Unsettled) {
+        if (unconfirmedSend == settled) unconfirmedSend = guards.held().takeUnless { it == settled }
     }
 }

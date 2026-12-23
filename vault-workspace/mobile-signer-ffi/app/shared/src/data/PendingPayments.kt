@@ -37,7 +37,7 @@ sealed interface Swap {
 
 /**
  * The pay-twice guards on this phone: for each wallet, the payment that may be out. A key is 8 hex: a one-key wallet's guardKey, or the
- * master fingerprint that a build before [SingleSigRecord] used, which stops every wallet of that key ([PhoneSingleSigChain]). They live in [file], a
+ * master fingerprint that a build before [SingleSigRecord] used, which stops every one-key wallet of that key ([OneKeyGuard]). They live in [file], a
  * plain file in app storage that no backup copies, not in the secure store, so a phone that cannot keep a secret still keeps its
  * guard. The file holds no key, address or amount in the clear, only txids, times, and the signed transaction of a guard written
  * since that kept it, which the chain makes public once a payment is out and which leaves with its line.
@@ -56,9 +56,9 @@ sealed interface Swap {
  * Only a wallet's own settle deletes its guard, never a forget of the wallet, so the same words imported again still refuse until
  * that payment settles.
  */
-class PendingPayments internal constructor(private val file: PlainFile?) {
+class PendingPayments internal constructor(private val file: PlainFile?) : KeyGuards {
     /** The guard of the wallet [fingerprint]: null when it has none or there is no [file], and [DamagedGuard] while the file is damaged, or was and this wallet is not cleared. */
-    fun of(fingerprint: String): Unsettled? = synchronized(guardLock) {
+    override fun of(fingerprint: String): Unsettled? = synchronized(guardLock) {
         val f = file ?: return@synchronized null
         val guards = f.guards() ?: return@synchronized DamagedGuard
         guards.of(fingerprint)
@@ -127,7 +127,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) {
      * False, dropping nothing, while a [repost] of that payment runs in this process. False too when the write or the delete that
      * drops it failed, so the guard may still be on the phone and the screen says the clear could not finish.
      */
-    fun settle(fingerprint: String, guard: Unsettled): Boolean = synchronized(guardLock) {
+    override fun settle(fingerprint: String, guard: Unsettled): Boolean = synchronized(guardLock) {
         val f = file ?: return@synchronized true
         val guards = f.guards()
         when (guard) {
