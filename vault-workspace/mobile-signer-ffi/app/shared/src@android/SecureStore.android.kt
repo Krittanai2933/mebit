@@ -576,17 +576,18 @@ internal fun openEnvelope(envelope: ByteArray, unwrap: (ByteArray) -> ByteArray,
 
 /**
  * Every envelope of one group of equal wrapped keys, each with the copy it was read from, opened with one use of [unwrap]: the first
- * envelope that unwraps runs it and the rest reuse that key, because a Keystore use costs an OS prompt. Returns each result in
- * order and the data key as a copy the caller owns, or null when nothing unwrapped.
+ * envelope that needs the key runs it and the rest reuse its answer, because a Keystore use costs an OS prompt. A failure is reused too:
+ * it ends the Keystore operation, so a second try would fail for that and hide why the key does not open. Returns each result in order
+ * and the data key, which the caller owns, or null when nothing unwrapped.
  */
 internal fun openWithOneUnwrap(
     envelopes: List<Pair<ByteArray, StoreVersion>>,
     unwrap: (ByteArray) -> ByteArray,
     keystoreCode: (Throwable) -> Int?,
 ): Pair<List<ReadResult>, ByteArray?> {
-    var key: ByteArray? = null
+    var key: Result<ByteArray>? = null
     val results = envelopes.map { (envelope, version) ->
-        openEnvelope(envelope, { wrapped -> key?.copyOf() ?: unwrap(wrapped).also { key = it.copyOf() } }, keystoreCode, version)
+        openEnvelope(envelope, { wrapped -> (key ?: runCatching { unwrap(wrapped) }.also { key = it }).getOrThrow().copyOf() }, keystoreCode, version)
     }
-    return results to key
+    return results to key?.getOrNull()
 }

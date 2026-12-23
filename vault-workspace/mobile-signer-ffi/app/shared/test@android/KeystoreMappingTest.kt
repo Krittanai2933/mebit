@@ -280,13 +280,53 @@ class KeystoreMappingTest {
         assertContentEquals(phoneKey.dataKey, key)
     }
 
+    // Measured on the API 36 emulator after a lock change: the dead key fails the unwrap with code 10, and any later use of that cipher fails
+    // because its operation has ended. A key read as TryLater for that second failure told its owner to reopen the app at every launch.
     @Test
-    fun aFailedUnwrapIsTriedPerEnvelopeAndLeavesNoKey() {
-        val envelopes = List(2) { sealEnvelope(ByteArray(173) { 7 }, phoneKey) }
-        val needsAuth: (ByteArray) -> ByteArray = { throw IllegalBlockSizeException() }
-        val (results, key) = openWithOneUnwrap(envelopes.map { it to ANY_VERSION }, needsAuth) { 2 }
-        assertTrue(results.all { name(it) == "Unavailable(TryLater)" }, "the owner must be asked again, so nothing may read as damage")
-        assertNull(key, "no key to adopt")
+    fun theFirstFailedUnwrapAnswersForEveryEnvelopeAndLeavesNoKey() {
+        val neverOpens = IllegalBlockSizeException("the key does not fit")
+        val operationEnded = IllegalBlockSizeException("the operation has ended")
+        val codes: (Throwable) -> Int? = { if (it === neverOpens) 10 else 2 }
+        for ((case, first, expected) in listOf(
+            Triple("a key that never opens", neverOpens, "Unreadable"),
+            Triple("a key that may open later", operationEnded, "Unavailable(TryLater)"),
+        )) {
+            val envelopes = List(3) { sealEnvelope(ByteArray(173) { 7 }, phoneKey) }
+            var unwraps = 0
+            val once: (ByteArray) -> ByteArray = { throw if (unwraps++ == 0) first else if (first === neverOpens) operationEnded else neverOpens }
+            val (results, key) = openWithOneUnwrap(envelopes.map { it to ANY_VERSION }, once, codes)
+            assertEquals(List(3) { expected }, results.map(::name), case)
+            assertEquals(1, unwraps, "$case: one use of the Keystore key")
+            assertNull(key, "$case: no key to adopt")
+        }
+    }
+
+    @Test
+    fun anEnvelopeDamagedBeforeAGoodOneFailsAloneAndLeavesTheKeyWhole() {
+        val payload = ByteArray(173) { 7 }
+        val good = sealEnvelope(payload, phoneKey)
+        val badLayout = good.copyOf(good.size / 2)
+        val badTag = good.copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
+        for ((case, damaged) in listOf("a layout that does not parse" to badLayout, "a bad tag" to badTag)) {
+            var unwraps = 0
+            val (results, key) = openWithOneUnwrap(listOf(damaged, good, good).map { it to LATER_VERSION }, { w -> unwraps++; unwrapWith(pair)(w) }, noCode)
+            assertEquals("Unreadable", name(results[0]), case)
+            for (after in results.drop(1)) assertContentEquals(payload, assertIs<ReadResult.Bytes>(after).bytes, "$case: an envelope after it")
+            assertEquals(1, unwraps, "$case: one use of the Keystore key")
+            assertContentEquals(phoneKey.dataKey, key, "$case: the data key the caller keeps is not wiped")
+        }
+    }
+
+    @Test
+    fun anEnvelopeWhoseLayoutDoesNotParseNeverAsksForTheKeyAndHidesNoLaterFailure() {
+        val good = sealEnvelope(ByteArray(173) { 7 }, phoneKey)
+        var unwraps = 0
+        val (alone, noKey) = openWithOneUnwrap(listOf(good.copyOf(good.size / 2) to ANY_VERSION), { unwraps++; error("unused") }, noCode)
+        assertEquals("Unreadable", name(alone.single()))
+        assertEquals(0, unwraps, "no use of the Keystore key")
+        assertNull(noKey, "no key to adopt")
+        val (mixed, _) = openWithOneUnwrap(listOf(good.copyOf(good.size / 2), good).map { it to ANY_VERSION }, { throw IllegalBlockSizeException() }) { 2 }
+        assertEquals(listOf("Unreadable", "Unavailable(TryLater)"), mixed.map(::name), "each keeps its own reason")
     }
 
     @Test

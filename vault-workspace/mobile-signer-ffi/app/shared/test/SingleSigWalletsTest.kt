@@ -33,6 +33,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
+private const val DELETED_KEY_LINE = "ไม่พบกุญแจนี้ในเครื่อง · นำเข้า 24 คำเดิมเข้าคลังกุญแจเพื่อส่งเงิน"
+
 class SingleSigWalletsTest {
     private val bip48Xpub = "tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNdUXKJAQN8x4aZ4j6UZqGfnqFrD4NqyaTVGKbvEW54tsvPTK2UoSbCC1PJY8iCNiwTL3RWZEheQ"
     private val jadeFp = "11223344"
@@ -83,6 +85,7 @@ class SingleSigWalletsTest {
             phoneKeys = { wallets.listed },
             notKept = wallets::notKept,
             payments = wallets.payments,
+            unopened = { wallets.unopened },
             core = core,
             quoteSend = { _, _, _, _, _, amount, rate ->
                 quoteCalls++
@@ -219,7 +222,7 @@ class SingleSigWalletsTest {
         val unreadStorage = FakeVaultsStorage().apply { unreadable = true }
         val unreadBook = SavedVaults(unreadStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) })
         unreadBook.edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET)) }
-        val unreadSingleSigs = SingleSigWallets(unreadBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT)
+        val unreadSingleSigs = SingleSigWallets(unreadBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT, unopened = { emptyMap() })
         assertEquals(
             SingleSigAdd.NotSaved,
             unreadSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT)),
@@ -238,7 +241,7 @@ class SingleSigWalletsTest {
                 sync()
                 edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET)) }
             }
-            val badSingleSigs = SingleSigWallets(badBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT)
+            val badSingleSigs = SingleSigWallets(badBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT, unopened = { emptyMap() })
             assertEquals(SingleSigAdd.NotSaved, badSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT)), "$label: stale duplicate")
             assertEquals(SingleSigAdd.NotSaved, badSingleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)), "$label: valid key")
             assertEquals(emptyList(), badBook.current.singleSigs, label)
@@ -250,7 +253,7 @@ class SingleSigWalletsTest {
         failStorage.failWrite = true
         assertEquals(
             SingleSigAdd.NotSaved,
-            SingleSigWallets(failBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT).add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)),
+            SingleSigWallets(failBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT, unopened = { emptyMap() }).add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT)),
         )
         assertEquals(emptyList(), failBook.current.singleSigs)
 
@@ -261,7 +264,7 @@ class SingleSigWalletsTest {
 
         val unsyncedBook = SavedVaults(sharedStorage, KeyNetwork.TEST, owners = { VaultOwners(listOf(PUBLIC_FINGERPRINT), everyPlaceOpened = true) })
         assertEquals(emptyList(), unsyncedBook.current.hardware, "memory has not synced yet")
-        val unsyncedSingleSigs = SingleSigWallets(unsyncedBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT)
+        val unsyncedSingleSigs = SingleSigWallets(unsyncedBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT, unopened = { emptyMap() })
         assertEquals(
             SingleSigAdd.Duplicate(hw.name),
             unsyncedSingleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT, PUBLIC_FINGERPRINT.uppercase())),
@@ -357,16 +360,16 @@ class SingleSigWalletsTest {
 
         // post() refuses even a previously prepared heldSend, drops it, and never broadcasts!
         assertFalse(chain.post(), "post must refuse once phone key is deleted")
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
         assertNull(chain.heldSend, "heldSend dropped when key is missing")
         assertEquals(0, broadcasts)
 
-        // quote() and prepare() refuse cleanly with MISSING_KEY_SEND_LINE and never invoke hotQuote/hotPrepare.
+        // quote() and prepare() refuse cleanly and never invoke hotQuote/hotPrepare.
         val beforeCounts = rig.counts()
         val quoted = chain.quote(SendRequest("tb1qdest", 10_000L, 5L, sendAll = false))
-        assertEquals(QuoteLoad.Failed(MISSING_KEY_SEND_LINE), quoted)
+        assertEquals(QuoteLoad.Failed(DELETED_KEY_LINE), quoted)
         assertFalse(chain.prepare(10_000L, 5L, "tb1qdest"))
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
         assertEquals(beforeCounts, rig.counts(), "watch-only quote/prepare never reach signing functions")
 
         // Multisig vault marks the deleted phone key Elsewhere(KEY_NOT_HERE) while keeping Jade signable.
@@ -430,9 +433,9 @@ class SingleSigWalletsTest {
 
         assertEquals(KeyRemoval.Removed, rig.wallets.removeKey(phone, rig.book, ownerCheck = { true }))
         assertFalse(chain.prepareFeeBump(10L), "fee bump refuses without phone key")
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
         assertFalse(chain.prepareCancel(10L), "cancel refuses without phone key")
-        assertEquals(MISSING_KEY_SEND_LINE, chain.lastError)
+        assertEquals(DELETED_KEY_LINE, chain.lastError)
     }
 
     @Test
@@ -506,7 +509,7 @@ class SingleSigWalletsTest {
             }
             assertEquals(0, posts, line)
             assertEquals("$PUBLIC_FINGERPRINT $line\n", guards.text, "the guard stays as the build before wrote it")
-            assertEquals(QuoteLoad.Failed(MISSING_KEY_SEND_LINE), rig.quoted(ofAnotherKey), "another key's wallet has no payment out")
+            assertEquals(QuoteLoad.Failed(DELETED_KEY_LINE), rig.quoted(ofAnotherKey), "another key's wallet has no payment out")
         }
     }
 

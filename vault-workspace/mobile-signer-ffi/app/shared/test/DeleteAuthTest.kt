@@ -78,6 +78,7 @@ class DeleteAuthTest {
             book = book,
             phoneKeys = { wallets.listed },
             notKept = wallets::notKept,
+            unopened = { wallets.unopened },
             payments = wallets.payments,
             describe = { descriptor, _ -> WalletShape(1u, emptyList(), firstAddressFor(descriptor), 0uL) },
         )
@@ -474,7 +475,7 @@ class DeleteAuthTest {
 
         // MemoryOnly (storage == null)
         val memBook = SavedVaults.memoryOnly().apply { edit { it.copy(singleSigs = listOf(sig)) } }
-        val memSingleSigs = SingleSigWallets(memBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT)
+        val memSingleSigs = SingleSigWallets(memBook, phoneKeys = { emptyList() }, notKept = EVERY_KEY_KEPT, unopened = { emptyMap() })
         assertEquals(SingleSigRemoval.NotSaved, memSingleSigs.remove(sig.id, countCheck))
         assertEquals(0, calls, "MemoryOnly book must not prompt")
 

@@ -16,6 +16,7 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.Why
+import com.mebit.app.data.DescribedCore
 import com.mebit.app.data.FakeSecureStore
 import com.mebit.app.data.FakeShelf
 import com.mebit.app.data.FakeVaultsStorage
@@ -27,15 +28,19 @@ import com.mebit.app.data.PUBLIC_FINGERPRINT
 import com.mebit.app.data.PUBLIC_JADE_WALLET
 import com.mebit.app.data.PUBLIC_WORDS_12
 import com.mebit.app.data.PUBLIC_WORDS_24
+import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.SavedWallet
+import com.mebit.app.data.SendDraft
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallet
+import com.mebit.app.data.SingleSigWallets
 import com.mebit.app.data.Wallets
 import com.mebit.app.feature.onboarding.AddressTypeScreen
+import com.mebit.app.feature.send.S4SendScreen
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
@@ -188,6 +193,9 @@ class NavHostIosTest {
             scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
                 .first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
                 .config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+
+        /** Every text on the screen. */
+        fun texts(): List<String> = nodes().mapNotNull { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } }
 
         /** Invokes [tag]'s tap twice before the next frame, as two quick taps land. */
         suspend fun doubleTap(tag: String) {
@@ -779,6 +787,179 @@ class NavHostIosTest {
             assertTrue("screen_send/s3" in tags(), "${tags()}")
             assertFalse("receive_no_key" in tags())
             close()
+        }
+    }
+
+    private fun walletOf(id: String, session: OnboardingSession): SingleSigRecord = SingleSigRecord(
+        id, "กระเป๋า $id", AddressType.NATIVE_SEGWIT, session.fingerprint,
+        hotAccountXpub(session.words, session.passphrase, KeyNetwork.TEST, AddressType.NATIVE_SEGWIT).xpub,
+        hotReceiveAddress(session.words, session.passphrase, KeyNetwork.TEST, AddressType.NATIVE_SEGWIT, 0u),
+        network = KeyNetwork.TEST,
+    )
+
+    /**
+     * A phone after a launch that opened its key at place 1 and got [answer] for the one at place 2, which the user made there without a
+     * backup, or imported from the public 24 words. Each key has its one-key wallet, "sig_1" and "sig_2".
+     */
+    private suspend fun phoneWithAKeyThatDidNotOpen(answer: ReadResult, imported: Boolean = false): Phone {
+        val phone = phoneWithAKeyAndNoWallet()
+        val second = assertNotNull(phone.wallets.beginAdd()).session
+        if (imported) second.restoreFromWords(PUBLIC_WORDS_24) else second.generateThisDevice()
+        second.endFirstSetup()
+        assertEquals(SaveState.Saved, second.saved)
+        val wallets = listOf(walletOf("sig_1", phone.wallets.at(Place.FIRST).session), walletOf("sig_2", second))
+        phone.book.edit { it.copy(singleSigs = wallets, lastSingleSigNumber = 2) }
+        phone.shelf.places.getValue(Place.all[1]).read = answer
+        return phone.relaunch().second.also { it.book.sync() }
+    }
+
+    /** What a wallet whose key did not open must not say, because the key is still on the phone: the badge, lines and banners of a deleted key. */
+    private fun Screen.neverCallsTheKeyGone(where: String) {
+        for (gone in listOf("ไม่มีกุญแจ", "ไม่พบกุญแจ", "ไม่มีในคลังกุญแจ")) assertFalse(texts().any { gone in it }, "$where says $gone: ${texts()}")
+        for (tag in listOf("missing_key_policy", "receive_no_key")) assertFalse(tag in tags(), "$where shows $tag")
+    }
+
+    /** What Receive shows over its QR for a key that did not open, and whether it offers the import. */
+    private fun Screen.warnsOfAnUnopenedKey(advice: String, import: Boolean, where: String) {
+        assertTrue("receive_unopened_key" in tags(), "$where: ${tags()}")
+        assertTrue("เปิดกุญแจไม่ได้" in texts() && advice in texts(), "$where: ${texts()}")
+        assertEquals(import, "cta_receive_import_key" in tags(), "$where: the import link")
+        neverCallsTheKeyGone(where)
+    }
+
+    /** GitHub issue #122. The key was never backed up, so before the launch that did not open it Receive stopped at the backup gate. */
+    @Test
+    fun aWalletWhoseKeyDidNotOpenSaysSoOnItsCardHomeReceiveAndSend(): Unit = runBlocking {
+        for ((answer, import) in listOf(ReadResult.KeyGone to true, ReadResult.Unavailable(Why.TryLater) to false)) {
+            val receiveAdvice = if (import) "ถ้าไม่มี 24 คำ อย่ารับเงิน" else "ปิดแล้วเปิดแอปใหม่ก่อนรับเงิน"
+            val phone = phoneWithAKeyThatDidNotOpen(answer)
+            val screen = Screen(phone, Stop(MovieRoute.VaultList, Place.FIRST))
+            screen.until("card_spending_sig_2")
+            screen.settle()
+            assertTrue("กุญแจเดียว · เปิดกุญแจไม่ได้" in screen.spoken("card_spending_sig_2"), "$answer: ${screen.spoken("card_spending_sig_2")}")
+            assertTrue("กุญแจเดียว · มือถือของฉัน" in screen.spoken("card_spending_sig_1"), "$answer: the key that opened ${screen.spoken("card_spending_sig_1")}")
+            assertTrue("wallets_unopened" in screen.tags(), "$answer: the notice names the key")
+            screen.neverCallsTheKeyGone("$answer, the Wallet list")
+
+            screen.tap("card_spending_sig_2")
+            screen.until("unopened_key_policy")
+            assertEquals("เปิดกุญแจไม่ได้ · ยังส่งเงินไม่ได้", screen.text("key_status_line"))
+            screen.tap("key_details_toggle")
+            screen.until("key_fingerprint")
+            screen.neverCallsTheKeyGone("$answer, Home")
+
+            screen.tap("cta_s1_receive")
+            screen.until("screen_send/s3")
+            screen.settle()
+            screen.warnsOfAnUnopenedKey(receiveAdvice, import, "$answer, Receive")
+            screen.close()
+
+            Screen(phone, Stop(MovieRoute.S4Send, Place.FIRST, singleSig = "sig_2")).run {
+                until("missing_key_banner")
+                settle()
+                assertTrue("เปิดกุญแจไม่ได้" in texts(), "$answer: ${texts()}")
+                assertEquals(if (import) "นำเข้า 24 คำเดิมเพื่อส่งเงิน" else "ปิดแล้วเปิดแอปใหม่ก่อนส่งเงิน", text("missing_key_banner"))
+                assertFalse(takesATap("cta_s4_review"), "$answer: ตรวจสอบ is off")
+                neverCallsTheKeyGone("$answer, Send")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun everyWayIntoReceiveWarnsOfAKeyThatDidNotOpenOverTheQrOnASmallScreenToo(): Unit = runBlocking {
+        for ((answer, import) in listOf(ReadResult.KeyGone to true, ReadResult.Unavailable(Why.TryLater) to false)) {
+            val advice = if (import) "ถ้าไม่มี 24 คำ อย่ารับเงิน" else "ปิดแล้วเปิดแอปใหม่ก่อนรับเงิน"
+            val phone = phoneWithAKeyThatDidNotOpen(answer)
+            Screen(phone, Stop(MovieRoute.ChooseWalletReceive, Place.FIRST)).run {
+                until("choose_sig_sig_2")
+                assertTrue("กุญแจเดียว · เปิดกุญแจไม่ได้" in spoken("choose_sig_sig_2"), "$answer: ${spoken("choose_sig_sig_2")}")
+                neverCallsTheKeyGone("$answer, the รับ / ส่ง list")
+                tap("choose_sig_sig_2")
+                until("screen_send/s3")
+                settle()
+                warnsOfAnUnopenedKey(advice, import, "$answer, from the รับ / ส่ง list")
+                close()
+            }
+            for (route in listOf(MovieRoute.S3Receive, MovieRoute.S2ReceiveBackupGate)) Screen(phone, Stop(route, Place.FIRST, singleSig = "sig_2"), height = 640).run {
+                until("ss_receive_qr")
+                settle()
+                warnsOfAnUnopenedKey(advice, import, "$answer, $route")
+                assertTrue(inView("receive_unopened_key"), "$answer, $route: in view without a scroll")
+                assertTrue(top("receive_unopened_key") < top("ss_receive_qr"), "$answer, $route: over the QR")
+                close()
+            }
+            Screen(phone, Stop(MovieRoute.S3Receive, Place.FIRST, singleSig = "sig_1")).run {
+                until("ss_receive_qr")
+                settle()
+                assertFalse("receive_unopened_key" in tags() || "receive_no_key" in tags(), "$answer: the key that opened")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun theImportLinkOfAKeyThatNeverOpensBringsItsWalletBack(): Unit = runBlocking {
+        val phone = phoneWithAKeyThatDidNotOpen(ReadResult.KeyGone, imported = true)
+        Screen(phone, Stop(MovieRoute.S3Receive, Place.FIRST, singleSig = "sig_2")).run {
+            tap("cta_receive_import_key")
+            tap("seed_slot_0")
+            type("seed_input", PUBLIC_WORDS_24.joinToString(" ") + " ")
+            settle()
+            tap("cta_import_seed")
+            until("screen_keys/keyring")
+            tap("tab_wallets")
+            tap("card_spending_sig_2")
+            until("key_status_line")
+            assertFalse("unopened_key_policy" in tags(), "Home names the key again: ${text("key_status_line")}")
+            tap("cta_s1_receive")
+            until("screen_send/s3")
+            settle()
+            assertFalse("receive_unopened_key" in tags(), "Receive warns no more")
+            close()
+        }
+        assertEquals(setOf(Place.all[1]), phone.wallets.unopened.keys, "the record that never opens waits for the user to delete it")
+    }
+
+    @Test
+    fun theDeleteSheetNeverSaysThatAKeyThatDidNotOpenIsOnTheKeyring(): Unit = runBlocking {
+        for (answer in listOf(ReadResult.KeyGone, ReadResult.Unavailable(Why.TryLater))) {
+            val phone = phoneWithAKeyThatDidNotOpen(answer)
+            for ((id, keyLine) in listOf("sig_1" to "และกุญแจยังอยู่ในคลังกุญแจ", "sig_2" to "และ 24 คำเดิมนำกระเป๋ากลับมาได้")) Screen(phone, Stop(MovieRoute.VaultList, Place.FIRST)).run {
+                tap("cta_more_$id")
+                tap("menu_delete_$id")
+                until("cta_remove_confirm")
+                settle()
+                assertTrue("กระเป๋าจะถูกลบออกจากเครื่องนี้ · เหรียญยังอยู่บนเครือข่าย $keyLine" in texts(), "$answer, $id: ${texts()}")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun sendIsOffForAKeyThatDidNotOpenEvenWithAPaymentThatTheWalletCouldMake(): Unit = runBlocking {
+        val phone = phoneWithAKeyThatDidNotOpen(ReadResult.KeyGone)
+        val singleSigs = SingleSigWallets(
+            phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, unopened = { phone.wallets.unopened },
+            core = DescribedCore(
+                snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
+                history = { _, _ -> emptyList() },
+                feeTiers = { error("no network") },
+            ),
+        )
+        for ((id, opened) in listOf("sig_1" to true, "sig_2" to false)) {
+            val chain = singleSigs.chain(assertNotNull(singleSigs.find(id))).apply { refresh() }
+            val draft = SendDraft().apply {
+                destination = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
+                setAmountInSats(10_000L)
+            }
+            Screen { S4SendScreen(chain, draft, QuoteCache({ null }, { 0L }), { false }, { false }, {}, {}, null, {}) }.run {
+                until("cta_s4_review")
+                settle()
+                assertEquals(opened, takesATap("cta_s4_review"), id)
+                assertEquals(!opened, "missing_key_banner" in tags(), id)
+                close()
+            }
         }
     }
 

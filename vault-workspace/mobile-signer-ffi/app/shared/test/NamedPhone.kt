@@ -136,6 +136,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         book,
         phoneKeys = { wallets.listed },
         notKept = wallets::notKept,
+        unopened = { wallets.unopened },
         payments = wallets.payments,
         describe = ::fakeDescribe,
         core = core,
