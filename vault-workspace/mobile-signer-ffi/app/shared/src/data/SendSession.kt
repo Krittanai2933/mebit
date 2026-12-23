@@ -30,6 +30,24 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlin.time.Clock
 
+/** What the wallet is. A real key is only ever [Live] or [Unavailable] once its first read ends. */
+enum class WalletMode {
+    /** Nothing read yet. Screens show it as loading. */
+    Demo,
+
+    /** A real key whose snapshot loaded. The balance and the address came from the chain. */
+    Live,
+
+    /** A real key whose snapshot failed. The balance is unknown and the address is derived from the key offline. */
+    Unavailable,
+}
+
+/** A payment the core signed that nothing has posted: what [PhoneSingleSigChain.prepare] holds until [PhoneSingleSigChain.post] sends it or [PhoneSingleSigChain.dropHeldSend] lets it go. [network] is the one it was signed for, so it cannot go anywhere else. */
+data class HeldSend(val prepared: PreparedSend, val network: KeyNetwork)
+
+/** A [kind] replacement of the guard [replaces] that the core signed and nothing has posted. [PhoneSingleSigChain.prepareReplacement] holds it until [PhoneSingleSigChain.postReplacement] sends it or [PhoneSingleSigChain.dropHeldReplacement] lets it go. [network] is the one it was signed for, and [rateSatVb] the rate it was asked for. */
+data class HeldReplacement(val prepared: PreparedSend, val network: KeyNetwork, val replaces: UnconfirmedSend, val kind: Replacement, val rateSatVb: Long)
+
 /**
  * Single-sig hot wallet surface for Movie Page S*.
  * Uses the session's address type + Esplora (hot_* UniFFI).
@@ -51,54 +69,6 @@ class SingleSigWallet(
     private val cancelAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareCancel,
     private val quoteSend: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong?, feeRateSatVb: ULong) -> QuotedSend = ::hotQuoteSend,
 ) : HomeSource {
-    /** What the wallet is. A real key is only ever [Live] or [Unavailable] once its first read ends. */
-    enum class WalletMode {
-        /** Nothing read yet. Screens show it as loading. */
-        Demo,
-
-        /** A real key whose snapshot loaded. The balance and the address came from the chain. */
-        Live,
-
-        /** A real key whose snapshot failed. The balance is unknown and the address is derived from the key offline. */
-        Unavailable,
-    }
-
-    /** A payment that may be out, which stops every new one: [UnconfirmedSend] when the phone's guard names it, [DamagedGuard] when the guard file is damaged. */
-    sealed interface Unsettled
-
-    /**
-     * A signed payment that may be out, because its post began and has not been answered with a refusal or an explorer that lists it.
-     * [txid] is the one hot_prepare_send_at_rate computed. [sinceSeconds] is the phone clock when the post began. [hex] is the signed
-     * transaction the guard file keeps beside it, whose txid is [txid], so [repost] can post the same payment again. Null for a guard
-     * written without it, by a build before it or by the move from an older record.
-     * A replacement ([postReplacement]) spends every coin of the payment it replaces, so one chain of them can pay at most once.
-     * [replaces] names the earlier payments of its chain, oldest first, because any of them may be the one that is out, and
-     * [holdsCancel] is true once the chain holds a cancel. Both only beside [hex].
-     */
-    data class UnconfirmedSend(
-        val txid: String,
-        val sinceSeconds: Long,
-        val hex: String? = null,
-        val replaces: List<String> = emptyList(),
-        val holdsCancel: Boolean = false,
-    ) : Unsettled {
-        /**
-         * Whether [history] shows this chain settled. It must list the txid or one this replaced, and once the chain holds a cancel only
-         * with a block behind it, because until a block holds one transaction of the chain the payment it cancels may still confirm.
-         */
-        fun settledBy(history: List<HotTx>): Boolean =
-            history.any { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }
-    }
-
-    /** The guard file is on the phone but cannot be read or decoded, so a payment may be out whose txid and time are lost. No explorer can settle it, only the user. */
-    data object DamagedGuard : Unsettled
-
-    /** A payment the core signed that nothing has posted: what [prepare] holds until [post] sends it or [dropHeldSend] lets it go. [network] is the one it was signed for, so [post] cannot send it anywhere else. */
-    data class HeldSend(val prepared: PreparedSend, val network: KeyNetwork)
-
-    /** A [kind] replacement of the guard [replaces] that the core signed and nothing has posted. [prepareReplacement] holds it until [postReplacement] sends it or [dropHeldReplacement] lets it go. [network] is the one it was signed for, and [rateSatVb] the rate it was asked for. */
-    data class HeldReplacement(val prepared: PreparedSend, val network: KeyNetwork, val replaces: UnconfirmedSend, val kind: Replacement, val rateSatVb: Long)
-
     /** The [WalletMode] the last [bindSession] left. [WalletMode.Demo] until the first bind. */
     override var mode: WalletMode by mutableStateOf(WalletMode.Demo)
         private set
@@ -574,8 +544,8 @@ private const val ABNORMAL_HISTORY = "ประวัติของกระเ
  * Whether screens may show and spend the wallet's figures. Never a live wallet's until its scan reached the end of the wallet,
  * so a sum of part of the wallet never reads as its balance and makes the user think money is missing.
  */
-fun figuresKnown(mode: SingleSigWallet.WalletMode, scan: HotScan): Boolean =
-    mode == SingleSigWallet.WalletMode.Live && scan == HotScan.COMPLETE
+fun figuresKnown(mode: WalletMode, scan: HotScan): Boolean =
+    mode == WalletMode.Live && scan == HotScan.COMPLETE
 
 /** Home's red line for a snapshot whose scan a host lied in, or null. */
 fun scanErrorThai(scan: HotScan): String? = ABNORMAL_HISTORY.takeIf { scan == HotScan.UNVERIFIED }
@@ -659,7 +629,7 @@ fun feeQuestion(held: PreparedSend, shown: SendQuote): FeeQuestion? {
 }
 
 /** What the card of a signed fee bump or cancel says about its fee beyond the fee row, or null: a rate above [HIGH_FEE_RATE] and the change it put into the fee. */
-fun replacementQuestion(held: SingleSigWallet.HeldReplacement): FeeQuestion? {
+fun replacementQuestion(held: HeldReplacement): FeeQuestion? {
     val dustSats = held.prepared.dustChangeSats.toLong()
     // shortcut: the line follows the rate asked (the fast tier), so a rate that BIP-125 rule 6 raised past 2,000 shows no line. Upgrade if PreparedSend ever carries the rate paid.
     val reasons = listOfNotNull(FeeReason.HighRate.takeIf { held.rateSatVb > HIGH_FEE_RATE }, FeeReason.ChangeToFee.takeIf { dustSats > 0 })
@@ -670,7 +640,7 @@ fun replacementQuestion(held: SingleSigWallet.HeldReplacement): FeeQuestion? {
  * The line the card of a signed fee bump shows under its amount when the new fee came out of that amount ([PreparedSend.amountCutSats]),
  * or null. Draft copy awaiting design review (open item 86).
  */
-fun amountCutLine(held: SingleSigWallet.HeldReplacement): String? =
+fun amountCutLine(held: HeldReplacement): String? =
     held.prepared.amountCutSats.toLong().takeIf { it > 0 }?.let { "ผู้รับจะได้น้อยกว่ารายการเดิม ${thousands(it)} sat เพราะค่าธรรมเนียมใหม่หักจากจำนวนที่ส่ง" }
 
 /** The three tiers of board 4.4. [satPerVb] is the board's fixed rate, which [LiveFeeTiers.DEFAULT] uses until the live rates arrive or when they cannot be fetched. */

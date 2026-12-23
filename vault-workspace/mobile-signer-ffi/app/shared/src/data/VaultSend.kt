@@ -3,9 +3,6 @@ package com.mebit.app.data
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
 import com.mebit.app.sha256
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan

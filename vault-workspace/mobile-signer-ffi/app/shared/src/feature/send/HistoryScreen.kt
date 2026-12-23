@@ -11,7 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.HomeSource
-import com.mebit.app.data.SingleSigWallet.WalletMode
+import com.mebit.app.data.WalletMode
 import com.mebit.app.ui.components.MebitScreen
 import com.mebit.app.ui.theme.MbSlate
 import com.mebit.ffi.signer.HotTx

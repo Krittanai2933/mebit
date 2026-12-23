@@ -1,11 +1,39 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
 import com.mebit.ffi.signer.HotSendResult
+import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.MobileSignerException
+
+/** A payment that may be out, which stops every new one: [UnconfirmedSend] when the phone's guard names it, [DamagedGuard] when the guard file is damaged. */
+sealed interface Unsettled
+
+/**
+ * A signed payment that may be out, because its post began and has not been answered with a refusal or an explorer that lists it.
+ * [txid] is the one hot_prepare_send_at_rate computed. [sinceSeconds] is the phone clock when the post began. [hex] is the signed
+ * transaction the guard file keeps beside it, whose txid is [txid], so [GuardExits.repost] can post the same payment again. Null for a guard
+ * written without it, by a build before it or by the move from an older record.
+ * A replacement ([PhoneSingleSigChain.postReplacement]) spends every coin of the payment it replaces, so one chain of them can pay at most once.
+ * [replaces] names the earlier payments of its chain, oldest first, because any of them may be the one that is out, and
+ * [holdsCancel] is true once the chain holds a cancel. Both only beside [hex].
+ */
+data class UnconfirmedSend(
+    val txid: String,
+    val sinceSeconds: Long,
+    val hex: String? = null,
+    val replaces: List<String> = emptyList(),
+    val holdsCancel: Boolean = false,
+) : Unsettled {
+    /**
+     * Whether [history] shows this chain settled. It must list the txid or one this replaced, and once the chain holds a cancel only
+     * with a block behind it, because until a block holds one transaction of the chain the payment it cancels may still confirm.
+     */
+    fun settledBy(history: List<HotTx>): Boolean =
+        history.any { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }
+}
+
+/** The guard file is on the phone but cannot be read or decoded, so a payment may be out whose txid and time are lost. No explorer can settle it, only the user. */
+data object DamagedGuard : Unsettled
 
 /** How one [postWithGuard] ended. The wallet sets its own state from it, and [postedLine] is what its screens say. */
 sealed interface Posted {

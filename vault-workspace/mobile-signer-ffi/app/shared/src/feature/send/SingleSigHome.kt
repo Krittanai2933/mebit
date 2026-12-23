@@ -50,7 +50,7 @@ import com.mebit.app.data.HomeSource
 import com.mebit.app.data.PhoneKeyLink
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
-import com.mebit.app.data.SingleSigWallet.WalletMode
+import com.mebit.app.data.WalletMode
 import com.mebit.app.data.fingerprintGroups
 import com.mebit.app.data.hardwareSource
 import com.mebit.app.data.keySourceName

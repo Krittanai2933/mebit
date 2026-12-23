@@ -5,12 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.app.Place
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.HeldReplacement
-import com.mebit.app.data.SingleSigWallet.HeldSend
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
-import com.mebit.app.data.SingleSigWallet.WalletMode
 import com.mebit.app.sha256
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan

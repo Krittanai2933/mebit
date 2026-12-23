@@ -191,7 +191,7 @@ class Wallets internal constructor(
      * owner check, and those of records whose install failed and whose move the file refused. A Forget moves them all to the guard file
      * first, [removeBrokenKey] the one of its place, and [heldBackGuard] those of a key that is coming in or paying.
      */
-    private var oldGuards = emptyMap<Place, Pair<String, SingleSigWallet.UnconfirmedSend>>()
+    private var oldGuards = emptyMap<Place, Pair<String, UnconfirmedSend>>()
 
     /**
      * Every read and write of [oldGuards] holds it, a move into the guard file included, so a guard one thread moved and dropped never
@@ -217,7 +217,7 @@ class Wallets internal constructor(
      * onPhone), and a key of it that is already in stops every payment on it ([OnboardingSession.unconfirmedSend]), so no wallet of it
      * can pay while the guard is only in its record and in memory.
      */
-    private fun heldBackGuard(fingerprint: String): SingleSigWallet.UnconfirmedSend? =
+    private fun heldBackGuard(fingerprint: String): UnconfirmedSend? =
         moveOldGuards { _, f -> f.equals(fingerprint, ignoreCase = true) }.values.firstOrNull()?.second
 
     /**
@@ -227,16 +227,16 @@ class Wallets internal constructor(
     internal val keyGuards = object : KeyGuards {
         private fun session(fingerprint: String) = listed.firstOrNull { it.session.fingerprint.equals(fingerprint, ignoreCase = true) }?.session
 
-        override fun of(fingerprint: String): SingleSigWallet.Unsettled? {
+        override fun of(fingerprint: String): Unsettled? {
             // No answer from the session is not the last word: a key delete that runs now empties it, and the guard stays in the file.
             session(fingerprint)?.unconfirmedSend()?.let { return it }
             val held = heldBackGuard(fingerprint) // first, because it tries the move into the file again
             return payments.of(fingerprint) ?: held
         }
 
-        override fun settle(fingerprint: String, guard: SingleSigWallet.Unsettled): Boolean {
+        override fun settle(fingerprint: String, guard: Unsettled): Boolean {
             session(fingerprint)?.let { return it.clearUnconfirmedSend(guard) }
-            if (guard is SingleSigWallet.UnconfirmedSend && heldBackGuard(fingerprint)?.txid == guard.txid) return false
+            if (guard is UnconfirmedSend && heldBackGuard(fingerprint)?.txid == guard.txid) return false
             return payments.settle(fingerprint, guard)
         }
     }
@@ -326,7 +326,7 @@ class Wallets internal constructor(
     private fun installEvery(found: Map<Place, UnlockResult>, book: VaultsProbe): Every {
         val installed = mutableListOf<OpenWallet>()
         val left = LinkedHashMap<Place, UnlockResult>()
-        val guards = mutableMapOf<Place, Pair<String, SingleSigWallet.UnconfirmedSend>>()
+        val guards = mutableMapOf<Place, Pair<String, UnconfirmedSend>>()
         for ((place, r) in found) {
             if (r !is UnlockResult.Opened) {
                 left[place] = r
@@ -806,7 +806,7 @@ class Wallets internal constructor(
         // Only a history that lists the payment settles its guard, as a one-key bind settles its own. The empty list of a failed read says nothing.
         history?.getOrNull()?.let { listed ->
             val key = vaultGuardKey(vault)
-            (vaultPayments.of(key) as? SingleSigWallet.UnconfirmedSend)?.takeIf { it.settledBy(listed) }?.let { vaultPayments.settle(key, it) }
+            (vaultPayments.of(key) as? UnconfirmedSend)?.takeIf { it.settledBy(listed) }?.let { vaultPayments.settle(key, it) }
         }
         snapshot?.scan
     }
