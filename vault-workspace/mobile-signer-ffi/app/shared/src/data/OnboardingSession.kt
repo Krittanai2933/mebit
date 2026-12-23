@@ -421,15 +421,15 @@ class OnboardingSession(
 
     /**
      * After the user confirmed. Erases the saved wallet and the core's scan files, then clears memory. A failed erase keeps them and
-     * returns false. The pay-twice guards stay, a damaged guard file included: they hold no key and are keyed by fingerprint, so the
+     * returns false. The pay-twice guards stay, and a damaged guard file still stops every wallet: they hold no key and are keyed by fingerprint, so the
      * same words imported again take their guard back and refuse until it settles, and another wallet never meets them.
      * The record may hold the only copy of an older guard (flag 8). That is this session's own, or [oldGuard], which the gate read from
-     * a record it did not install, with that record's fingerprint. The guard moves to the guard file first, and while it cannot,
-     * nothing is erased and this returns false, as after a failed erase.
+     * a record it did not install, with that record's fingerprint. The guard moves to the guard file first, a damaged one
+     * included ([PendingPayments.keptForErase]), and while it cannot, nothing is erased and this returns false, as after a failed erase.
      */
     fun forgetSavedWallet(oldGuard: Pair<String, SingleSigWallet.UnconfirmedSend>? = null): Boolean {
         val (heldFor, guard) = oldGuard ?: (fingerprint to recordGuard)
-        if (guard != null && !payments.moved(heldFor, guard)) return false
+        if (guard != null && !payments.keptForErase(heldFor, guard)) return false
         return when (val r = wallet?.forget() ?: EraseResult.Erased) {
             EraseResult.Erased -> {
                 forgetScans()

@@ -200,10 +200,13 @@ class Wallets internal constructor(
      */
     private val oldGuardsLock = SynchronizedObject()
 
-    /** Moves the held guards [which] picks into the guard file, drops each that moved, and gives those still held back. */
-    private fun moveOldGuards(which: (Place, String) -> Boolean) = synchronized(oldGuardsLock) {
+    /**
+     * Moves the held guards [which] picks into the guard file, drops each that moved, and gives those still held back. With [erasing] their
+     * records go next, so a damaged file takes them too ([PendingPayments.keptForErase]).
+     */
+    private fun moveOldGuards(erasing: Boolean = false, which: (Place, String) -> Boolean) = synchronized(oldGuardsLock) {
         val held = oldGuards.filter { (place, g) -> which(place, g.first) }
-        val moved = held.filter { (_, g) -> payments.moved(g.first, g.second) }.keys
+        val moved = held.filter { (_, g) -> if (erasing) payments.keptForErase(g.first, g.second) else payments.moved(g.first, g.second) }.keys
         oldGuards = oldGuards - moved
         held - moved
     }
@@ -415,7 +418,7 @@ class Wallets internal constructor(
      * The guards themselves stay, so the same words imported again still refuse until that payment settles.
      */
     fun forgetEvery(): Boolean {
-        if (moveOldGuards { _, _ -> true }.isNotEmpty()) return false
+        if (moveOldGuards(erasing = true) { _, _ -> true }.isNotEmpty()) return false
         if (!shelf.eraseEvery()) return false
         shelf.store(Place.FIRST).writeMarker(Marker.Empty)
         forgetScans()
@@ -536,7 +539,7 @@ class Wallets internal constructor(
         withContext(Dispatchers.Default) { book.sync() }
         if (!book.ownedByKnown()) return KeyRemoval.NotErased
         if (!ownerCheck()) return KeyRemoval.Refused
-        if (moveOldGuards { p, _ -> p == place }.isNotEmpty()) return KeyRemoval.NotErased
+        if (moveOldGuards(erasing = true) { p, _ -> p == place }.isNotEmpty()) return KeyRemoval.NotErased
         if (savedAt(place).forget() !is EraseResult.Erased) return KeyRemoval.NotErased
         if (probeBook() != VaultsProbe.Empty) shelf.store(Place.FIRST).writeMarker(Marker.Kept)
         synchronized(oldGuardsLock) { oldGuards = oldGuards - place }
