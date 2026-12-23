@@ -127,22 +127,22 @@ internal fun UnconfirmedClearControl(
     if (!offered || repost.running) return
     var confirming by remember(pending) { mutableStateOf(false) }
     var stuck by remember(pending) { mutableStateOf(false) }
+    val text = clearConfirm(pending)
     Spacer(modifier = Modifier.height(12.dp))
     if (!confirming) {
-        LinkRow("ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้", "unconfirmed_clear") { confirming = true }
+        LinkRow(text.link, "unconfirmed_clear") { confirming = true }
         return
     }
     val shape = RoundedCornerShape(16.dp)
     Column(modifier = Modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
-        val text = clearConfirm(pending)
         Text(text.named, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag))
         Spacer(modifier = Modifier.height(6.dp))
         Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta("ยืนยันส่งใหม่", "unconfirmed_clear_confirm", { stuck = !exits.clearUnconfirmedSend(pending) }, height = 44.dp)
+        PrimaryCta(text.confirm, "unconfirmed_clear_confirm", { stuck = !exits.clearUnconfirmedSend(pending) }, height = 44.dp)
         if (stuck) {
             Spacer(modifier = Modifier.height(6.dp))
-            Text("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = Modifier.testTag("unconfirmed_clear_failed"))
+            Text(text.failed, color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = Modifier.testTag("unconfirmed_clear_failed"))
         }
         Spacer(modifier = Modifier.height(4.dp))
         LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) { confirming = false }
@@ -173,9 +173,17 @@ private val CANCEL_RETRY_COPY = RetryCopy(
 
 /**
  * What the clear's confirm names, under [tag], and the line under it, a draft awaiting design review. Any transaction of a chain may
- * be the one that is out, so it names every one, oldest first, and the user must check them all.
+ * be the one that is out, so it names every one, oldest first, and the user must check them all. [link] opens it, [confirm] is its button,
+ * and [failed] says that the phone could not finish the clear.
  */
-internal class ClearConfirm(val named: String, val tag: String, val warning: String)
+internal class ClearConfirm(
+    val named: String,
+    val tag: String,
+    val warning: String,
+    val link: String = "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้",
+    val confirm: String = "ยืนยันส่งใหม่",
+    val failed: String = "ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง",
+)
 
 /** The clear's confirm for the guard [pending]. */
 internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = when (pending) {
@@ -184,7 +192,27 @@ internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = wh
         "unconfirmed_clear_txid",
         if (pending.replaces.isEmpty()) ONE_PAYMENT_WARNING else CHAIN_WARNING,
     )
-    SingleSigWallet.DamagedGuard -> ClearConfirm("บันทึกการส่งครั้งก่อนเสียหาย ไม่ทราบ txid", "unconfirmed_clear_damaged", ONE_PAYMENT_WARNING)
+    SingleSigWallet.DamagedGuard -> ClearConfirm(
+        "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
+        "unconfirmed_clear_damaged",
+        "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
+        link = "ไม่มีรายการค้าง ส่งต่อได้",
+        confirm = "ยืนยันและส่งต่อ",
+        failed = "บันทึกไม่สำเร็จ ลองใหม่ภายหลัง",
+    )
+}
+
+/**
+ * Why Send stops for [guard]: [unconfirmed] for a payment that may be out. A damaged guard file stops every wallet, one that never paid
+ * included, so its words speak of the phone's record and not of an earlier payment. A draft awaiting design review.
+ */
+@Composable
+internal fun GuardPanel(guard: SingleSigWallet.Unsettled?, unconfirmed: String) {
+    if (guard == SingleSigWallet.DamagedGuard) {
+        IssuePanel("PAYMENT RECORD DAMAGED", "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้")
+    } else {
+        IssuePanel("PAYMENT UNCONFIRMED", unconfirmed)
+    }
 }
 
 private const val ONE_PAYMENT_WARNING = "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ"
