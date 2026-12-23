@@ -63,9 +63,10 @@ pub(crate) struct Entry {
 /// A round of syncs in progress.
 #[derive(Clone, Copy)]
 pub(crate) struct Round {
-    /// The store's epoch when the round began. A payment or a lost host since then drops the round, so no answer from
-    /// before a payment is summed with one from after it.
-    pub(crate) epoch: u64,
+    /// The store's `payments` when the round began. A payment since then drops the round, so no answer from before it is
+    /// summed with one from after it. A lost host does not, or a wallet too large for one hour's requests would start
+    /// over at each lost connection and never complete.
+    pub(crate) payments: u64,
     /// How far the routine part of each chain got.
     pub(crate) asked: [usize; 2],
 }
@@ -85,6 +86,8 @@ pub(crate) struct ScanStore {
     wallets: Mutex<Wallets>,
     /// How many payments went out and hosts were lost. A picture taken under an older count may miss them.
     epoch: AtomicU64,
+    /// How many payments went out from this app.
+    payments: AtomicU64,
 }
 
 #[derive(Default)]
@@ -151,7 +154,17 @@ impl ScanStore {
         self.epoch.load(Ordering::SeqCst)
     }
 
-    /// A payment went out or the host in use was lost, so no picture taken before now answers another call.
+    pub(crate) fn payments(&self) -> u64 {
+        self.payments.load(Ordering::SeqCst)
+    }
+
+    /// A payment went out, or may have: `mark_stale`, and no wallet goes on with a round that began before it.
+    pub(crate) fn mark_paid(&self) {
+        self.payments.fetch_add(1, Ordering::SeqCst);
+        self.mark_stale();
+    }
+
+    /// The host in use was lost or a payment went out, so no picture taken before now answers another call.
     /// Each wallet keeps its scan, and its next call is a routine sync.
     pub(crate) fn mark_stale(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);

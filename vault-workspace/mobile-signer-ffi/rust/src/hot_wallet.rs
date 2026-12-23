@@ -414,7 +414,8 @@ fn sync_scan(
         scan.full = Some(FullPass::Running(unix_seconds(started)));
         entry.round = None;
     }
-    if entry.round.is_some_and(|round| round.epoch != epoch) {
+    let payments = store.payments();
+    if entry.round.is_some_and(|round| round.payments != payments) {
         entry.round = None;
     }
     let mut reads = 0;
@@ -426,7 +427,7 @@ fn sync_scan(
                 .map(|chain| vec![0; chain.seen.len()]);
         }
         let round = entry.round.get_or_insert(Round {
-            epoch,
+            payments,
             asked: [0, 0],
         });
         let pass = scan_chains(
@@ -1797,7 +1798,7 @@ fn broadcast_via(
 ) -> Result<HotSendResult, MobileSignerError> {
     let result = source.broadcast(hex, txid);
     if matches!(result, Ok(_) | Err(MobileSignerError::BroadcastUnknown(_))) {
-        store.mark_stale();
+        store.mark_paid();
     }
     Ok(HotSendResult { txid: result? })
 }
