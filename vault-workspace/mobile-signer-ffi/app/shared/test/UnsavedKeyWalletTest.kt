@@ -7,6 +7,7 @@ import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
 import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.WalletFileFormat
 import com.mebit.ffi.signer.WalletImport
@@ -371,7 +372,7 @@ class UnsavedKeyWalletTest {
 
     @Test
     fun aSessionWithNoStoreNeverCountsAsKept() {
-        val session = OnboardingSession(newKey = { _, _, _ -> SoftwareAccountKey(wordsOfKey(7), JADE_KEY, "tpub-memory", TESTNET_MULTISIG_ACCOUNT) })
+        val session = OnboardingSession(newKey = { _, _, _ -> SoftwareAccountKey(wordsOfKey(7), JADE_KEY, "tpub-memory", multisigAccount(KeyNetwork.TEST)) })
         session.generateThisDevice()
         assertTrue(session.fingerprint.isNotEmpty())
         assertFalse(session.keptOnPhone)
@@ -397,7 +398,7 @@ class UnsavedKeyWalletTest {
         val made = app.addVault(rig.picks())
         assertEquals(writes, rig.stored.writes.size, "no save dropped the guard from the record")
         assertSurvives(rig, made, fingerprint)
-        assertEquals(TEST_TXID, (phone.open().wallets.at(Place.FIRST).session.unconfirmedSend() as? SingleSigWallet.UnconfirmedSend)?.txid)
+        assertEquals(TEST_TXID, (phone.open().wallets.at(Place.FIRST).session.unconfirmedSend() as? UnconfirmedSend)?.txid)
     }
 
     /** One phrase in a Jade and in the phone: the Keyring shows the Jade's key and hides the phone's, and the Jade can always sign. */
@@ -407,7 +408,7 @@ class UnsavedKeyWalletTest {
             for (source in listOf(KeySourceLabel.Jade, KeySourceLabel.TrezorSafe7, KeySourceLabel.MebitOther)) {
                 val case = "$failure, $source"
                 val rig = unsaved(failure)
-                val other = SavedKey("key_3_${rig.fingerprint}", "other", rig.fingerprint, "tpub-other", TESTNET_MULTISIG_ACCOUNT, source, verified = true)
+                val other = SavedKey("key_3_${rig.fingerprint}", "other", rig.fingerprint, "tpub-other", multisigAccount(KeyNetwork.TEST), source, verified = true)
                 rig.app.book.edit { it.copy(keys = it.keys + other) }
                 assertEquals(source, rig.picks().first().source, "$case: the phone's own key is hidden")
 

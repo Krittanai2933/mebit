@@ -6,7 +6,6 @@ import com.mebit.app.ReadResult
 import com.mebit.app.StoreProbe
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.navigation.Boot
 import com.mebit.app.navigation.WalletGateState
 import com.mebit.ffi.signer.KeyNetwork

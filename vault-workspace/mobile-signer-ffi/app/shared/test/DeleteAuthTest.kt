@@ -140,8 +140,8 @@ class DeleteAuthTest {
     fun keyringTryDeleteRefusesAllAuthFailuresWithoutMutatingBookOrPairingAndDeletesOnlyTargetOnPass(): Unit = runBlocking {
         val jadeFp = "11223344"
         val safe7Fp = "55667788"
-        val jadeKey = SavedKey("key_1_$jadeFp", "Jade 1", jadeFp, "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
-        val safe7Key = SavedKey("key_2_$safe7Fp", "Safe 7", safe7Fp, "tpub-s7", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.TrezorSafe7, verified = true)
+        val jadeKey = SavedKey("key_1_$jadeFp", "Jade 1", jadeFp, "tpub-j", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
+        val safe7Key = SavedKey("key_2_$safe7Fp", "Safe 7", safe7Fp, "tpub-s7", multisigAccount(KeyNetwork.TEST), KeySourceLabel.TrezorSafe7, verified = true)
         val rig = Rig()
         rig.addPhoneKey(PUBLIC_WORDS_12)
         rig.book.sync()
@@ -198,7 +198,7 @@ class DeleteAuthTest {
         val rig = Rig()
         val phone = rig.addPhoneKey(PUBLIC_WORDS_12)
         rig.book.sync()
-        val extKey = SavedKey("key_1_11223344", "Jade", "11223344", "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
+        val extKey = SavedKey("key_1_11223344", "Jade", "11223344", "tpub-j", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
         rig.book.edit { it.copy(keys = listOf(extKey)) }
 
         assertEquals(KeyRemoval.NotErased, rig.keyring.tryDelete("missing_id", countCheck))
@@ -251,7 +251,7 @@ class DeleteAuthTest {
         rig.book.sync()
         val p1Fp = p1.session.fingerprint
         val p2Fp = p2.session.fingerprint
-        val extKey = SavedKey("key_1_11223344", "Jade", "11223344", "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
+        val extKey = SavedKey("key_1_11223344", "Jade", "11223344", "tpub-j", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
         val sig = singleSigRecord(id = "sig_1", fp = p1Fp, addressType = AddressType.NATIVE_SEGWIT)
         val hw = hardwareWallet(id = "hw_1", fp = "11223344", addressType = AddressType.NATIVE_SEGWIT)
         val v = vault(id = "vault_1", fp = p1Fp)
@@ -426,7 +426,7 @@ class DeleteAuthTest {
         rig.book.sync()
         val s1 = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.NATIVE_SEGWIT, accountKey(AddressType.NATIVE_SEGWIT))).wallet
         val s2 = assertIs<SingleSigAdd.Added>(rig.singleSigs.add(AddressType.TAPROOT, accountKey(AddressType.TAPROOT))).wallet
-        val extKey = SavedKey("key_1_11223344", "Jade", "11223344", "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
+        val extKey = SavedKey("key_1_11223344", "Jade", "11223344", "tpub-j", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
         val hw = hardwareWallet(id = "hw_1", fp = "11223344", addressType = AddressType.NATIVE_SEGWIT)
         val v = vault(id = "vault_1", fp = PUBLIC_FINGERPRINT)
         rig.book.edit { it.copy(keys = listOf(extKey), hardware = listOf(hw), vaults = listOf(v)) }
@@ -567,7 +567,7 @@ class DeleteAuthTest {
         rig.book.sync()
         val hw1 = hardwareWallet(id = "hw_1", fp = jadeFp, addressType = AddressType.NATIVE_SEGWIT, kind = WalletKind.JADE)
         val hw2 = hardwareWallet(id = "hw_2", fp = safe7Fp, addressType = AddressType.TAPROOT, kind = WalletKind.TREZOR_SAFE7)
-        val jadeKey = SavedKey("key_1_$jadeFp", "Jade", jadeFp, "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
+        val jadeKey = SavedKey("key_1_$jadeFp", "Jade", jadeFp, "tpub-j", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
         val sig = singleSigRecord(id = "sig_1", fp = PUBLIC_FINGERPRINT, addressType = AddressType.NATIVE_SEGWIT)
         val v = vault(id = "vault_1", fp = safe7Fp)
         rig.pairings.write(jadeFp, byteArrayOf(1, 2))
@@ -713,7 +713,7 @@ class DeleteAuthTest {
         val rig = Rig()
         val phone = rig.addPhoneKey(PUBLIC_WORDS_12)
         rig.book.sync()
-        val jadeKey = SavedKey("key_1_$jadeFp", "Jade", jadeFp, "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
+        val jadeKey = SavedKey("key_1_$jadeFp", "Jade", jadeFp, "tpub-j", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
         val v1 = vault(id = "vault_1", name = "Vault 1", fp = jadeFp)
         val v2 = vault(id = "vault_2", name = "Vault 2", fp = PUBLIC_FINGERPRINT)
         val sig = singleSigRecord(id = "sig_1", fp = PUBLIC_FINGERPRINT, addressType = AddressType.NATIVE_SEGWIT)
@@ -818,7 +818,7 @@ class DeleteAuthTest {
         } else {
             (base xor passphrase.hashCode().toUInt()).toString(16).padStart(8, '0')
         }
-        return SoftwareAccountKey(words, fp, "tpub-own-$fp", TESTNET_MULTISIG_ACCOUNT)
+        return SoftwareAccountKey(words, fp, "tpub-own-$fp", multisigAccount(KeyNetwork.TEST))
     }
 
     private fun accountKey(type: AddressType, fingerprint: String = PUBLIC_FINGERPRINT): HwAccountKey =

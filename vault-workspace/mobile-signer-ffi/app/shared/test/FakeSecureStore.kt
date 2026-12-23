@@ -219,10 +219,10 @@ internal class FakePlainFile : PlainFile {
 }
 
 /** The guard this file holds for the wallet [fingerprint], read the way a new session reads it. */
-internal fun FakePlainFile.guardOf(fingerprint: String = TEST_CHECK): SingleSigWallet.Unsettled? = PendingPayments(this).of(fingerprint)
+internal fun FakePlainFile.guardOf(fingerprint: String = TEST_CHECK): Unsettled? = PendingPayments(this).of(fingerprint)
 
 /** The bytes of a record that a build before the guard file saved with [pending] as its guard (flag 8). */
-internal fun oldRecordBytes(pending: SingleSigWallet.UnconfirmedSend, flags: Int = 0): ByteArray =
+internal fun oldRecordBytes(pending: UnconfirmedSend, flags: Int = 0): ByteArray =
     v1Bytes(flags = flags or 8) + sendSection(pending.txid.encodeToByteArray(), pending.sinceSeconds)
 
 /** A phone whose store holds [bytes] as the saved wallet, written the way an older build wrote it. */

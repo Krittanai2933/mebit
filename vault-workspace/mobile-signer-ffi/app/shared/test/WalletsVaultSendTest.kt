@@ -1,6 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.WalletBalance

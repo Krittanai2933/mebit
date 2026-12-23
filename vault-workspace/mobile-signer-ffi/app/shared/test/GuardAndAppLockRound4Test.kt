@@ -6,7 +6,6 @@ import com.mebit.app.StoreProbe
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.navigation.Boot
 import com.mebit.app.navigation.WalletGateState
 import com.mebit.ffi.signer.AddressType
@@ -579,7 +578,7 @@ class GuardAndAppLockRound4Test {
 
         val session = wallets.at(p1).session
         assertEquals(TEST_TXID, (session.unconfirmedSend() as? UnconfirmedSend)?.txid, "the session sees the held guard")
-        assertIs<Claim.Taken>(session.recordUnconfirmedSend(OTHER_SIGNED_TXID, 3_000L), "a new payment of the key cannot claim")
+        assertEquals(held, stopsANewPayment(session, p.guards), "a new payment of the key cannot go")
         assertFalse(session.clearUnconfirmedSend(held), "the held guard does not clear while the file cannot take it")
         assertNull(p.guards.text, "and the file still holds nothing")
 

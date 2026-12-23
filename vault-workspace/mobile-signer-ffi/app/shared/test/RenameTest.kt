@@ -4,6 +4,7 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.feature.vault.vaultKeyRows
 import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.WalletFileFormat
 import com.mebit.ffi.signer.WalletImport
 import com.mebit.ffi.signer.WalletKey
@@ -386,7 +387,7 @@ class RenameTest {
     @Test
     fun aMockKeyKeepsItsEnding(): Unit = runBlocking {
         val f = family()
-        val mock = SavedKey("key_9_cccc0003", "Jade · จำลอง", "cccc0003", "tpub-mock", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true, isMock = true)
+        val mock = SavedKey("key_9_cccc0003", "Jade · จำลอง", "cccc0003", "tpub-mock", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true, isMock = true)
         f.app.book.edit { it.copy(keys = it.keys + mock) }
         val target = NameTarget.SavedKey(mock.id)
         val cases = listOf(
@@ -408,7 +409,7 @@ class RenameTest {
     @Test
     fun aMockKeysNameCutAtASpaceHasOneSpaceBeforeItsEnding(): Unit = runBlocking {
         val f = family()
-        val mock = SavedKey("key_9_cccc0003", "Jade · จำลอง", "cccc0003", "tpub-mock", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true, isMock = true)
+        val mock = SavedKey("key_9_cccc0003", "Jade · จำลอง", "cccc0003", "tpub-mock", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true, isMock = true)
         f.app.book.edit { it.copy(keys = it.keys + mock) }
         assertEquals(NameSave.Saved, f.app.names.rename(NameTarget.SavedKey(mock.id), "a".repeat(31) + " บนโต๊ะ"))
         assertEquals("a".repeat(31) + " · จำลอง", f.app.names.of(NameTarget.SavedKey(mock.id)), "a name is trimmed where it is cut")

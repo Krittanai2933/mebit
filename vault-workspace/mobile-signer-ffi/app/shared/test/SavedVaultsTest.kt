@@ -662,20 +662,15 @@ class SavedVaultsTest {
     }
 
     @Test
-    fun aBookUsesAKeyOnlyWhenItCanBeJudged() {
+    fun aBookIsJudgedOnlyWhenItWasReadWhole() {
         val healthy = opened(FakeVaultsStorage(GOLDEN))
         assertTrue(healthy.judged)
-        assertEquals(true, healthy.usesKey("ABCD0123"), "a fingerprint in a vault, in any case")
-        assertEquals(false, healthy.usesKey(OTHER_CHECK), "a fingerprint in no vault")
         for ((case, storage) in listOf("damaged" to FakeVaultsStorage("not a book"), "newer" to FakeVaultsStorage(GOLDEN_MV3.replaceFirst("MV3", "MV5")))) {
             assertFalse(opened(storage).judged, case)
-            assertNull(opened(storage).usesKey("abcd0123"), case)
         }
         val unread = FakeVaultsStorage(GOLDEN).apply { unreadable = true }
         assertFalse(opened(unread).judged, "a book that could not be read this moment")
-        assertNull(opened(unread).usesKey("abcd0123"), "a book that could not be read this moment")
         assertTrue(SavedVaults.memoryOnly().judged)
-        assertEquals(false, SavedVaults.memoryOnly().usesKey("abcd0123"), "a memory-only book holds everything it knows")
     }
 
     // A first read that finds no book changes no other state, so a menu drawn before it said the book could not be read until something else redrew it.

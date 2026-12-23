@@ -1,6 +1,7 @@
 package com.mebit.app.data
 
 import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.KeyNetwork
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -16,7 +17,7 @@ import kotlin.test.assertTrue
 private const val PATH_84 = "m/84'/1'/0'"
 
 class OneKeyCreateTest {
-    private val safe7Key = SavedKey("key_1_$PUBLIC_FINGERPRINT", "Trezor ในตู้เซฟ", PUBLIC_FINGERPRINT, "tpub-48", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.TrezorSafe7, verified = true)
+    private val safe7Key = SavedKey("key_1_$PUBLIC_FINGERPRINT", "Trezor ในตู้เซฟ", PUBLIC_FINGERPRINT, "tpub-48", multisigAccount(KeyNetwork.TEST), KeySourceLabel.TrezorSafe7, verified = true)
     private val jadeKey = safe7Key.copy(id = "key_2_$PUBLIC_FINGERPRINT", label = "Jade ของฉัน", source = KeySourceLabel.Jade)
 
     @Test

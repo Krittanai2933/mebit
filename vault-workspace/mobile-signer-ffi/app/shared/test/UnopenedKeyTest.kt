@@ -234,7 +234,7 @@ class UnopenedKeyTest {
             if (replacement) {
                 run.post = { throw MobileSignerException.BroadcastUnknown("timeout") }
                 assertFalse(chain.post(), "the payment may be out")
-                assertTrue(chain.prepareFeeBump(10L))
+                assertTrue(chain.prepareReplacement(Replacement.FeeBump, 10L))
             }
             val before = run.signed to run.posted.toList()
 

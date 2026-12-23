@@ -36,7 +36,7 @@ import com.mebit.app.data.SaveResult
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedWallet
 import com.mebit.app.data.FakeVaultsStorage
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
+import com.mebit.app.data.UnconfirmedSend
 import com.mebit.app.data.StartNotice
 import com.mebit.app.data.TEST_CHECK
 import com.mebit.app.data.TEST_TXID
@@ -45,6 +45,7 @@ import com.mebit.app.data.WalletRecord
 import com.mebit.app.data.Wallets
 import com.mebit.app.data.OnePlaceShelf
 import com.mebit.app.data.oldRecordBytes
+import com.mebit.app.data.stopsANewPayment
 import com.mebit.app.data.testRecord
 import com.mebit.app.data.v1Bytes
 import com.mebit.ffi.signer.AddressType
@@ -314,11 +315,11 @@ class WalletGateStateTest {
             val session = wallets.at(Place.FIRST).session
             session.restoreFromWords(PUBLIC_WORDS_24)
             assertEquals(pending, session.unconfirmedSend(), "the same words imported again, $case")
-            assertEquals(pending, assertIs<Claim.Taken>(session.recordUnconfirmedSend("f".repeat(64), SENT_AT + 600), case).earlier)
+            assertEquals(pending, stopsANewPayment(session, guards), "a new payment, $case")
             val other = OnboardingSession(restoreKey = { words, _, _, _ -> SoftwareAccountKey(words, OTHER_CHECK, "tpub-test", "m/48'/1'/0'/2'") }, payments = PendingPayments(guards))
             other.restoreFromWords(PUBLIC_WORDS_12)
             assertNull(other.unconfirmedSend(), "another wallet, $case")
-            assertEquals(Claim.Written, other.recordUnconfirmedSend("e".repeat(64), SENT_AT + 600), "another wallet's payment, $case")
+            assertNull(stopsANewPayment(other, guards), "another wallet's payment, $case")
         }
     }
 

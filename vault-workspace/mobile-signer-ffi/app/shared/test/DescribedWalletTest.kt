@@ -1,8 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.WalletMode
 import com.mebit.app.feature.send.RepostAttempt
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.BleException

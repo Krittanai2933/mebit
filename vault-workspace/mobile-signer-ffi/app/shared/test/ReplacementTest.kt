@@ -1,7 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.feature.send.RepostAttempt
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotSendResult
@@ -33,16 +31,16 @@ class ReplacementTest {
     @Test
     fun aBumpIsSignedFromTheGuardsBytesWithNothingWrittenOrPostedUntilItsConfirm() {
         val phone = Guarded().firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20))
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         assertEquals(listOf(Replacement.FeeBump to SIGNED_HEX), phone.core, "what the core was asked to replace")
         val held = assertNotNull(phone.wallet.heldReplacement)
         assertEquals(Replacement.FeeBump, held.kind)
         assertEquals(FIRST, held.replaces)
         assertEquals(listOf(SIGNED_TXID), phone.posts, "nothing posted while it is held")
-        assertEquals(FIRST, phone.guards.guardOf(), "nothing written while it is held")
+        assertEquals(FIRST, phone.guard(), "nothing written while it is held")
         phone.wallet.dropHeldReplacement()
         assertNull(phone.wallet.heldReplacement)
-        assertEquals(Repost.Failed, phone.wallet.postReplacement(phone.session), "a confirm after the drop")
+        assertEquals(Repost.Failed, phone.wallet.postReplacementNow(), "a confirm after the drop")
         assertEquals(listOf(SIGNED_TXID), phone.posts)
     }
 
@@ -50,13 +48,13 @@ class ReplacementTest {
     @Test
     fun aBumpThatIsOutDropsTheGuardEverywhereAndIsTheLastPayment() {
         val phone = Guarded().firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20))
-        var during: SingleSigWallet.Unsettled? = null
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
+        var during: Unsettled? = null
         phone.answer = { txid ->
-            during = phone.guards.guardOf()
+            during = phone.guard()
             HotSendResult(txid)
         }
-        assertEquals(Repost.Out, phone.wallet.postReplacement(phone.session))
+        assertEquals(Repost.Out, phone.wallet.postReplacementNow())
         assertEquals(BUMP_GUARD, during, "the bump's guard is on the phone before its post")
         assertEquals(listOf(SIGNED_TXID, BUMP.first), phone.posts)
         assertNull(phone.wallet.unconfirmedSend, "the wallet")
@@ -78,15 +76,15 @@ class ReplacementTest {
         )
         for ((outcome, answer) in answers) {
             val phone = Guarded().firstPostUnknown()
-            assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20))
+            assertTrue(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
             phone.answer = answer
-            assertEquals(outcome, phone.wallet.postReplacement(phone.session), "$outcome")
+            assertEquals(outcome, phone.wallet.postReplacementNow(), "$outcome")
             assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet, $outcome")
-            assertEquals(BUMP_GUARD, phone.guards.guardOf(), "the phone, $outcome")
+            assertEquals(BUMP_GUARD, phone.guard(), "the phone, $outcome")
             assertEquals("", phone.wallet.lastTxid, "no payment recorded, $outcome")
-            assertFalse(phone.wallet.prepare(phone.session, 50_000, 8, PAYEE), "a new payment, $outcome")
+            assertFalse(phone.wallet.prepareNow(50_000, 8, PAYEE), "a new payment, $outcome")
             phone.answer = { HotSendResult(it) }
-            assertEquals(Repost.Out, phone.wallet.repost(phone.session), "a retry, $outcome")
+            assertEquals(Repost.Out, phone.wallet.repostNow(), "a retry, $outcome")
             assertEquals(listOf(SIGNED_TXID, BUMP.first, BUMP.first), phone.posts, "the retry posted the bump's bytes, $outcome")
             assertNull(phone.guards.text, "a chain with no cancel settles on its retry's out, $outcome")
         }
@@ -97,40 +95,40 @@ class ReplacementTest {
     @Test
     fun aBumpThatCannotTakeTheGuardsPlacePostsNothing() {
         val idle = Guarded().firstPostUnknown()
-        assertEquals(Repost.Failed, idle.wallet.postReplacement(idle.session), "no held bump")
+        assertEquals(Repost.Failed, idle.wallet.postReplacementNow(), "no held bump")
 
         val cleared = Guarded().firstPostUnknown()
-        assertTrue(cleared.wallet.prepareReplacement(cleared.session, Replacement.FeeBump, 20))
-        assertTrue(cleared.wallet.clearUnconfirmedSend(cleared.session, FIRST))
-        assertEquals(Repost.Failed, cleared.wallet.postReplacement(cleared.session), "a bump of a guard the wallet no longer holds")
+        assertTrue(cleared.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
+        assertTrue(cleared.wallet.clearUnconfirmedSend(FIRST))
+        assertEquals(Repost.Failed, cleared.wallet.postReplacementNow(), "a bump of a guard the wallet no longer holds")
         assertNull(cleared.guards.text, "nothing written")
 
         val another = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT + 30, OTHER_SIGNED_HEX)
-        val changes: List<Triple<String, (FakePlainFile) -> Unit, SingleSigWallet.Unsettled?>> = listOf(
+        val changes: List<Triple<String, (FakePlainFile) -> Unit, Unsettled?>> = listOf(
             Triple("another payment's line", { file ->
-                assertTrue(PendingPayments(file).settle(TEST_CHECK, FIRST))
-                assertEquals(Claim.Written, PendingPayments(file).claim(TEST_CHECK, another))
+                assertTrue(PendingPayments(file).settle(OWN_LINE, FIRST))
+                assertEquals(Claim.Written, PendingPayments(file).claim(OWN_LINE, another))
             }, another),
-            Triple("no line", { file -> assertTrue(PendingPayments(file).settle(TEST_CHECK, FIRST)) }, null),
+            Triple("no line", { file -> assertTrue(PendingPayments(file).settle(OWN_LINE, FIRST)) }, null),
             Triple("a damaged file", { file -> file.text = "garbage\n" }, DamagedGuard),
         )
         for ((case, change, now) in changes) {
             val phone = Guarded().firstPostUnknown()
-            assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20), case)
+            assertTrue(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20), case)
             change(phone.guards)
             val text = phone.guards.text
-            assertEquals(Repost.Failed, phone.wallet.postReplacement(phone.session), case)
+            assertEquals(Repost.Failed, phone.wallet.postReplacementNow(), case)
             assertEquals(now, phone.wallet.unconfirmedSend, "the wallet takes what the file holds, $case")
             assertEquals(text, phone.guards.text, "nothing written, $case")
             assertEquals(listOf(SIGNED_TXID), phone.posts, "nothing posted, $case")
         }
 
         val full = Guarded().firstPostUnknown()
-        assertTrue(full.wallet.prepareReplacement(full.session, Replacement.FeeBump, 20))
+        assertTrue(full.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         full.guards.failWrite = true
-        assertEquals(Repost.Failed, full.wallet.postReplacement(full.session), "a file that cannot take the write")
+        assertEquals(Repost.Failed, full.wallet.postReplacementNow(), "a file that cannot take the write")
         assertEquals(FIRST, full.wallet.unconfirmedSend)
-        assertEquals(FIRST, full.guards.guardOf())
+        assertEquals(FIRST, full.guard())
         assertEquals(listOf(SIGNED_TXID), full.posts)
     }
 
@@ -138,11 +136,11 @@ class ReplacementTest {
     @Test
     fun aBindSettlesAChainWhoseHistoryListsOnlyAPaymentItReplaced() {
         val phone = Guarded().firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20))
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         phone.answer = { throw MobileSignerException.BroadcastUnknown("unknown") }
-        assertEquals(Repost.Unknown, phone.wallet.postReplacement(phone.session))
+        assertEquals(Repost.Unknown, phone.wallet.postReplacementNow())
         phone.history = listOf(HotTx(SIGNED_TXID, -101_128L, 0u, null))
-        phone.wallet.bindSession(phone.session)
+        phone.wallet.refreshNow()
         assertNull(phone.wallet.unconfirmedSend, "the wallet")
         assertNull(phone.guards.text, "the phone")
     }
@@ -153,19 +151,38 @@ class ReplacementTest {
     fun aReplacementIsSignedOnlyFromAGuardWithItsBytes() {
         val cases = listOf(
             "no guard" to Guarded(),
-            "a guard without bytes" to Guarded(FakePlainFile().apply { text = "$TEST_CHECK $SIGNED_TXID $SENT_AT\n" }),
+            "a guard without bytes" to Guarded(FakePlainFile().apply { text = "$OWN_LINE $SIGNED_TXID $SENT_AT\n" }),
             "a damaged file" to Guarded(FakePlainFile().apply { text = "garbage\n" }),
         )
         for ((case, phone) in cases) for (kind in Replacement.entries) {
-            assertFalse(phone.wallet.prepareReplacement(phone.session, kind, 20), "$kind, $case")
+            assertFalse(phone.wallet.prepareReplacementNow(kind, 20), "$kind, $case")
             assertNull(phone.wallet.heldReplacement, "$kind, $case")
         }
         assertEquals(emptyList<Pair<Replacement, String>>(), cases.flatMap { it.second.core }, "the core was never asked")
         val refused = Guarded().firstPostUnknown()
         refused.sign = { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: replace: coins spent: $SIGNED_TXID:1 is not a coin this wallet can spend") }
-        assertFalse(refused.wallet.prepareReplacement(refused.session, Replacement.FeeBump, 20))
+        assertFalse(refused.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         assertEquals("เหรียญของรายการเดิมถูกใช้ไปแล้ว รายการเดิมอาจออกไปแล้ว ตรวจประวัติในหน้าแรกก่อน", refused.wallet.lastError)
         assertNull(refused.wallet.heldReplacement)
+    }
+
+    // A bump or a cancel moves coins as a payment does, so neither is signed while the wallet cannot read them, and the payment they would replace stays guarded.
+    @Test
+    fun noReplacementIsSignedWhileTheBalanceIsUnknown() {
+        val unread: List<Pair<String, () -> HotWalletSnapshot>> = listOf(
+            "a failed read" to { throw IllegalStateException("offline") },
+            "a scan that goes on" to { HotWalletSnapshot("tb1qreceive", 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.CONTINUING) },
+        )
+        for ((case, read) in unread) for (kind in Replacement.entries) {
+            val phone = Guarded().firstPostUnknown()
+            phone.snapshot = read
+            phone.wallet.refreshNow()
+            assertFalse(phone.wallet.prepareReplacementNow(kind, 20), "$kind, $case")
+            assertEquals("ยังดึงยอดคงเหลือไม่ได้ จึงยังส่งไม่ได้", phone.wallet.lastError, "$kind, $case")
+            assertNull(phone.wallet.heldReplacement, "$kind, $case")
+            assertEquals(emptyList<Pair<Replacement, String>>(), phone.core, "the core was never asked, $kind, $case")
+            assertEquals(FIRST, phone.guard(), "the guard stays, $kind, $case")
+        }
     }
 
     // The user left while the core was signing, so the replacement is let go, not held for a screen that is gone.
@@ -177,10 +194,10 @@ class ReplacementTest {
             phone.wallet.dropHeldReplacement()
             signs(kind)
         }
-        assertFalse(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20))
+        assertFalse(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         assertNull(phone.wallet.heldReplacement)
         assertNull(phone.wallet.lastError, "a drop is not a failure")
-        assertEquals(Repost.Failed, phone.wallet.postReplacement(phone.session))
+        assertEquals(Repost.Failed, phone.wallet.postReplacementNow())
         assertEquals(listOf(SIGNED_TXID), phone.posts)
     }
 
@@ -191,31 +208,31 @@ class ReplacementTest {
         val first = Guarded().firstPostUnknown()
         val second = Guarded(first.guards)
         assertEquals(FIRST, second.wallet.unconfirmedSend, "the second instance took the guard at its bind")
-        assertTrue(second.wallet.prepareReplacement(second.session, Replacement.FeeBump, 30), "the second instance's bump")
-        assertTrue(first.wallet.prepareReplacement(first.session, Replacement.FeeBump, 20))
+        assertTrue(second.wallet.prepareReplacementNow(Replacement.FeeBump, 30), "the second instance's bump")
+        assertTrue(first.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         first.answer = { throw MobileSignerException.BroadcastUnknown("unknown") }
-        assertEquals(Repost.Unknown, first.wallet.postReplacement(first.session))
-        assertEquals(Repost.Failed, second.wallet.repost(second.session), "the second instance's repost of the old bytes")
-        assertEquals(Repost.Failed, second.wallet.postReplacement(second.session), "the second instance's stale bump")
+        assertEquals(Repost.Unknown, first.wallet.postReplacementNow())
+        assertEquals(Repost.Failed, second.wallet.repostNow(), "the second instance's repost of the old bytes")
+        assertEquals(Repost.Failed, second.wallet.postReplacementNow(), "the second instance's stale bump")
         assertEquals(emptyList<String>(), second.posts, "the second instance posted nothing")
         assertEquals(BUMP_GUARD, second.wallet.unconfirmedSend, "the second instance takes the bump's guard")
-        assertEquals(BUMP_GUARD, first.guards.guardOf())
+        assertEquals(BUMP_GUARD, first.guard())
     }
 
     // C3. While a bump's guard is held, no new payment goes, from this instance or from another that signed one before.
     @Test
     fun aNewPaymentIsRefusedWhileABumpsGuardIsHeld() {
         val early = Guarded()
-        assertTrue(early.wallet.prepare(early.session, 50_000, 8, PAYEE), "another instance signs a payment first")
+        assertTrue(early.wallet.prepareNow(50_000, 8, PAYEE), "another instance signs a payment first")
         val phone = Guarded(early.guards).firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20))
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         phone.answer = { throw MobileSignerException.BroadcastUnknown("unknown") }
-        assertEquals(Repost.Unknown, phone.wallet.postReplacement(phone.session))
-        assertFalse(phone.wallet.prepare(phone.session, 50_000, 8, PAYEE), "a new payment from this instance")
-        assertFalse(early.wallet.post(early.session), "the payment the other instance signed")
+        assertEquals(Repost.Unknown, phone.wallet.postReplacementNow())
+        assertFalse(phone.wallet.prepareNow(50_000, 8, PAYEE), "a new payment from this instance")
+        assertFalse(early.wallet.postNow(), "the payment the other instance signed")
         assertEquals(emptyList<String>(), early.posts)
         assertEquals(BUMP_GUARD, early.wallet.unconfirmedSend, "it takes the bump's guard")
-        assertEquals(BUMP_GUARD, phone.guards.guardOf())
+        assertEquals(BUMP_GUARD, phone.guard())
     }
 
     // A3 and A2. A cancel is out once posted, but the payment it cancels may still confirm, so its guard stays everywhere and nothing
@@ -223,21 +240,21 @@ class ReplacementTest {
     @Test
     fun aCancelThatIsOutKeepsItsGuardAndRecordsNoPayment() {
         val phone = Guarded().firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.Cancel, 20))
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.Cancel, 20))
         assertEquals(listOf(Replacement.Cancel to SIGNED_HEX), phone.core)
         phone.answer = { HotSendResult(it) }
-        assertEquals(Repost.Out, phone.wallet.postReplacement(phone.session))
+        assertEquals(Repost.Out, phone.wallet.postReplacementNow())
         assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(CANCEL_GUARD, phone.guards.guardOf(), "the phone")
-        assertEquals(Repost.Out, phone.wallet.repost(phone.session), "a retry of the cancel")
+        assertEquals(CANCEL_GUARD, phone.guard(), "the phone")
+        assertEquals(Repost.Out, phone.wallet.repostNow(), "a retry of the cancel")
         assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet after the retry")
-        assertEquals(CANCEL_GUARD, phone.guards.guardOf(), "the phone after the retry")
+        assertEquals(CANCEL_GUARD, phone.guard(), "the phone after the retry")
         assertEquals(listOf(SIGNED_TXID, CANCEL.first, CANCEL.first), phone.posts)
         assertEquals("", phone.wallet.lastTxid)
         assertEquals(0L, phone.wallet.lastFeeSats)
         assertEquals(0L, phone.wallet.lastAmountSats)
         assertEquals(0L, phone.wallet.lastSentAtSeconds)
-        assertFalse(phone.wallet.prepare(phone.session, 50_000, 8, PAYEE), "a new payment")
+        assertFalse(phone.wallet.prepareNow(50_000, 8, PAYEE), "a new payment")
     }
 
     // A2. Only a block settles a chain that holds a cancel. A listing with no confirmation of either transaction keeps the guard, and
@@ -253,14 +270,14 @@ class ReplacementTest {
         )
         for ((history, settles) in listings) {
             val phone = Guarded().firstPostUnknown()
-            assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.Cancel, 20))
+            assertTrue(phone.wallet.prepareReplacementNow(Replacement.Cancel, 20))
             phone.answer = { HotSendResult(it) }
-            assertEquals(Repost.Out, phone.wallet.postReplacement(phone.session))
+            assertEquals(Repost.Out, phone.wallet.postReplacementNow())
             phone.history = history
-            phone.wallet.bindSession(phone.session)
+            phone.wallet.refreshNow()
             val case = history.joinToString { "${it.txid.take(6)} at ${it.confirmations}" }
             assertEquals(if (settles) null else CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet, $case")
-            assertEquals(if (settles) null else CANCEL_GUARD, phone.guards.guardOf(), "the phone, $case")
+            assertEquals(if (settles) null else CANCEL_GUARD, phone.guard(), "the phone, $case")
         }
     }
 
@@ -268,11 +285,11 @@ class ReplacementTest {
     @Test
     fun aBumpsChainSettlesOnAListingWithNoBlock() {
         val phone = Guarded().firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 20))
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
         phone.answer = { throw MobileSignerException.BroadcastUnknown("unknown") }
-        assertEquals(Repost.Unknown, phone.wallet.postReplacement(phone.session))
+        assertEquals(Repost.Unknown, phone.wallet.postReplacementNow())
         phone.history = listOf(HotTx(BUMP.first, -102_820L, 0u, null))
-        phone.wallet.bindSession(phone.session)
+        phone.wallet.refreshNow()
         assertNull(phone.wallet.unconfirmedSend)
         assertNull(phone.guards.text)
     }
@@ -282,21 +299,21 @@ class ReplacementTest {
     @Test
     fun aChainThatHoldsACancelIsBumpedOnlyByAnotherCancel() {
         val phone = Guarded().firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.Cancel, 20))
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.Cancel, 20))
         phone.answer = { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: esplora post: status code 400: insufficient fee") }
-        assertEquals(Repost.Refused, phone.wallet.postReplacement(phone.session))
+        assertEquals(Repost.Refused, phone.wallet.postReplacementNow())
         assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend)
-        assertFalse(phone.wallet.prepareReplacement(phone.session, Replacement.FeeBump, 40), "a fee bump of the cancel")
+        assertFalse(phone.wallet.prepareReplacementNow(Replacement.FeeBump, 40), "a fee bump of the cancel")
         assertNull(phone.wallet.heldReplacement)
         assertEquals(listOf(Replacement.Cancel to SIGNED_HEX), phone.core, "the core was not asked for the bump")
         phone.sign = { PreparedSend(BUMP.first, BUMP.second, 40uL * 110uL, 95_000uL) }
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.Cancel, 40), "another cancel")
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.Cancel, 40), "another cancel")
         assertEquals(Replacement.Cancel to CANCEL.second, phone.core.last(), "the cancel replaces the cancel's bytes")
         phone.answer = { throw MobileSignerException.BroadcastUnknown("unknown") }
-        assertEquals(Repost.Unknown, phone.wallet.postReplacement(phone.session))
+        assertEquals(Repost.Unknown, phone.wallet.postReplacementNow())
         val again = UnconfirmedSend(BUMP.first, LATER, BUMP.second, listOf(SIGNED_TXID, CANCEL.first), holdsCancel = true)
         assertEquals(again, phone.wallet.unconfirmedSend)
-        assertEquals(again, phone.guards.guardOf())
+        assertEquals(again, phone.guard())
     }
 
     // R9 H1. A bind's history speaks only for the guard held when it began to load. A fee bump posted during the load, its answer lost,
@@ -309,9 +326,9 @@ class ReplacementTest {
             phone.onHistory = {}
             assertEquals(Repost.Unknown, phone.bump())
         }
-        phone.wallet.bindSession(phone.session)
+        phone.wallet.refreshNow()
         assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(BUMP_GUARD, phone.guards.guardOf(), "the phone")
+        assertEquals(BUMP_GUARD, phone.guard(), "the phone")
     }
 
     // The cancel of that race, out. The listing of the first payment with no block settles the first payment's guard, the one the bind
@@ -325,9 +342,9 @@ class ReplacementTest {
             phone.onHistory = {}
             assertEquals(Repost.Out, phone.cancel())
         }
-        phone.wallet.bindSession(phone.session)
+        phone.wallet.refreshNow()
         assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(CANCEL_GUARD, phone.guards.guardOf(), "the phone")
+        assertEquals(CANCEL_GUARD, phone.guard(), "the phone")
     }
 
     // R9 O1. Review offered the guard's controls while its own first post still ran, so a cancel could go out inside that post. The first
@@ -342,21 +359,21 @@ class ReplacementTest {
 
     private fun cancelDuringTheFirstPost(cancelled: Repost) {
         val phone = Guarded()
-        var during: SingleSigWallet.Unsettled? = null
+        var during: Unsettled? = null
         phone.answer = { txid ->
             if (txid == SIGNED_TXID) {
                 phone.answer = { if (cancelled == Repost.Out) HotSendResult(it) else throw MobileSignerException.BroadcastUnknown("unknown") }
                 assertEquals(cancelled, phone.cancel(), "the cancel")
-                during = phone.guards.guardOf()
+                during = phone.guard()
             }
             HotSendResult(txid)
         }
-        assertTrue(phone.wallet.prepare(phone.session, 100_000, 8, PAYEE))
-        assertTrue(phone.wallet.post(phone.session), "the first post is out")
+        assertTrue(phone.wallet.prepareNow(100_000, 8, PAYEE))
+        assertTrue(phone.wallet.postNow(), "the first post is out")
         assertEquals(CANCEL_GUARD, during, "the cancel's guard was on the phone before its post")
         assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(CANCEL_GUARD, phone.guards.guardOf(), "the phone")
-        assertFalse(phone.wallet.prepare(phone.session, 50_000, 8, PAYEE) && phone.wallet.post(phone.session), "a new payment")
+        assertEquals(CANCEL_GUARD, phone.guard(), "the phone")
+        assertFalse(phone.wallet.prepareNow(50_000, 8, PAYEE) && phone.wallet.postNow(), "a new payment")
         assertEquals(listOf(SIGNED_TXID, CANCEL.first), phone.posts)
     }
 
@@ -367,17 +384,17 @@ class ReplacementTest {
         val phone = Guarded()
         phone.answer = { txid ->
             if (txid == SIGNED_TXID && phone.posts.size == 1) {
-                assertEquals(Repost.Refused, phone.wallet.repost(phone.session), "a retry")
+                assertEquals(Repost.Refused, phone.wallet.repostNow(), "a retry")
                 assertEquals(Repost.Unknown, phone.bump(), "the bump the refusal offered")
             }
             if (txid == BUMP.first) throw MobileSignerException.BroadcastUnknown("unknown")
             throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: esplora post: status code 400: mempool min fee not met")
         }
-        assertTrue(phone.wallet.prepare(phone.session, 100_000, 8, PAYEE))
-        assertFalse(phone.wallet.post(phone.session), "the first post is refused")
+        assertTrue(phone.wallet.prepareNow(100_000, 8, PAYEE))
+        assertFalse(phone.wallet.postNow(), "the first post is refused")
         assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(BUMP_GUARD, phone.guards.guardOf(), "the phone")
-        assertFalse(phone.wallet.prepare(phone.session, 100_000, 8, PAYEE) && phone.wallet.post(phone.session), "the payment signed again")
+        assertEquals(BUMP_GUARD, phone.guard(), "the phone")
+        assertFalse(phone.wallet.prepareNow(100_000, 8, PAYEE) && phone.wallet.postNow(), "the payment signed again")
         assertEquals(listOf(SIGNED_TXID, SIGNED_TXID, BUMP.first), phone.posts)
     }
 
@@ -386,9 +403,9 @@ class ReplacementTest {
     fun aSettleOfAnEarlierGuardLeavesTheNewerGuardEverywhere() {
         val phone = Guarded().firstPostUnknown()
         assertEquals(Repost.Unknown, phone.bump())
-        assertTrue(phone.wallet.clearUnconfirmedSend(phone.session, FIRST), "nothing of the first payment is left to drop")
+        assertTrue(phone.wallet.clearUnconfirmedSend(FIRST), "nothing of the first payment is left to drop")
         assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(BUMP_GUARD, phone.guards.guardOf(), "the phone")
+        assertEquals(BUMP_GUARD, phone.guard(), "the phone")
     }
 
     // A retry that ends out lets go of its own guard only. A bump posted while the retry's post ran took that guard's place, and stays.
@@ -402,9 +419,9 @@ class ReplacementTest {
             }
             HotSendResult(txid)
         }
-        assertEquals(Repost.Out, phone.wallet.repost(phone.session))
+        assertEquals(Repost.Out, phone.wallet.repostNow())
         assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(BUMP_GUARD, phone.guards.guardOf(), "the phone")
+        assertEquals(BUMP_GUARD, phone.guard(), "the phone")
     }
 
     // The first post's race the other way round. It ends out while its cancel still posts, and the mark of that post keeps the cancel's guard.
@@ -418,25 +435,25 @@ class ReplacementTest {
             when (txid) {
                 SIGNED_TXID -> {
                     firstPosting.complete(Unit)
-                    runBlocking { cancelPosting.await() }
+                    runBlocking { cancelPosting.awaitSoon() }
                 }
                 CANCEL.first -> {
                     cancelPosting.complete(Unit)
-                    runBlocking { firstEnded.await() }
+                    runBlocking { firstEnded.awaitSoon() }
                 }
             }
             HotSendResult(txid)
         }
         val cancel = launch(Dispatchers.Default) {
-            firstPosting.await()
+            firstPosting.awaitSoon()
             assertEquals(Repost.Out, phone.cancel())
         }
-        assertTrue(phone.wallet.prepare(phone.session, 100_000, 8, PAYEE))
-        assertTrue(phone.wallet.post(phone.session), "the first post is out")
+        assertTrue(phone.wallet.prepareNow(100_000, 8, PAYEE))
+        assertTrue(phone.wallet.postNow(), "the first post is out")
         firstEnded.complete(Unit)
         cancel.join()
         assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet")
-        assertEquals(CANCEL_GUARD, phone.guards.guardOf(), "the phone")
+        assertEquals(CANCEL_GUARD, phone.guard(), "the phone")
     }
 
     // Two instances. A's first post runs, B takes the guard and cancels, and A's post then ends out. A's settle meets the cancel's line,
@@ -453,10 +470,10 @@ class ReplacementTest {
             }
             HotSendResult(txid)
         }
-        assertTrue(a.wallet.prepare(a.session, 100_000, 8, PAYEE))
-        assertTrue(a.wallet.post(a.session), "A's first post is out")
-        assertEquals(CANCEL_GUARD, a.guards.guardOf())
-        assertFalse(a.wallet.prepare(a.session, 50_000, 8, PAYEE) && a.wallet.post(a.session), "A's next payment")
+        assertTrue(a.wallet.prepareNow(100_000, 8, PAYEE))
+        assertTrue(a.wallet.postNow(), "A's first post is out")
+        assertEquals(CANCEL_GUARD, a.guard())
+        assertFalse(a.wallet.prepareNow(50_000, 8, PAYEE) && a.wallet.postNow(), "A's next payment")
         assertEquals(listOf(SIGNED_TXID), a.posts)
     }
 
@@ -472,9 +489,9 @@ class ReplacementTest {
             if (txid == SIGNED_TXID) assertEquals(Repost.Out, a.cancel(), "A's cancel")
             HotSendResult(txid)
         }
-        assertEquals(Repost.Out, b.wallet.repost(b.session))
-        assertFalse(b.wallet.prepare(b.session, 50_000, 8, PAYEE) && b.wallet.post(b.session), "B's next payment")
-        assertEquals(CANCEL_GUARD, a.guards.guardOf())
+        assertEquals(Repost.Out, b.wallet.repostNow())
+        assertFalse(b.wallet.prepareNow(50_000, 8, PAYEE) && b.wallet.postNow(), "B's next payment")
+        assertEquals(CANCEL_GUARD, a.guard())
         assertEquals(listOf(SIGNED_TXID), b.posts)
     }
 
@@ -487,18 +504,18 @@ class ReplacementTest {
         a.answer = { txid ->
             if (txid == CANCEL.first) {
                 posting.complete(Unit)
-                runBlocking { release.await() }
+                runBlocking { release.awaitSoon() }
             }
             HotSendResult(txid)
         }
         val cancel = launch(Dispatchers.Default) { assertEquals(Repost.Out, a.cancel()) }
-        posting.await()
+        posting.awaitSoon()
         val b = Guarded(a.guards)
         assertEquals(CANCEL_GUARD, b.wallet.unconfirmedSend, "B took the cancel's guard")
-        assertFalse(b.wallet.clearUnconfirmedSend(b.session, CANCEL_GUARD), "B's clear while the cancel posts")
+        assertFalse(b.wallet.clearUnconfirmedSend(CANCEL_GUARD), "B's clear while the cancel posts")
         release.complete(Unit)
         cancel.join()
-        assertEquals(CANCEL_GUARD, a.guards.guardOf())
+        assertEquals(CANCEL_GUARD, a.guard())
     }
 
     // Two instances. A cancels after B took the first payment's guard. B's bind settles the first payment on a listing with no block, as a
@@ -511,22 +528,22 @@ class ReplacementTest {
         a.answer = { HotSendResult(it) }
         assertEquals(Repost.Out, a.cancel())
         b.history = listOf(HotTx(SIGNED_TXID, -101_128L, 0u, null))
-        b.wallet.bindSession(b.session)
-        assertFalse(b.wallet.prepare(b.session, 50_000, 8, PAYEE) && b.wallet.post(b.session), "B's next payment")
+        b.wallet.refreshNow()
+        assertFalse(b.wallet.prepareNow(50_000, 8, PAYEE) && b.wallet.postNow(), "B's next payment")
         assertEquals(emptyList<String>(), b.posts)
-        assertEquals(CANCEL_GUARD, a.guards.guardOf())
+        assertEquals(CANCEL_GUARD, a.guard())
     }
 
     // A double tap on the card's confirm, through the screen's RepostAttempt and the real wallet, posts the cancel once.
     @Test
     fun aDoubleTapOnTheCardsConfirmPostsOnce() = runBlocking {
         val phone = Guarded().firstPostUnknown()
-        assertTrue(phone.wallet.prepareReplacement(phone.session, Replacement.Cancel, 20))
+        assertTrue(phone.wallet.prepareReplacementNow(Replacement.Cancel, 20))
         val held = assertNotNull(phone.wallet.heldReplacement)
         val attempt = RepostAttempt()
         val draft = SendDraft()
         val scope = CoroutineScope(coroutineContext + Job())
-        List(2) { attempt.postReplacement(scope, held, draft) { phone.wallet.postReplacement(phone.session) } }.forEach { it.join() }
+        List(2) { attempt.postReplacement(scope, held, draft) { phone.wallet.postReplacementNow() } }.forEach { it.join() }
         assertEquals(listOf(SIGNED_TXID, CANCEL.first), phone.posts)
     }
 }
@@ -534,6 +551,9 @@ class ReplacementTest {
 private const val SENT_AT = 1_792_740_720L
 private const val LATER = SENT_AT + 300
 private const val PAYEE = "tb1qthepayee"
+
+/** The guard file's line of the wallet these tests pay from. */
+private val OWN_LINE = phoneWallet().guardKey
 
 /** [SIGNED_HEX] with another lock time, so a transaction with its own txid, which is all the guard file checks. */
 private fun relocked(lockByte: Int): Pair<String, String> {
@@ -564,6 +584,7 @@ private class Guarded(val guards: FakePlainFile = FakePlainFile()) {
     var answer: (txid: String) -> HotSendResult = { throw MobileSignerException.BroadcastUnknown("unknown") }
     var history: List<HotTx> = emptyList()
     var onHistory: () -> Unit = {}
+    var snapshot: () -> HotWalletSnapshot = { HotWalletSnapshot("tb1qreceive", 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
     var sign: (Replacement) -> PreparedSend = { kind ->
         when (kind) {
             Replacement.FeeBump -> PreparedSend(BUMP.first, BUMP.second, 20uL * 141uL, 100_000uL)
@@ -572,27 +593,33 @@ private class Guarded(val guards: FakePlainFile = FakePlainFile()) {
     }
     var clock = SENT_AT
     private var payments = 0
-    val session = OnboardingSession(
+    private val key = OnboardingSession(
         SavedWallet(FakeSecureStore()),
         restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, TEST_CHECK, "tpub-test", "m/48'/1'/0'/2'") },
         payments = PendingPayments(guards),
     ).apply { restoreFromWords(PUBLIC_WORDS_24) }
-    val wallet = SingleSigWallet(
+    val wallet = PhoneSingleSigChain(
+        phoneWallet(),
+        keyLink = linkTo { key },
+        payments = PendingPayments(guards),
+        core = DescribedCore(
+            snapshot = { _, _ -> snapshot() },
+            history = { _, _ ->
+                onHistory()
+                history
+            },
+            detail = { _, _, _ -> null },
+            postHex = { _, _, txid ->
+                posts += txid
+                answer(txid)
+            },
+            lastReceive = { _, _ -> "tb1qoffline" },
+        ),
+        nowSeconds = { clock },
         prepareAtRate = { _, _, _, _, _, amount, _ ->
             if (payments++ == 0) PreparedSend(SIGNED_TXID, SIGNED_HEX, 1_128uL, 100_000uL) else PreparedSend(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX, 1_128uL, amount)
         },
         prepareAll = { _, _, _, _, _, _ -> error("not used") },
-        postHex = { _, _, txid ->
-            posts += txid
-            answer(txid)
-        },
-        snapshot = { _, _, _, _ -> HotWalletSnapshot("tb1qreceive", 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) },
-        fetchHistory = { _, _, _, _ ->
-            onHistory()
-            history
-        },
-        nowSeconds = { clock },
-        lastReceiveAddressOf = { _, _, _, _ -> "tb1qoffline" },
         bumpAtRate = { _, _, _, _, hex, _ ->
             core += Replacement.FeeBump to hex
             sign(Replacement.FeeBump)
@@ -604,13 +631,16 @@ private class Guarded(val guards: FakePlainFile = FakePlainFile()) {
     )
 
     init {
-        wallet.bindSession(session)
+        wallet.refreshNow()
     }
+
+    /** What the phone keeps for this wallet, read the way a new instance reads it. */
+    fun guard(): Unsettled? = guards.guardOf(OWN_LINE)
 
     /** The first post of [SIGNED_HEX], whose answer is lost, so the guard keeps the bytes. */
     fun firstPostUnknown(): Guarded {
-        assertTrue(wallet.prepare(session, 100_000, 8, PAYEE))
-        assertFalse(wallet.post(session), "the first post")
+        assertTrue(wallet.prepareNow(100_000, 8, PAYEE))
+        assertFalse(wallet.postNow(), "the first post")
         assertEquals(FIRST, wallet.unconfirmedSend)
         clock = LATER
         return this
@@ -624,7 +654,7 @@ private class Guarded(val guards: FakePlainFile = FakePlainFile()) {
 
     private fun replace(kind: Replacement): Repost {
         clock = LATER
-        assertTrue(wallet.prepareReplacement(session, kind, 20), "the core signed the $kind")
-        return wallet.postReplacement(session)
+        assertTrue(wallet.prepareReplacementNow(kind, 20), "the core signed the $kind")
+        return wallet.postReplacementNow()
     }
 }

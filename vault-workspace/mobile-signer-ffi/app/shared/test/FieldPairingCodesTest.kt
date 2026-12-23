@@ -1,5 +1,6 @@
 package com.mebit.app.data
 
+import com.mebit.ffi.signer.KeyNetwork
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -47,6 +48,6 @@ class FieldPairingCodesTest {
 
     @Test
     fun multisigAccountPathIsTestnetBip48() {
-        assertEquals("m/48'/1'/0'/2'", TESTNET_MULTISIG_ACCOUNT)
+        assertEquals("m/48'/1'/0'/2'", multisigAccount(KeyNetwork.TEST))
     }
 }

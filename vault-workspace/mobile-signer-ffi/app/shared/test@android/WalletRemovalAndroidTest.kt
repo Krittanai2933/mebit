@@ -15,8 +15,6 @@ import com.mebit.app.androidReadRefusal
 import com.mebit.app.androidWriteRefusal
 import com.mebit.app.feature.send.vaultDeleteItem
 import com.mebit.app.ui.components.DeleteItem
-import com.mebit.ffi.signer.HotScan
-import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.SoftwareAccountKey
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -57,14 +55,13 @@ class WalletRemovalAndroidTest {
             forgetScans = {},
             newKey = { _, _, _ -> SoftwareAccountKey(words(2), check(words(2)), "tpub", "m/48'/1'/0'/2'") },
             restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, check(w), "tpub", "m/48'/1'/0'/2'") },
-            newChain = { SingleSigWallet(snapshot = { _, _, n, _ -> HotWalletSnapshot("tb1q", 0uL, 0uL, n, HotScan.COMPLETE) }, fetchHistory = { _, _, _, _ -> emptyList() }) },
         )
         assertIs<Every.Open>(wallets.unlockEvery("test"))
         val book = SavedVaults(FakeVaultsStorage(), KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = { _, _ -> "addr" }).apply { sync() }
         val w = wallets.beginAdd()!!
         fake.places.getValue(w.place).write = WriteResult.Unavailable(Why.Other) // KeystorePlace.write: an IOException from AtomicFile
         w.session.generateThisDevice() // Key Created shows these words next
-        assertEquals(WalletRemoval.NotErased, wallets.remove(w, book, "test") {}, "a key held only in memory is not dropped by Remove")
+        assertEquals(KeyRemoval.NotErased, wallets.removeKey(w, book, ownerCheck = { error("asked for a key that cannot be deleted") }), "a key held only in memory is not dropped by a delete")
         assertEquals(words(2), w.session.words)
         assertTrue(w in wallets.listed)
     }

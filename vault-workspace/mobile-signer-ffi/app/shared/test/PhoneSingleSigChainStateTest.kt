@@ -1,6 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.WalletMode
 import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
@@ -23,50 +22,53 @@ private const val UNREACHABLE_SHOWN = "ติดต่อ explorer ไม่ไ�
 // The Rust text of a load that lost the same request three times, as the bindings hand it over.
 private const val RUST_FAILURE = "invalid PSBT json: esplora get: http://node.internal:8889/api/address/tb1qexample: Network Error: connection reset by peer, gave up after 3 attempts"
 
-/** Everything the screens read from a bound wallet. */
+/** Everything the screens read from a wallet once it was read. */
 private data class Shown(
     val mode: WalletMode,
     val balanceSats: Long,
     val receiveAddress: String,
     val history: List<HotTx>,
     val lastError: String?,
-    val live: Boolean,
     val balanceKnown: Boolean,
     val addressIsReal: Boolean,
 )
 
-private fun SingleSigWallet.shown() = Shown(mode, balanceSats, receiveAddress, history, lastError, live, balanceKnown, addressIsReal)
+private fun PhoneSingleSigChain.shown() = Shown(mode, balanceSats, receiveAddress, history, lastError, balanceKnown, addressIsReal)
 
-private data class Derivation(val words: List<String>, val passphrase: String, val network: KeyNetwork)
+private data class Derivation(val descriptor: String, val network: KeyNetwork)
 
-/** Fakes for the hot_* calls a bind makes. A test swaps a result to change what the next bind gets. Nothing here may send. */
+/** Fakes for the calls a read makes. A test swaps a result to change what the next read gets. Nothing here may send. */
 private class FakeChain {
     var snapshotResult: () -> HotWalletSnapshot = { HotWalletSnapshot(CHAIN_ADDRESS, 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
     var historyResult: () -> List<HotTx> = { HISTORY }
     var offlineResult: () -> String = { OFFLINE_ADDRESS }
     val derivations = mutableListOf<Derivation>()
-    val wallet = SingleSigWallet(
+    val wallet = PhoneSingleSigChain(
+        phoneWallet(),
+        keyLink = sessionWithWords(KEY_WORDS, KEY_PASSPHRASE).let { linkTo { it } },
+        payments = PendingPayments(FakePlainFile()),
+        core = DescribedCore(
+            snapshot = { _, _ -> snapshotResult() },
+            history = { _, _ -> historyResult() },
+            postHex = { _, _, _ -> fail("post ran") },
+            lastReceive = { descriptor, network ->
+                derivations += Derivation(descriptor, network)
+                offlineResult()
+            },
+        ),
         prepareAtRate = { _, _, _, _, _, _, _ -> fail("prepare ran") },
-        postHex = { _, _, _ -> fail("post ran") },
-        snapshot = { _, _, _, _ -> snapshotResult() },
-        fetchHistory = { _, _, _, _ -> historyResult() },
-        lastReceiveAddressOf = { words, passphrase, network, _ ->
-            derivations += Derivation(words, passphrase, network)
-            offlineResult()
-        },
     )
-    val session = sessionWithWords(KEY_WORDS, KEY_PASSPHRASE)
 
-    fun bind() = wallet.bindSession(session)
+    fun read() = wallet.refreshNow()
 }
 
-class SingleSigWalletStateTest {
+class PhoneSingleSigChainStateTest {
     @Test
     fun aLoadedSnapshotIsLiveWithItsBalanceAddressAndHistory() {
         val chain = FakeChain()
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, HISTORY, null, live = true, balanceKnown = true, addressIsReal = true),
+            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, HISTORY, null, balanceKnown = true, addressIsReal = true),
             chain.wallet.shown(),
         )
     }
@@ -77,12 +79,12 @@ class SingleSigWalletStateTest {
         val chain = FakeChain()
         chain.snapshotResult = { HotWalletSnapshot(CHAIN_ADDRESS, 400_000uL, 0uL, KeyNetwork.TEST, HotScan.CONTINUING) }
         chain.historyResult = { throw IllegalStateException("esplora get: receive index 190 could not be asked: esplora get: HTTP status 429, gave up after 3 attempts") }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Live, 400_000L, CHAIN_ADDRESS, emptyList(), null, live = true, balanceKnown = false, addressIsReal = true),
+            Shown(WalletMode.Live, 400_000L, CHAIN_ADDRESS, emptyList(), null, balanceKnown = false, addressIsReal = true),
             chain.wallet.shown(),
         )
-        assertFalse(chain.wallet.prepare(chain.session, 10_000L, 8L, CHAIN_ADDRESS))
+        assertFalse(chain.wallet.prepareNow(10_000L, 8L, CHAIN_ADDRESS))
         assertEquals("ยังดึงยอดคงเหลือไม่ได้ จึงยังส่งไม่ได้", chain.wallet.lastError)
     }
 
@@ -91,9 +93,9 @@ class SingleSigWalletStateTest {
         val chain = FakeChain()
         chain.snapshotResult = { HotWalletSnapshot(CHAIN_ADDRESS, 400_000uL, 0uL, KeyNetwork.TEST, HotScan.UNVERIFIED) }
         chain.historyResult = { throw IllegalStateException("esplora scan: receive index 19: tb1qexample: the raw answer is not a transaction") }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Live, 400_000L, CHAIN_ADDRESS, emptyList(), "ประวัติของกระเป๋านี้ผิดปกติ ตรวจกับ explorer ก่อนส่ง", live = true, balanceKnown = false, addressIsReal = true),
+            Shown(WalletMode.Live, 400_000L, CHAIN_ADDRESS, emptyList(), "ประวัติของกระเป๋านี้ผิดปกติ ตรวจกับ explorer ก่อนส่ง", balanceKnown = false, addressIsReal = true),
             chain.wallet.shown(),
         )
     }
@@ -102,62 +104,63 @@ class SingleSigWalletStateTest {
     fun aCompleteSnapshotAfterOneThatWentOnShowsTheWholeBalance() {
         val chain = FakeChain()
         chain.snapshotResult = { HotWalletSnapshot(CHAIN_ADDRESS, 400_000uL, 0uL, KeyNetwork.TEST, HotScan.CONTINUING) }
-        chain.bind()
+        chain.read()
         chain.snapshotResult = { HotWalletSnapshot(CHAIN_ADDRESS, 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, HISTORY, null, live = true, balanceKnown = true, addressIsReal = true),
+            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, HISTORY, null, balanceKnown = true, addressIsReal = true),
             chain.wallet.shown(),
         )
     }
 
     @Test
-    fun aFailedSnapshotIsUnavailableWithTheKeysOwnAddressAndNoBalance() {
+    fun aFailedSnapshotIsUnavailableWithTheWalletsOwnAddressAndNoBalance() {
         val chain = FakeChain()
         chain.snapshotResult = { throw IllegalStateException("esplora get: connection refused") }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Unavailable, 0L, OFFLINE_ADDRESS, emptyList(), UNREACHABLE_SHOWN, live = false, balanceKnown = false, addressIsReal = true),
+            Shown(WalletMode.Unavailable, 0L, OFFLINE_ADDRESS, emptyList(), UNREACHABLE_SHOWN, balanceKnown = false, addressIsReal = true),
             chain.wallet.shown(),
         )
-        assertEquals(listOf(Derivation(KEY_WORDS, KEY_PASSPHRASE, KeyNetwork.TEST)), chain.derivations, "the offline address of this key, from the scan the phone keeps")
+        assertEquals(listOf(Derivation(phoneWallet().descriptor, KeyNetwork.TEST)), chain.derivations, "the offline address of this wallet, from the scan the phone keeps")
     }
 
+    // The wallet's first address comes from its own descriptor and was saved with it, so it is this wallet's even when nothing can be read.
     @Test
-    fun aFailedSnapshotAndAFailedDerivationLeaveNoAddress() {
+    fun aFailedSnapshotAndAFailedDerivationShowTheAddressTheWalletWasSavedWith() {
         val chain = FakeChain()
         chain.snapshotResult = { throw IllegalStateException("esplora get: connection refused") }
         chain.offlineResult = { throw IllegalStateException("derivation failed") }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Unavailable, 0L, "", emptyList(), UNREACHABLE_SHOWN, live = false, balanceKnown = false, addressIsReal = false),
+            Shown(WalletMode.Unavailable, 0L, phoneWallet().address, emptyList(), UNREACHABLE_SHOWN, balanceKnown = false, addressIsReal = true),
             chain.wallet.shown(),
         )
     }
 
     @Test
-    fun aLiveWalletWhoseNextBindFailsIsUnavailableAndKeepsNoStaleBalance() {
+    fun aLiveWalletWhoseNextReadFailsIsUnavailableAndKeepsNoStaleBalance() {
         val chain = FakeChain()
-        chain.bind()
+        chain.read()
         chain.snapshotResult = { throw IllegalStateException("esplora get: connection refused") }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Unavailable, 0L, OFFLINE_ADDRESS, emptyList(), UNREACHABLE_SHOWN, live = false, balanceKnown = false, addressIsReal = true),
+            Shown(WalletMode.Unavailable, 0L, OFFLINE_ADDRESS, emptyList(), UNREACHABLE_SHOWN, balanceKnown = false, addressIsReal = true),
             chain.wallet.shown(),
         )
-        assertFalse(chain.wallet.broadcast(chain.session, 100_000, 8, "tb1qdestinationthatneverleaves"), "the old balance pays for no mock payment")
+        assertFalse(chain.wallet.payNow(100_000, 8, "tb1qdestinationthatneverleaves"), "the old balance pays for no mock payment")
         assertEquals("", chain.wallet.lastTxid, "no mock txid")
     }
 
     @Test
-    fun anUnavailableWalletWhoseNextBindLoadsIsLive() {
+    fun anUnavailableWalletWhoseNextReadLoadsIsLive() {
         val chain = FakeChain()
         chain.snapshotResult = { throw IllegalStateException("esplora get: connection refused") }
-        chain.bind()
+        chain.read()
         chain.snapshotResult = { HotWalletSnapshot(CHAIN_ADDRESS, 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, HISTORY, null, live = true, balanceKnown = true, addressIsReal = true),
+            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, HISTORY, null, balanceKnown = true, addressIsReal = true),
             chain.wallet.shown(),
         )
     }
@@ -166,11 +169,11 @@ class SingleSigWalletStateTest {
     fun aFailedSnapshotKeepsItsRustTextForTheDebugLineAndTheNextLoadClearsIt() {
         val chain = FakeChain()
         chain.snapshotResult = { throw IllegalStateException(RUST_FAILURE) }
-        chain.bind()
+        chain.read()
         assertEquals("snapshot: $RUST_FAILURE", chain.wallet.lastFailure)
         assertEquals(UNREACHABLE_SHOWN, chain.wallet.lastError, "the Thai line is unchanged")
         chain.snapshotResult = { HotWalletSnapshot(CHAIN_ADDRESS, 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
-        chain.bind()
+        chain.read()
         assertNull(chain.wallet.lastFailure)
     }
 
@@ -178,7 +181,7 @@ class SingleSigWalletStateTest {
     fun aFailedHistoryKeepsItsRustTextWhileTheWalletStaysLive() {
         val chain = FakeChain()
         chain.historyResult = { throw IllegalStateException(RUST_FAILURE) }
-        chain.bind()
+        chain.read()
         assertEquals("history: $RUST_FAILURE", chain.wallet.lastFailure)
         assertEquals(WalletMode.Live, chain.wallet.mode)
         assertNull(chain.wallet.lastError)
@@ -188,9 +191,9 @@ class SingleSigWalletStateTest {
     fun aFailedHistoryLeavesTheWalletLiveWithItsBalance() {
         val chain = FakeChain()
         chain.historyResult = { throw IllegalStateException("history page unreadable") }
-        chain.bind()
+        chain.read()
         assertEquals(
-            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, emptyList(), null, live = true, balanceKnown = true, addressIsReal = true),
+            Shown(WalletMode.Live, 1_000_000L, CHAIN_ADDRESS, emptyList(), null, balanceKnown = true, addressIsReal = true),
             chain.wallet.shown(),
         )
     }

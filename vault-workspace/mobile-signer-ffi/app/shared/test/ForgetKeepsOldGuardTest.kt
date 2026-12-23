@@ -6,13 +6,12 @@ import com.mebit.app.StoreProbe
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.navigation.Boot
 import com.mebit.app.navigation.WalletGateState
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
+import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.MobileSignerException
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.WalletKind
@@ -496,7 +495,7 @@ class ForgetKeepsOldGuardTest {
     @Test
     fun aKeyWithAnOlderPaymentIsNotErasedOnAPhoneWithNoGuardFile() {
         val store = storeHolding(oldRecordBytes(UnconfirmedSend(SIGNED_TXID, 900L)))
-        val session = OnboardingSession(SavedWallet(store), restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, TEST_CHECK, "tpub", TESTNET_MULTISIG_ACCOUNT) }, forgetScans = {}, payments = PendingPayments(null))
+        val session = OnboardingSession(SavedWallet(store), restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, TEST_CHECK, "tpub", multisigAccount(KeyNetwork.TEST)) }, forgetScans = {}, payments = PendingPayments(null))
         val opened = assertIs<UnlockResult.Opened>(SavedWallet(store).openNow())
         assertTrue(session.install(opened.record, opened.version, opened.oldGuard))
         assertFalse(session.forgetSavedWallet())

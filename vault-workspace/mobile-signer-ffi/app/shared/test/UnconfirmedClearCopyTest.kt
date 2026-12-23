@@ -1,8 +1,8 @@
 package com.mebit.app.feature.send
 
+import com.mebit.app.data.DamagedGuard
 import com.mebit.app.data.Replacement
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
+import com.mebit.app.data.UnconfirmedSend
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue

@@ -1,7 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.feature.send.DeviceSignRun
 import com.mebit.app.feature.send.SignStage
 import com.mebit.ffi.signer.BleException

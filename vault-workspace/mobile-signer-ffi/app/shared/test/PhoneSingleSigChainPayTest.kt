@@ -3,10 +3,6 @@ package com.mebit.app.data
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.HeldSend
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.FeeTiers
 import com.mebit.ffi.signer.HotSendResult
@@ -21,9 +17,11 @@ import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.hotQuoteSend
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.update
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.Test
@@ -35,9 +33,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
-
-/** A session holding [words] and [passphrase]. Each platform makes it its own way, because the host JVM test has no native library. */
-internal expect fun sessionWithWords(words: List<String>, passphrase: String): OnboardingSession
 
 private val WORDS = List(11) { "abandon" } + "about"
 private const val PASSPHRASE = "mebit-test"
@@ -73,18 +68,14 @@ private fun quoteOf(held: PreparedSend, rateSatVb: Long = 8, sendAll: Boolean = 
 /** What the send screens read after a broadcast. */
 private data class Seen(val returned: Boolean, val txid: String, val error: String?, val balanceSats: Long, val receiveAddress: String)
 
-private fun SingleSigWallet.seen(returned: Boolean) = Seen(returned, lastTxid, lastError, balanceSats, receiveAddress)
-
-/** Prepare, then post with no question between, as the Review screen does when the fee needs none ([feeQuestion]). */
-internal fun SingleSigWallet.broadcast(session: OnboardingSession, amountSats: Long, feeRateSatVb: Long, destination: String, sendAll: Boolean = false): Boolean =
-    prepare(session, amountSats, feeRateSatVb, destination, sendAll = sendAll) && (heldSend == null || post(session))
+private fun PhoneSingleSigChain.seen(returned: Boolean) = Seen(returned, lastTxid, lastError, balanceSats, receiveAddress)
 
 /**
  * Fakes for the hot_* calls. A test swaps [prepareResult], [postResult] or [snapshotResult] to change what the next call does.
- * The clock is [clock] and stands still unless a test moves it. [store] is the phone the live session is saved on, [guards] its
- * guard file, and [fingerprint] the wallet's.
+ * The clock is [clock] and stands still unless a test moves it. [store] is the phone the live key is saved on, [guards] its guard
+ * file, [fingerprint] the key's, and [key] the session that holds it now, null while the phone holds none.
  */
-private class FakeHot(val guards: FakePlainFile = FakePlainFile(), val fingerprint: String = TEST_CHECK, network: KeyNetwork = KeyNetwork.TEST) {
+private class FakeHot(val guards: FakePlainFile = FakePlainFile(), val fingerprint: String = TEST_CHECK, private val network: KeyNetwork = KeyNetwork.TEST) {
     var prepareResult: (feeRateSatVb: ULong) -> PreparedSend = { rate -> PreparedSend(TXID, "hex-1", rate * 141uL, 100_000uL) }
     var prepareAllResult: (feeRateSatVb: ULong) -> PreparedSend = { rate -> PreparedSend(TXID, "hex-all", rate * 178uL, 1_000_000uL - rate * 178uL) }
     var quoteResult: (amountSats: ULong?, feeRateSatVb: ULong) -> QuotedSend = { amount, rate -> QuotedSend(rate * 141uL, amount ?: (1_000_000uL - rate * 110uL), 0uL, 141uL) }
@@ -99,7 +90,29 @@ private class FakeHot(val guards: FakePlainFile = FakePlainFile(), val fingerpri
     var history = listOf(HotTx("txid-0", 1_000_000L, 3u, 1_760_000_000uL))
     var historyFails = false
     val store = FakeSecureStore(network = network)
-    val wallet = SingleSigWallet(
+    var key: OnboardingSession? = null
+    val wallet = PhoneSingleSigChain(
+        phoneWallet(fingerprint, network),
+        keyLink = linkTo { key },
+        payments = PendingPayments(guards),
+        core = DescribedCore(
+            snapshot = { _, _ ->
+                snapshots++
+                snapshotResult()
+            },
+            history = { _, _ -> if (historyFails) throw IllegalStateException("history unreadable") else history },
+            detail = { _, _, _ -> null },
+            postHex = { network, hex, txid ->
+                posts += PostCall(network, hex, txid)
+                postResult()
+            },
+            lastReceive = { _, _ -> "tb1qoffline" },
+        ),
+        nowSeconds = { clock },
+        quoteSend = { words, passphrase, network, _, destination, amountSats, feeRateSatVb ->
+            quotes += QuoteCall(words, passphrase, network, destination, amountSats, feeRateSatVb)
+            quoteResult(amountSats, feeRateSatVb)
+        },
         prepareAtRate = { words, passphrase, network, _, destination, amountSats, feeRateSatVb ->
             prepares += PrepareCall(words, passphrase, network, destination, amountSats, feeRateSatVb)
             prepareResult(feeRateSatVb)
@@ -108,30 +121,27 @@ private class FakeHot(val guards: FakePlainFile = FakePlainFile(), val fingerpri
             prepareAlls += PrepareAllCall(words, passphrase, network, destination, feeRateSatVb)
             prepareAllResult(feeRateSatVb)
         },
-        postHex = { network, hex, txid ->
-            posts += PostCall(network, hex, txid)
-            postResult()
-        },
-        snapshot = { _, _, _, _ ->
-            snapshots++
-            snapshotResult()
-        },
-        fetchHistory = { _, _, _, _ -> if (historyFails) throw IllegalStateException("history unreadable") else history },
-        nowSeconds = { clock },
-        lastReceiveAddressOf = { _, _, _, _ -> "tb1qoffline" },
-        quoteSend = { words, passphrase, network, _, destination, amountSats, feeRateSatVb ->
-            quotes += QuoteCall(words, passphrase, network, destination, amountSats, feeRateSatVb)
-            quoteResult(amountSats, feeRateSatVb)
-        },
     )
 
-    /** A 12-word session saved on [store] and bound through a working snapshot: the wallet is live with 1,000,000 sats. */
+    /** Opens the wallet with [session] as the phone's key, as a launch does. */
+    fun open(session: OnboardingSession) {
+        key = session
+        wallet.refreshNow()
+    }
+
+    /** What the phone keeps for this wallet, read the way a new instance reads it. */
+    fun guard(): Unsettled? = guards.guardOf(wallet.wallet.guardKey)
+
+    /** The payment a cold start of this phone shows and refuses for. */
+    fun afterRestart(): Unsettled? = FakeHot(guards, fingerprint, network).also { it.open(restart(store, guards)) }.wallet.unconfirmedSend
+
+    /** A 12-word key saved on [store] and its wallet read through a working snapshot: live with 1,000,000 sats. */
     fun goLive(): OnboardingSession {
         val session = importedSession(store, guards, fingerprint)
         assertEquals(SaveState.Saved, session.saved, "the test session is saved on its phone")
         assertEquals(WORDS, session.words)
-        wallet.bindSession(session)
-        assertTrue(wallet.live, "bindSession went live")
+        open(session)
+        assertEquals(WalletMode.Live, wallet.mode, "the wallet's first read")
         assertEquals(history, wallet.history)
         return session
     }
@@ -148,7 +158,7 @@ private fun importedSession(store: FakeSecureStore, guards: FakePlainFile, finge
 private fun FakeHot.unknownSend(): OnboardingSession {
     val session = goLive()
     postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-    assertFalse(wallet.broadcast(session, 100_000, 8, DESTINATION))
+    assertFalse(wallet.payNow(100_000, 8, DESTINATION))
     assertEquals(UnconfirmedSend(TXID, SENT_AT), wallet.unconfirmedSend)
     postResult = { HotSendResult(TXID) }
     return session
@@ -166,7 +176,7 @@ private fun FakeHot.unknownSignedSend(): OnboardingSession {
     prepareResult = SIGNED_PAYMENT
     val session = goLive()
     postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-    assertFalse(wallet.broadcast(session, 100_000, 8, DESTINATION))
+    assertFalse(wallet.payNow(100_000, 8, DESTINATION))
     assertEquals(SIGNED_GUARD, wallet.unconfirmedSend)
     postResult = { HotSendResult(SIGNED_TXID) }
     return session
@@ -175,7 +185,10 @@ private fun FakeHot.unknownSignedSend(): OnboardingSession {
 /** A phone that saved the public test wallet and keeps [pending] as that wallet's guard. */
 private class Phone(pending: UnconfirmedSend?) {
     val store = FakeSecureStore().also { assertIs<SaveResult.Written>(SavedWallet(it).save(testRecord(), WriteMode.Create)) }
-    val guards = FakePlainFile().also { if (pending != null) assertEquals(Claim.Written, PendingPayments(it).claim(TEST_CHECK, pending)) }
+    val guards = FakePlainFile().also { if (pending != null) assertEquals(Claim.Written, PendingPayments(it).claim(OWN_LINE, pending)) }
+
+    /** The payment a cold start of this phone shows and refuses for. */
+    fun afterRestart(): Unsettled? = FakeHot(guards).also { it.open(restart(store, guards)) }.wallet.unconfirmedSend
 }
 
 /**
@@ -189,32 +202,23 @@ private fun restart(store: FakeSecureStore, guards: FakePlainFile): OnboardingSe
     return session
 }
 
-private fun walletThatMustNotCallHot() = SingleSigWallet(
-    prepareAtRate = { _, _, _, _, _, _, _ -> fail("prepare ran") },
-    prepareAll = { _, _, _, _, _, _ -> fail("prepareAll ran") },
-    postHex = { _, _, _ -> fail("post ran") },
-    snapshot = { _, _, _, _ -> fail("snapshot ran") },
-    fetchHistory = { _, _, _, _ -> fail("history ran") },
-    quoteSend = { _, _, _, _, _, _, _ -> fail("quote ran") },
-)
-
-class SingleSigWalletBroadcastTest {
+class PhoneSingleSigChainPayTest {
     @Test
     fun aSentPaymentStaysSentWhenTheBalanceRefreshFails() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.snapshotResult = { throw IllegalStateException("esplora answer unreadable") }
-        val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
+        val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(true, TXID, null, 1_000_000L, "tb1qbefore"), hot.wallet.seen(returned), "a payment that went out reads as sent")
     }
 
     @Test
     fun aFailedSendFailsAndNeverRefreshes() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         val snapshots = hot.snapshots
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("esplora post: status code 400: bad-txns-inputs-missingorspent") }
-        val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
+        val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(false, "", "ส่งไม่สำเร็จ", 1_000_000L, "tb1qbefore"), hot.wallet.seen(returned))
         assertEquals(snapshots, hot.snapshots, "no refresh after a failed send")
     }
@@ -222,10 +226,10 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aSentPaymentTakesTheBalanceAndAddressFromTheRefresh() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         val snapshots = hot.snapshots
         hot.snapshotResult = { HotWalletSnapshot("tb1qafter", 898_872uL, 800_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
-        val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
+        val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(true, TXID, null, 898_872L, "tb1qafter"), hot.wallet.seen(returned))
         assertEquals(800_000L, hot.wallet.spendableSats, "the spendable figure from the refresh")
         assertEquals(snapshots + 1, hot.snapshots, "one refresh after the send")
@@ -234,21 +238,25 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun thePreparationGetsTheSessionKeyAndThePaymentAsGivenAndThePostGetsWhatItPrepared() {
         val hot = FakeHot(network = KeyNetwork.MAIN)
-        val session = hot.goLive()
-        hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
+        hot.goLive()
+        hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(listOf(PrepareCall(WORDS, PASSPHRASE, KeyNetwork.MAIN, DESTINATION, 100_000uL, 8uL)), hot.prepares)
         assertEquals(listOf(PostCall(KeyNetwork.MAIN, "hex-1", TXID)), hot.posts)
     }
 
     @Test
-    fun aSessionWithoutASeedIsRefusedAndNoPaymentIsFakedAndNoHotCallRuns() {
-        val wallet = walletThatMustNotCallHot()
-        val session = OnboardingSession()
-        assertFalse(wallet.broadcast(session, 100_000, 8, DESTINATION))
-        assertEquals(NOT_LIVE, wallet.lastError)
-        assertEquals("", wallet.lastTxid, "no mock txid")
-        assertEquals(0L, wallet.lastSentAtSeconds)
-        assertEquals(QuoteLoad.Failed(NOT_LIVE), wallet.quote(session, SendRequest(DESTINATION, 100_000, 8, sendAll = false)), "no quote without a seed")
+    fun aWalletWithoutItsKeyIsRefusedAndNoPaymentIsFakedAndNoHotCallRuns() {
+        val hot = FakeHot()
+        hot.wallet.refreshNow() // live, but the phone holds no key for it
+        val refused = PhoneKeyLink.Missing.cannotSend()!!.line
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
+        assertEquals(refused, hot.wallet.lastError)
+        assertEquals("", hot.wallet.lastTxid, "no mock txid")
+        assertEquals(0L, hot.wallet.lastSentAtSeconds)
+        assertEquals(QuoteLoad.Failed(refused), hot.wallet.quoteNow(SendRequest(DESTINATION, 100_000, 8, sendAll = false)), "no quote without a seed")
+        assertEquals(emptyList<PrepareCall>(), hot.prepares)
+        assertEquals(emptyList<QuoteCall>(), hot.quotes)
+        assertEquals(emptyList<PostCall>(), hot.posts)
     }
 
     @Test
@@ -256,18 +264,17 @@ class SingleSigWalletBroadcastTest {
         val hot = FakeHot()
         hot.snapshotResult = { throw IllegalStateException("esplora unreachable") }
         hot.prepareResult = { fail("prepare ran") }
-        val session = sessionWithWords(WORDS, PASSPHRASE)
-        hot.wallet.bindSession(session)
-        assertFalse(hot.wallet.live)
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "no payment from a balance nobody knows")
+        hot.open(sessionWithWords(WORDS, PASSPHRASE))
+        assertFalse(hot.wallet.mode == WalletMode.Live)
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION), "no payment from a balance nobody knows")
         assertEquals("", hot.wallet.lastTxid, "no mock txid")
-        assertEquals(1, hot.snapshots, "only bindSession asked for a snapshot")
+        assertEquals(1, hot.snapshots, "only the first read asked for a snapshot")
     }
 
     @Test
     fun aLiveSendRecordsWhenThePostReturnedNotWhenItBeganOrWhenASlowRefreshEnded() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.postResult = {
             hot.clock += 7
             HotSendResult(TXID)
@@ -277,37 +284,37 @@ class SingleSigWalletBroadcastTest {
             HotWalletSnapshot("tb1qafter", 898_872uL, 898_872uL, KeyNetwork.TEST, HotScan.COMPLETE)
         }
         assertEquals(0L, hot.wallet.lastSentAtSeconds, "nothing sent yet")
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(SENT_AT + 7, hot.wallet.lastSentAtSeconds)
     }
 
     @Test
     fun aSentPaymentWhoseRefreshFailsStillHasItsSendTime() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.snapshotResult = { throw IllegalStateException("esplora answer unreadable") }
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(SENT_AT, hot.wallet.lastSentAtSeconds)
     }
 
     @Test
     fun aFailedSendLeavesNoSendTime() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("esplora post: status code 400: bad-txns-inputs-missingorspent") }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(0L, hot.wallet.lastSentAtSeconds)
     }
 
     @Test
     fun anUnexpectedFailureInThePostKeepsTheGuardBecauseThePaymentMayBeOut() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.postResult = { throw IllegalStateException("the bridge failed after the post") }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the wallet after an unexpected failure")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), restart(hot.store, hot.guards).unconfirmedSend(), "the phone after an unexpected failure")
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "the retry reached the post")
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.afterRestart(), "the phone after an unexpected failure")
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION), "the retry reached the post")
         assertEquals(1, hot.posts.size)
     }
 
@@ -315,21 +322,20 @@ class SingleSigWalletBroadcastTest {
     fun aRealKeyOnAnUnavailableWalletIsRefusedAndNoPaymentIsFaked() {
         val hot = FakeHot()
         hot.snapshotResult = { throw IllegalStateException("esplora unreachable") }
-        val session = sessionWithWords(WORDS, PASSPHRASE)
-        hot.wallet.bindSession(session)
-        val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
+        hot.open(sessionWithWords(WORDS, PASSPHRASE))
+        val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(false, "", NOT_LIVE, 0L, "tb1qoffline"), hot.wallet.seen(returned))
         assertEquals(0L, hot.wallet.lastSentAtSeconds)
         assertEquals(emptyList<PrepareCall>(), hot.prepares)
     }
 
     @Test
-    fun aRealKeyWhoseFirstBindHasNotEndedIsRefused() {
+    fun aRealKeyWhoseFirstReadHasNotEndedIsRefused() {
         val hot = FakeHot()
-        val session = sessionWithWords(WORDS, PASSPHRASE)
-        val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
-        assertFalse(returned, "a wallet never bound")
-        assertEquals(Seen(false, "", NOT_LIVE, 0L, ""), hot.wallet.seen(returned), "no balance is read before the first bind")
+        hot.key = sessionWithWords(WORDS, PASSPHRASE)
+        val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
+        assertFalse(returned, "a wallet never read")
+        assertEquals(Seen(false, "", NOT_LIVE, 0L, "tb1qreceivezero"), hot.wallet.seen(returned), "no balance is read before the first read")
         assertEquals(0L, hot.wallet.lastSentAtSeconds)
         assertEquals(emptyList<PrepareCall>(), hot.prepares)
     }
@@ -337,9 +343,9 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun anUnknownBroadcastIsNeitherASentPaymentNorAFailureToRetry() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
+        val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(false, "", UNKNOWN_SHOWN, 1_000_000L, "tb1qbefore"), hot.wallet.seen(returned), "no txid of a sent payment")
         assertEquals(0L, hot.wallet.lastSentAtSeconds, "no send time of a sent payment")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the prepared txid and the clock when the post began")
@@ -348,8 +354,8 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun noPaymentIsPreparedWhileAnUnknownOneIsUnsettled() {
         val hot = FakeHot()
-        val session = hot.unknownSend()
-        val returned = hot.wallet.broadcast(session, 50_000, 8, DESTINATION)
+        hot.unknownSend()
+        val returned = hot.wallet.payNow(50_000, 8, DESTINATION)
         assertEquals(Seen(false, "", EARLIER_UNSETTLED, 1_000_000L, "tb1qbefore"), hot.wallet.seen(returned))
         assertEquals(1, hot.prepares.size, "only the unknown payment was prepared")
         assertEquals(1, hot.posts.size, "only the unknown payment was posted")
@@ -358,53 +364,75 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun theGuardHoldsThePreparedTxidWhateverTheErrorSays() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.postResult = { throw MobileSignerException.BroadcastUnknown("the explorer's answer was lost") }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend)
         hot.postResult = { HotSendResult(TXID) }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(1, hot.posts.size)
     }
 
     @Test
     fun theGuardIsOnThePhoneBeforeThePostStartsAndGoneOnceThePaymentIsOut() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         var inTheFile: Unsettled? = null
         var onThePhone: Unsettled? = null
-        var inTheSession: Unsettled? = null
         hot.postResult = {
-            inTheFile = hot.guards.guardOf()
-            onThePhone = restart(hot.store, hot.guards).unconfirmedSend()
-            inTheSession = session.unconfirmedSend()
+            inTheFile = hot.guard()
+            onThePhone = hot.afterRestart()
             HotSendResult(TXID)
         }
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), inTheFile, "the guard file when the post ran")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), onThePhone, "what a cold start during the post would restore")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), inTheSession, "the session during the post")
         assertNull(hot.wallet.unconfirmedSend, "the wallet's guard once the payment is out")
-        assertNull(session.unconfirmedSend(), "the session's guard once the payment is out")
-        assertNull(hot.guards.guardOf(), "the guard file once the payment is out")
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "the phone's copy once the payment is out")
+        assertNull(hot.guard(), "the guard file once the payment is out")
+        assertNull(hot.afterRestart(), "the phone's copy once the payment is out")
         assertEquals(TXID, hot.wallet.lastTxid)
+    }
+
+    // The screen that asked for the payment is left while the node is slow, which cancels its call. The post still ends whole: a payment that
+    // went out lets the wallet pay again, and one whose answer was lost keeps its guard here and on the phone.
+    @Test
+    fun aPostWhoseScreenWasLeftStillEndsWithTheRightGuard(): Unit = runBlocking {
+        for (lost in listOf(false, true)) {
+            val hot = FakeHot()
+            hot.goLive()
+            assertTrue(hot.wallet.prepareNow(100_000, 8, DESTINATION))
+            val posting = CompletableDeferred<Unit>()
+            val answered = CompletableDeferred<Unit>()
+            hot.postResult = {
+                posting.complete(Unit)
+                runBlocking { answered.awaitSoon() }
+                if (lost) throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) else HotSendResult(TXID)
+            }
+            val screen = launch(Dispatchers.Default) { hot.wallet.post() }
+            posting.awaitSoon()
+            screen.cancel()
+            answered.complete(Unit)
+            screen.join()
+            val guard = if (lost) UnconfirmedSend(TXID, SENT_AT) else null
+            assertEquals(guard, hot.wallet.unconfirmedSend, "the wallet, answer lost $lost")
+            assertEquals(guard, hot.guard(), "the phone, answer lost $lost")
+            assertEquals(if (lost) "" else TXID, hot.wallet.lastTxid, "the last payment, answer lost $lost")
+        }
     }
 
     @Test
     fun aKillDuringThePostStillBlocksASecondSendFromTheRelaunchedApp() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         val relaunched = FakeHot(hot.guards)
         hot.postResult = {
             // The first app is killed here. The relaunched one opens the same phone's copy and tries to pay.
-            val restarted = restart(hot.store, hot.guards)
-            relaunched.wallet.bindSession(restarted)
-            assertFalse(relaunched.wallet.broadcast(restarted, 50_000, 8, DESTINATION), "a payment from the relaunched app")
+            relaunched.open(restart(hot.store, hot.guards))
+            assertFalse(relaunched.wallet.payNow(50_000, 8, DESTINATION), "a payment from the relaunched app")
             assertEquals(EARLIER_UNSETTLED, relaunched.wallet.lastError)
             throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE)
         }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(emptyList<PrepareCall>(), relaunched.prepares, "the relaunched app prepared a payment")
         assertEquals(emptyList<PostCall>(), relaunched.posts, "the relaunched app posted a payment")
     }
@@ -412,16 +440,16 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aRefusalByTheNodeClearsTheGuardAndAnUnknownAnswerKeepsIt() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("esplora post: status code 400: bad-txns-inputs-missingorspent") }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals("ส่งไม่สำเร็จ", hot.wallet.lastError)
         assertNull(hot.wallet.unconfirmedSend, "the wallet after a refusal")
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "the phone after a refusal")
+        assertNull(hot.afterRestart(), "the phone after a refusal")
         hot.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "the retry after the refusal reached the post")
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION), "the retry after the refusal reached the post")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the wallet after an unknown answer")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), restart(hot.store, hot.guards).unconfirmedSend(), "the phone after an unknown answer")
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.afterRestart(), "the phone after an unknown answer")
         assertEquals(2, hot.posts.size)
     }
 
@@ -431,7 +459,7 @@ class SingleSigWalletBroadcastTest {
         val session = hot.goLive()
         val writes = hot.store.writes.size
         hot.prepareResult = { throw MobileSignerException.InvalidPsbtJson("amount 100 is below the network's 294 sat dust floor") }
-        assertFalse(hot.wallet.broadcast(session, 100, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100, 8, DESTINATION))
         assertEquals("เครือข่ายไม่รับยอดส่งที่ต่ำกว่า 294 sat สำหรับที่อยู่ปลายทางนี้", hot.wallet.lastError)
         assertNull(hot.wallet.unconfirmedSend)
         assertNull(session.unconfirmedSend())
@@ -445,18 +473,18 @@ class SingleSigWalletBroadcastTest {
         val hot = FakeHot()
         val session = hot.goLive()
         hot.guards.failWrite = true
-        val returned = hot.wallet.broadcast(session, 100_000, 8, DESTINATION)
+        val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(false, "", GUARD_NOT_SAVED, 1_000_000L, "tb1qbefore"), hot.wallet.seen(returned))
         assertEquals(emptyList<PostCall>(), hot.posts, "a post without a saved guard")
         assertNull(hot.wallet.unconfirmedSend, "a guard for a payment that was never posted")
         assertNull(session.unconfirmedSend(), "the session's guard for a payment that was never posted")
         hot.guards.failWrite = false
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "what the next cold start restores")
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "the retry once the phone can save")
+        assertNull(hot.afterRestart(), "what the next cold start restores")
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION), "the retry once the phone can save")
         assertEquals(1, hot.posts.size)
         // A file that is there but cannot be read may name a payment that is out, so it reads as one, not as a failed save.
         hot.guards.unreadable = true
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "a payment while the guard file cannot be read")
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION), "a payment while the guard file cannot be read")
         assertEquals(EARLIER_UNSETTLED, hot.wallet.lastError)
         assertEquals(DamagedGuard, hot.wallet.unconfirmedSend, "what Send and Review show")
         assertEquals(1, hot.posts.size, "a post while the guard file cannot be read")
@@ -465,57 +493,57 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aLoadedBindWhoseHistoryHoldsTheTxidSettlesItAtOnce() {
         val hot = FakeHot()
-        val session = hot.unknownSend()
+        hot.unknownSend()
         hot.history = listOf(HotTx(TXID, -101_128L, 0u, null)) + hot.history
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertNull(hot.wallet.unconfirmedSend, "the payment is out and Home lists it")
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "what the next cold start restores")
-        assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a new payment can start")
+        assertNull(hot.afterRestart(), "what the next cold start restores")
+        assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a new payment can start")
     }
 
     @Test
     fun aClockMovedForwardNeverSettlesAGuardTheHistoryDoesNotList() {
         val hot = FakeHot()
-        val session = hot.unknownSend()
+        hot.unknownSend()
         for (ahead in listOf(119L, 120L, 365L * 86_400)) {
             hot.clock = SENT_AT + ahead
-            hot.wallet.bindSession(session)
+            hot.wallet.refreshNow()
             assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the guard $ahead s later with a loaded history that lacks the txid")
-            assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a payment $ahead s later")
+            assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment $ahead s later")
         }
         assertEquals(1, hot.posts.size, "only the unknown payment was posted")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), restart(hot.store, hot.guards).unconfirmedSend(), "what the next cold start restores")
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.afterRestart(), "what the next cold start restores")
     }
 
     @Test
     fun aBindWhoseHistoryCouldNotBeLoadedNeverSettlesIt() {
         val hot = FakeHot()
-        val session = hot.unknownSend()
+        hot.unknownSend()
         hot.clock = SENT_AT + 600
         hot.historyFails = true
-        hot.wallet.bindSession(session)
-        assertTrue(hot.wallet.live, "the snapshot loaded")
+        hot.wallet.refreshNow()
+        assertTrue(hot.wallet.mode == WalletMode.Live, "the snapshot loaded")
         assertEquals(emptyList<HotTx>(), hot.wallet.history)
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "an empty list from a failed call says nothing about the payment")
-        assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION))
         assertEquals(1, hot.posts.size)
         hot.historyFails = false
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "a list that loads without the txid")
         hot.history = listOf(HotTx(TXID, -101_128L, 0u, null)) + hot.history
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertNull(hot.wallet.unconfirmedSend, "a list that loads with the txid")
     }
 
     @Test
     fun aFailedBindNeverSettlesItHoweverLongAgo() {
         val hot = FakeHot()
-        val session = hot.unknownSend()
+        hot.unknownSend()
         hot.clock = SENT_AT + 600
         hot.snapshotResult = { throw IllegalStateException("esplora unreachable") }
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend)
-        assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION))
         assertEquals(EARLIER_UNSETTLED, hot.wallet.lastError, "the earlier payment is named before the unknown balance")
     }
 
@@ -526,13 +554,13 @@ class SingleSigWalletBroadcastTest {
         assertTrue(offersUnconfirmedClear(SENT_AT, SENT_AT + 120), "at 120 s")
         assertTrue(offersUnconfirmedClear(SENT_AT, SENT_AT - 1), "with the clock moved back")
         val hot = FakeHot()
-        val session = hot.unknownSend()
+        hot.unknownSend()
         hot.clock = SENT_AT + 119
         assertFalse(hot.wallet.unconfirmedClearOffered(), "the wallet at 119 s")
         hot.clock = SENT_AT + 120
         assertTrue(hot.wallet.unconfirmedClearOffered(), "the wallet at 120 s")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the offer cleared the guard")
-        hot.wallet.clearUnconfirmedSend(session, UnconfirmedSend(TXID, SENT_AT))
+        hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT))
         assertNull(hot.wallet.unconfirmedSend, "the guard the user cleared")
         assertFalse(hot.wallet.unconfirmedClearOffered(), "without a guard")
     }
@@ -542,30 +570,28 @@ class SingleSigWalletBroadcastTest {
         val hot = FakeHot()
         val session = hot.unknownSend()
         hot.clock = SENT_AT - 365L * 86_400
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "a bind with the clock moved back")
         assertTrue(hot.wallet.unconfirmedClearOffered(), "the control with a negative age")
-        hot.wallet.clearUnconfirmedSend(session, UnconfirmedSend(TXID, SENT_AT))
+        hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT))
         assertNull(hot.wallet.unconfirmedSend, "the wallet after the clear")
         assertNull(session.unconfirmedSend(), "the session after the clear")
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "the phone after the clear")
-        assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a new payment after the clear")
+        assertNull(hot.afterRestart(), "the phone after the clear")
+        assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a new payment after the clear")
         assertEquals(2, hot.posts.size)
     }
 
     @Test
     fun aPaymentOfUnknownOutcomeStillHoldsANewWalletAfterARestart() {
         val phone = Phone(null)
-        val session = restart(phone.store, phone.guards)
-        val before = FakeHot()
-        before.wallet.bindSession(session)
+        val before = FakeHot(phone.guards)
+        before.open(restart(phone.store, phone.guards))
         before.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        assertFalse(before.wallet.broadcast(session, 100_000, 8, DESTINATION))
-        val after = FakeHot()
-        val restarted = restart(phone.store, phone.guards)
-        after.wallet.bindSession(restarted)
+        assertFalse(before.wallet.payNow(100_000, 8, DESTINATION))
+        val after = FakeHot(phone.guards)
+        after.open(restart(phone.store, phone.guards))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), after.wallet.unconfirmedSend, "the new wallet after the restart")
-        assertFalse(after.wallet.broadcast(restarted, 100_000, 8, DESTINATION), "a payment after the restart")
+        assertFalse(after.wallet.payNow(100_000, 8, DESTINATION), "a payment after the restart")
         assertEquals(EARLIER_UNSETTLED, after.wallet.lastError)
         assertEquals(emptyList<PrepareCall>(), after.prepares, "a payment was prepared after the restart")
     }
@@ -573,57 +599,55 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aRestoredPaymentThatTheHistoryListsSettlesAndLeavesTheSavedWallet() {
         val phone = Phone(UnconfirmedSend(TXID, SENT_AT))
-        val session = restart(phone.store, phone.guards)
-        val hot = FakeHot()
-        hot.wallet.bindSession(session)
+        val hot = FakeHot(phone.guards)
+        hot.open(restart(phone.store, phone.guards))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "before the history lists it")
         hot.history = listOf(HotTx(TXID, -101_128L, 0u, null)) + hot.history
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertNull(hot.wallet.unconfirmedSend, "the payment is out and Home lists it")
-        assertNull(restart(phone.store, phone.guards).unconfirmedSend(), "what the next cold start restores")
-        assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a new payment can start")
+        assertNull(phone.afterRestart(), "what the next cold start restores")
+        assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a new payment can start")
     }
 
     @Test
     fun aRestoredPaymentStaysUntilTheHistoryListsItHoweverOldItIs() {
         val phone = Phone(UnconfirmedSend(TXID, SENT_AT))
-        val session = restart(phone.store, phone.guards)
-        val hot = FakeHot()
+        val hot = FakeHot(phone.guards)
         hot.clock = SENT_AT + 120
-        hot.wallet.bindSession(session)
+        hot.open(restart(phone.store, phone.guards))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "at two minutes")
         hot.clock = SENT_AT + 30L * 86_400
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "a month later")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), restart(phone.store, phone.guards).unconfirmedSend(), "what the next cold start restores")
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), phone.afterRestart(), "what the next cold start restores")
     }
 
     @Test
-    fun aBindOfASessionWithoutAPaymentOfUnknownOutcomeKeepsTheWalletsOwn() {
+    fun aReadWithASessionThatKnowsNoPaymentKeepsTheWalletsOwn() {
         val hot = FakeHot()
         hot.unknownSend()
-        hot.wallet.bindSession(sessionWithWords(WORDS, PASSPHRASE))
+        hot.open(sessionWithWords(WORDS, PASSPHRASE))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend)
     }
 
     @Test
     fun anyOtherPostFailureIsAPlainFailureThatCanBeTriedAgain() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("broadcast: not a transaction: odd length") }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals("ส่งไม่สำเร็จ", hot.wallet.lastError)
         assertNull(hot.wallet.unconfirmedSend)
         hot.postResult = { HotSendResult(TXID) }
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "the retry reaches the post")
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION), "the retry reaches the post")
         assertEquals(2, hot.posts.size)
     }
     @Test
     fun theSlipGetsTheFeeTheSignedTransactionPaysNotTheEstimate() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.prepareResult = { PreparedSend(TXID, "hex-1", 1_672uL, 100_000uL) }
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(1_672L, hot.wallet.lastFeeSats, "two coins at 8 sat/vB, not 8 x 141")
     }
 
@@ -631,8 +655,8 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aSendAllPaymentIsPreparedBySendAllWithTheRateAndTheSlipGetsWhatLeft() {
         val hot = FakeHot()
-        val session = hot.goLive()
-        assertTrue(hot.wallet.broadcast(session, 999_859, 1, DESTINATION, sendAll = true))
+        hot.goLive()
+        assertTrue(hot.wallet.payNow(999_859, 1, DESTINATION, sendAll = true))
         assertEquals(listOf(PrepareAllCall(WORDS, PASSPHRASE, KeyNetwork.TEST, DESTINATION, 1uL)), hot.prepareAlls)
         assertEquals(emptyList<PrepareCall>(), hot.prepares, "the fixed-amount path never ran")
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-all", TXID)), hot.posts, "the post got what send all prepared")
@@ -645,8 +669,8 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun anOrdinaryPaymentNeverTakesTheSendAllPathAndRecordsItsAmount() {
         val hot = FakeHot()
-        val session = hot.goLive()
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        hot.goLive()
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(emptyList<PrepareAllCall>(), hot.prepareAlls)
         assertEquals(1, hot.prepares.size)
         assertEquals(100_000L, hot.wallet.lastAmountSats)
@@ -655,9 +679,9 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aSendAllRefusalSetsNoGuardAndSpeaksThai() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.prepareAllResult = { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: the whole balance 403 less the fee 110 is below the network's 294 sat dust floor") }
-        assertFalse(hot.wallet.broadcast(session, 514, 1, DESTINATION, sendAll = true))
+        assertFalse(hot.wallet.payNow(514, 1, DESTINATION, sendAll = true))
         assertEquals(sendErrorThai("the whole balance 403 less the fee 110 is below the network's 294 sat dust floor"), hot.wallet.lastError)
         assertNull(hot.wallet.unconfirmedSend)
         assertEquals(emptyList<PostCall>(), hot.posts)
@@ -666,10 +690,10 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aFailedSendLeavesTheLastFeeAlone() {
         val hot = FakeHot()
-        val session = hot.goLive()
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        hot.goLive()
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("esplora post: status code 400: bad-txns-inputs-missingorspent") }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 15, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 15, DESTINATION))
         assertEquals(1_128L, hot.wallet.lastFeeSats)
     }
 
@@ -681,7 +705,7 @@ class SingleSigWalletBroadcastTest {
         val writes = hot.store.writes.size
         val signed = PreparedSend(TXID, "hex-1", 2_760uL, 10_000uL)
         hot.prepareResult = { signed }
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         assertEquals(HeldSend(signed, KeyNetwork.TEST), hot.wallet.heldSend)
         assertEquals(listOf(FeeReason.Changed), feeQuestion(signed, quoteOf(signed.copy(feeSats = 1_128uL)))?.reasons, "a fee Review's quote did not show")
         assertEquals(writes, hot.store.writes.size, "the phone was written before the user confirmed")
@@ -692,10 +716,10 @@ class SingleSigWalletBroadcastTest {
         assertEquals(Seen(true, "", null, 1_000_000L, "tb1qbefore"), hot.wallet.seen(true), "nothing reads as sent")
         var onThePhone: Unsettled? = null
         hot.postResult = {
-            onThePhone = restart(hot.store, hot.guards).unconfirmedSend()
+            onThePhone = hot.afterRestart()
             HotSendResult(TXID)
         }
-        assertTrue(hot.wallet.post(session))
+        assertTrue(hot.wallet.postNow())
         assertEquals(UnconfirmedSend(TXID, SENT_AT), onThePhone, "the guard on the phone when the post ran")
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-1", TXID)), hot.posts)
         assertNull(hot.wallet.heldSend, "the held payment once it is out")
@@ -708,10 +732,10 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aCancelledHighFeeWritesNoGuardPostsNothingAndThePaymentCanBePreparedAgain() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         val writes = hot.store.writes.size
         hot.prepareResult = { PreparedSend(TXID, "hex-1", 2_760uL, 10_000uL) }
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         hot.wallet.dropHeldSend()
         assertNull(hot.wallet.heldSend)
         assertNull(hot.wallet.lastError, "a cancel is not a failure")
@@ -719,11 +743,11 @@ class SingleSigWalletBroadcastTest {
         assertEquals(0, hot.guards.writes, "the guard file was written for a payment the user let go")
         assertNull(hot.wallet.unconfirmedSend)
         assertEquals(emptyList<PostCall>(), hot.posts)
-        assertFalse(hot.wallet.post(session), "a post with nothing held")
+        assertFalse(hot.wallet.postNow(), "a post with nothing held")
         assertEquals(emptyList<PostCall>(), hot.posts, "a post with nothing held reached the node")
         // The user changed the tier and tried again.
         hot.prepareResult = { rate -> PreparedSend(TXID, "hex-1", rate * 345uL, 10_000uL) }
-        assertTrue(hot.wallet.broadcast(session, 10_000, 1, DESTINATION))
+        assertTrue(hot.wallet.payNow(10_000, 1, DESTINATION))
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-1", TXID)), hot.posts)
         assertEquals(345L, hot.wallet.lastFeeSats)
     }
@@ -731,15 +755,15 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aHeldPaymentIsReplacedByTheNextPrepareAndForgottenByTheDrop() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.prepareResult = { PreparedSend(TXID, "hex-first", 2_760uL, 10_000uL) }
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         hot.prepareResult = { PreparedSend(TXID, "hex-second", 1_128uL, 10_000uL) }
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         assertEquals("hex-second", hot.wallet.heldSend?.prepared?.hex)
-        assertTrue(hot.wallet.post(session))
+        assertTrue(hot.wallet.postNow())
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-second", TXID)), hot.posts, "only the payment the user saw last")
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         hot.wallet.dropHeldSend()
         assertNull(hot.wallet.heldSend)
     }
@@ -747,22 +771,22 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aRefusedPreparationHoldsNothing() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.prepareResult = { PreparedSend(TXID, "hex-1", 2_760uL, 10_000uL) }
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         hot.prepareResult = { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: insufficient funds: have 1000000 confirmed, need 2000000") }
-        assertFalse(hot.wallet.prepare(session, 2_000_000, 8, DESTINATION))
+        assertFalse(hot.wallet.prepareNow(2_000_000, 8, DESTINATION))
         assertNull(hot.wallet.heldSend, "the payment held before the refusal")
-        assertFalse(hot.wallet.post(session))
+        assertFalse(hot.wallet.postNow())
         assertEquals(emptyList<PostCall>(), hot.posts)
     }
 
     @Test
     fun aPostWithTheHeldNetworkNeverTheDefault() {
         val hot = FakeHot(network = KeyNetwork.MAIN)
-        val session = hot.goLive()
-        assertTrue(hot.wallet.prepare(session, 100_000, 8, DESTINATION))
-        assertTrue(hot.wallet.post(session))
+        hot.goLive()
+        assertTrue(hot.wallet.prepareNow(100_000, 8, DESTINATION))
+        assertTrue(hot.wallet.postNow())
         assertEquals(listOf(PostCall(KeyNetwork.MAIN, "hex-1", TXID)), hot.posts)
     }
 
@@ -788,11 +812,11 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aQuoteAsksTheCoreForTheDraftsPaymentAndHoldsWritesAndPostsNothing() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         val writes = hot.store.writes.size
-        val fixed = assertIs<QuoteLoad.Quoted>(hot.wallet.quote(session, SendRequest(DESTINATION, 100_000, 8, sendAll = false))).quote
+        val fixed = assertIs<QuoteLoad.Quoted>(hot.wallet.quoteNow(SendRequest(DESTINATION, 100_000, 8, sendAll = false))).quote
         assertEquals(QuotedSend(1_128uL, 100_000uL, 0uL, 141uL), fixed.quoted)
-        val all = assertIs<QuoteLoad.Quoted>(hot.wallet.quote(session, SendRequest(DESTINATION, 998_872, 8, sendAll = true))).quote
+        val all = assertIs<QuoteLoad.Quoted>(hot.wallet.quoteNow(SendRequest(DESTINATION, 998_872, 8, sendAll = true))).quote
         assertEquals(999_120L, all.amountSats, "send all reads what leaves from the core, not the draft's estimate")
         assertEquals(
             listOf(QuoteCall(WORDS, PASSPHRASE, KeyNetwork.TEST, DESTINATION, 100_000uL, 8uL), QuoteCall(WORDS, PASSPHRASE, KeyNetwork.TEST, DESTINATION, null, 8uL)),
@@ -809,18 +833,22 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun theFeeTiersComeFromRustAndFallBackToTheBoardWhenTheBridgeFails() {
         var answer: () -> FeeTiers = { FeeTiers(1uL, 1uL, 2uL, true) }
-        val wallet = SingleSigWallet(
-            prepareAtRate = { _, _, _, _, _, _, _ -> fail("prepare ran") },
-            postHex = { _, _, _ -> fail("post ran") },
-            snapshot = { _, _, _, _ -> fail("snapshot ran") },
-            fetchHistory = { _, _, _, _ -> fail("history ran") },
-            fetchFeeTiers = { answer() },
+        val wallet = PhoneSingleSigChain(
+            phoneWallet(),
+            keyLink = linkTo { null },
+            payments = PendingPayments(FakePlainFile()),
+            core = DescribedCore(
+                snapshot = { _, _ -> fail("snapshot ran") },
+                history = { _, _ -> fail("history ran") },
+                postHex = { _, _, _ -> fail("post ran") },
+                feeTiers = { answer() },
+            ),
         )
-        assertEquals(LiveFeeTiers(1, 1, 2, live = true), wallet.feeTiers(KeyNetwork.TEST))
+        assertEquals(LiveFeeTiers(1, 1, 2, live = true), runBlocking { wallet.feeTiers() })
         answer = { FeeTiers(4uL, 8uL, 15uL, false) }
-        assertEquals(LiveFeeTiers(4, 8, 15, live = false), wallet.feeTiers(KeyNetwork.TEST))
+        assertEquals(LiveFeeTiers(4, 8, 15, live = false), runBlocking { wallet.feeTiers() })
         answer = { throw IllegalStateException("the bridge failed") }
-        assertEquals(LiveFeeTiers.DEFAULT, wallet.feeTiers(KeyNetwork.TEST))
+        assertEquals(LiveFeeTiers.DEFAULT, runBlocking { wallet.feeTiers() })
     }
 
     // A quote that fails shows no fee at all, never an estimate, so Review has nothing to sign and keeps Sign off. It says why: the core's
@@ -828,15 +856,16 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aFailedQuoteIsNoFigureButTheReasonPrepareWouldGive() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         val request = SendRequest(DESTINATION, 2_000_000, 8, sendAll = false)
         hot.quoteResult = { _, _ -> throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: insufficient funds: have 1000000 confirmed, need 2001128") }
-        assertEquals(QuoteLoad.Failed("ยอดที่ยืนยันแล้วไม่พอ รอให้เงินที่เพิ่งได้รับยืนยันก่อน"), hot.wallet.quote(session, request))
+        assertEquals(QuoteLoad.Failed("ยอดที่ยืนยันแล้วไม่พอ รอให้เงินที่เพิ่งได้รับยืนยันก่อน"), hot.wallet.quoteNow(request))
         hot.snapshotResult = { throw IllegalStateException("esplora get: timed out") }
-        hot.wallet.bindSession(session)
-        assertEquals(QuoteLoad.Failed(NOT_LIVE), hot.wallet.quote(session, request), "a wallet whose balance is not known")
+        hot.wallet.refreshNow()
+        assertEquals(QuoteLoad.Failed(NOT_LIVE), hot.wallet.quoteNow(request), "a wallet whose balance is not known")
         val guarded = FakeHot()
-        assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), guarded.wallet.quote(guarded.unknownSend(), request), "a payment that may be out")
+        guarded.unknownSend()
+        assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), guarded.wallet.quoteNow(request), "a payment that may be out")
         assertEquals(1, hot.quotes.size, "a precondition asked the core")
     }
 
@@ -862,16 +891,16 @@ class SingleSigWalletBroadcastTest {
         val hot = FakeHot()
         val session = hot.goLive()
         hot.prepareResult = { PreparedSend(TXID, "hex-held", 2_760uL, 10_000uL) }
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION))
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         val other = UnconfirmedSend("f".repeat(64), SENT_AT)
-        assertEquals(Claim.Written, session.recordUnconfirmedSend(other.txid, other.sinceSeconds))
-        hot.wallet.bindSession(session)
-        assertEquals(other, hot.wallet.unconfirmedSend, "the guard the bind brought in")
-        assertFalse(hot.wallet.post(session), "a post while a guard is set")
+        assertEquals(Claim.Written, PendingPayments(hot.guards).claim(OWN_LINE, other))
+        hot.wallet.refreshNow()
+        assertEquals(other, hot.wallet.unconfirmedSend, "the guard the read brought in")
+        assertFalse(hot.wallet.postNow(), "a post while a guard is set")
         assertEquals(EARLIER_UNSETTLED, hot.wallet.lastError)
         assertEquals(emptyList<PostCall>(), hot.posts, "a post reached the node")
         assertEquals(other, hot.wallet.unconfirmedSend, "the other payment's guard on the wallet")
-        assertEquals(other, restart(hot.store, hot.guards).unconfirmedSend(), "the other payment's guard on the phone")
+        assertEquals(other, hot.afterRestart(), "the other payment's guard on the phone")
     }
 
     // V7. A prepare that finished after dropHeldSend had run held its payment for the next Review. The screen is left while the
@@ -879,26 +908,26 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aPaymentDroppedWhileTheCoreWasStillSigningItStaysDropped() {
         val hot = FakeHot()
-        val session = hot.goLive()
+        hot.goLive()
         hot.prepareResult = { rate ->
             hot.wallet.dropHeldSend()
             PreparedSend(TXID, "hex-late", rate * 345uL, 10_000uL)
         }
-        assertFalse(hot.wallet.prepare(session, 10_000, 1, DESTINATION), "a prepare whose payment was let go reads as out")
+        assertFalse(hot.wallet.prepareNow(10_000, 1, DESTINATION), "a prepare whose payment was let go reads as out")
         assertNull(hot.wallet.heldSend, "a payment held after leaving the screen")
         assertNull(hot.wallet.lastError, "a drop is not a failure")
-        assertFalse(hot.wallet.post(session))
+        assertFalse(hot.wallet.postNow())
         assertEquals(emptyList<PostCall>(), hot.posts)
         hot.prepareResult = { rate ->
             hot.wallet.dropHeldSend()
             PreparedSend(TXID, "hex-late", rate * 345uL, 10_000uL)
         }
-        assertFalse(hot.wallet.prepare(session, 10_000, 1, DESTINATION), "a second prepare the drop overtook, after an earlier drop")
+        assertFalse(hot.wallet.prepareNow(10_000, 1, DESTINATION), "a second prepare the drop overtook, after an earlier drop")
         assertNull(hot.wallet.heldSend, "a payment held after the second drop")
-        hot.wallet.bindSession(session)
-        assertTrue(hot.wallet.live)
+        hot.wallet.refreshNow()
+        assertTrue(hot.wallet.mode == WalletMode.Live)
         hot.prepareResult = { PreparedSend(TXID, "hex-next", 2_760uL, 10_000uL) }
-        assertTrue(hot.wallet.prepare(session, 10_000, 8, DESTINATION), "a prepare nobody dropped")
+        assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION), "a prepare nobody dropped")
         assertEquals("hex-next", hot.wallet.heldSend?.prepared?.hex)
     }
 
@@ -982,7 +1011,7 @@ class SingleSigWalletBroadcastTest {
     // rate says nothing more than the fee.
     @Test
     fun replacementCardNamesTheChangeInTheFeeAndAHighRate() {
-        fun held(dustSats: ULong, rateSatVb: Long = 15) = SingleSigWallet.HeldReplacement(
+        fun held(dustSats: ULong, rateSatVb: Long = 15) = HeldReplacement(
             PreparedSend(TXID, "h", 998uL, 9_002uL, dustSats),
             KeyNetwork.TEST,
             UnconfirmedSend(TXID, SENT_AT),
@@ -1001,7 +1030,7 @@ class SingleSigWalletBroadcastTest {
     // how much. One that kept the amount says nothing about it.
     @Test
     fun aFeeBumpCardSaysHowMuchLessTheRecipientGetsOnlyWhenTheAmountWasCut() {
-        fun held(cutSats: ULong) = SingleSigWallet.HeldReplacement(
+        fun held(cutSats: ULong) = HeldReplacement(
             PreparedSend(TXID, "h", 550uL, 9_450uL, 0uL, cutSats),
             KeyNetwork.TEST,
             UnconfirmedSend(TXID, SENT_AT),
@@ -1018,7 +1047,7 @@ class SingleSigWalletBroadcastTest {
     fun theSpendableBalanceComesFromTheSnapshotBesideTheBalanceThatKeepsTheMempool() {
         val hot = FakeHot()
         hot.snapshotResult = { HotWalletSnapshot("tb1qbefore", 10_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
-        val session = hot.goLive()
+        hot.goLive()
         assertEquals(10_000_000L, hot.wallet.balanceSats, "Home's figure")
         assertEquals(1_000_000L, hot.wallet.spendableSats, "the Send screen's figure")
         val draft = SendDraft()
@@ -1026,7 +1055,7 @@ class SingleSigWalletBroadcastTest {
         assertEquals(1_000_000L - draft.feeSats, draft.amountSats, "send all from the spendable figure")
         assertEquals(SendIssue.Insufficient(1_128), sendIssue(true, 1_000_000, 1_128, hot.wallet.spendableSats), "the whole spendable figure plus the fee")
         hot.snapshotResult = { throw IllegalStateException("esplora unreachable") }
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertEquals(0L, hot.wallet.spendableSats, "unknown, like the balance")
     }
 
@@ -1035,22 +1064,21 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aGuardStopsASecondPaymentFromItsWalletButNotFromAnotherWallet() {
         val first = FakeHot()
-        val firstSession = first.goLive()
+        first.goLive()
         val second = FakeHot(first.guards)
-        val secondSession = restart(first.store, first.guards)
-        second.wallet.bindSession(secondSession)
+        second.open(restart(first.store, first.guards))
         first.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        assertFalse(first.wallet.broadcast(firstSession, 100_000, 8, DESTINATION))
-        assertFalse(second.wallet.broadcast(secondSession, 50_000, 8, DESTINATION), "a second payment from the same wallet")
+        assertFalse(first.wallet.payNow(100_000, 8, DESTINATION))
+        assertFalse(second.wallet.payNow(50_000, 8, DESTINATION), "a second payment from the same wallet")
         assertEquals(EARLIER_UNSETTLED, second.wallet.lastError)
         assertEquals(emptyList<PostCall>(), second.posts, "the second instance posted")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), second.wallet.unconfirmedSend, "the second instance after its refusal")
         val other = FakeHot(first.guards, OTHER_CHECK)
-        val otherSession = other.goLive()
-        assertTrue(other.wallet.broadcast(otherSession, 50_000, 8, DESTINATION), "a payment from another wallet")
+        other.goLive()
+        assertTrue(other.wallet.payNow(50_000, 8, DESTINATION), "a payment from another wallet")
         assertEquals(1, other.posts.size)
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), first.guards.guardOf(TEST_CHECK), "the first wallet's guard after the other wallet's payment")
-        assertNull(first.guards.guardOf(OTHER_CHECK), "the other wallet's guard once its payment is out")
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), first.guards.guardOf(OWN_LINE), "the first wallet's guard after the other wallet's payment")
+        assertNull(first.guards.guardOf(OTHER_LINE), "the other wallet's guard once its payment is out")
     }
 
     // N1. A phone with no screen lock keeps the wallet in memory only, but it keeps the guard: after the process ends and the user types
@@ -1061,15 +1089,15 @@ class SingleSigWalletBroadcastTest {
         val before = FakeHot()
         val first = importedSession(noLock, before.guards)
         assertEquals(SaveState.NotSaved, first.saved, "a phone with no screen lock keeps no wallet")
-        before.wallet.bindSession(first)
+        before.open(first)
         before.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        assertFalse(before.wallet.broadcast(first, 100_000, 8, DESTINATION))
+        assertFalse(before.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(1, before.posts.size, "the payment posted with its guard in the plain file")
         val after = FakeHot(before.guards)
         val second = importedSession(noLock, before.guards)
-        after.wallet.bindSession(second)
+        after.open(second)
         assertEquals(UnconfirmedSend(TXID, SENT_AT), after.wallet.unconfirmedSend, "the new wallet after the restart")
-        assertFalse(after.wallet.broadcast(second, 100_000, 8, DESTINATION), "a payment after the restart")
+        assertFalse(after.wallet.payNow(100_000, 8, DESTINATION), "a payment after the restart")
         assertEquals(EARLIER_UNSETTLED, after.wallet.lastError)
         assertEquals(emptyList<PrepareCall>(), after.prepares, "a payment was prepared after the restart")
     }
@@ -1084,13 +1112,13 @@ class SingleSigWalletBroadcastTest {
         assertEquals(UnconfirmedSend(TXID, SENT_AT), guards.guardOf(), "the guard file after the unlock")
         assertNull(assertIs<UnlockResult.Opened>(SavedWallet(store).openNow()).oldGuard, "the record on the phone after the unlock")
         val hot = FakeHot(guards)
-        hot.wallet.bindSession(session)
-        assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a payment while the moved guard is set")
+        hot.open(session)
+        assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment while the moved guard is set")
         assertEquals(EARLIER_UNSETTLED, hot.wallet.lastError)
-        hot.wallet.clearUnconfirmedSend(session, UnconfirmedSend(TXID, SENT_AT)) // the user checked the explorer
+        hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT)) // the user checked the explorer
         assertNull(restart(store, guards).unconfirmedSend(), "the next cold start after the clear")
         assertNull(guards.guardOf(), "the guard file after that cold start")
-        assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a new payment after the clear")
+        assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a new payment after the clear")
     }
 
     // N1. Rows 72 and 76 of the storage design: a Replace that met both Keychain accounts taken, or another instance's newer copy, failed
@@ -1108,10 +1136,10 @@ class SingleSigWalletBroadcastTest {
             hot.store.write = answer
             var inTheFile: Unsettled? = null
             hot.postResult = {
-                inTheFile = hot.guards.guardOf()
+                inTheFile = hot.guard()
                 HotSendResult(TXID)
             }
-            assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "a payment when the store answers $case")
+            assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION), "a payment when the store answers $case")
             assertEquals(1, hot.posts.size, case)
             assertEquals(UnconfirmedSend(TXID, SENT_AT), inTheFile, "the guard file when the post ran, $case")
             assertEquals(SaveState.Saved, session.saved, "the wallet after the payment, $case")
@@ -1125,12 +1153,11 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun twoInstancesOfOneWalletThatPostAtOnceSendOnePayment(): Unit = runBlocking {
         val first = FakeHot()
-        val firstSession = first.goLive()
+        first.goLive()
         val second = FakeHot(first.guards)
-        val secondSession = restart(first.store, first.guards)
-        second.wallet.bindSession(secondSession)
-        assertTrue(first.wallet.prepare(firstSession, 100_000, 8, DESTINATION))
-        assertTrue(second.wallet.prepare(secondSession, 100_000, 8, DESTINATION))
+        second.open(restart(first.store, first.guards))
+        assertTrue(first.wallet.prepareNow(100_000, 8, DESTINATION))
+        assertTrue(second.wallet.prepareNow(100_000, 8, DESTINATION))
         val readers = atomic(0)
         first.guards.onRead = {
             readers.incrementAndGet()
@@ -1145,8 +1172,8 @@ class SingleSigWalletBroadcastTest {
         }
         first.postResult = node
         second.postResult = node
-        val firstPost = async(Dispatchers.Default) { first.wallet.post(firstSession).also { returned.incrementAndGet() } }
-        val secondPost = async(Dispatchers.Default) { second.wallet.post(secondSession).also { returned.incrementAndGet() } }
+        val firstPost = async(Dispatchers.Default) { first.wallet.postNow().also { returned.incrementAndGet() } }
+        val secondPost = async(Dispatchers.Default) { second.wallet.postNow().also { returned.incrementAndGet() } }
         val sent = listOf(firstPost.await(), secondPost.await())
         assertEquals(1, first.posts.size + second.posts.size, "payments that reached the node")
         assertEquals(1, sent.count { it }, "posts that reported a payment out")
@@ -1160,29 +1187,29 @@ class SingleSigWalletBroadcastTest {
     fun aDamagedGuardFileIsAnUnsettledPaymentUntilTheUserClearsItAndThenAPaymentPostsWithAFreshGuard() {
         val hot = FakeHot()
         hot.guards.text = "garbage\n"
-        val session = hot.goLive()
+        hot.goLive()
         assertEquals(DamagedGuard, hot.wallet.unconfirmedSend, "what the bind took from the damaged file")
         assertTrue(hot.wallet.unconfirmedClearOffered(), "the clear is offered at once, with no post time to wait on")
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(EARLIER_UNSETTLED, hot.wallet.lastError)
         assertEquals(emptyList<PrepareCall>(), hot.prepares, "a payment was signed while the guard file was damaged")
         assertEquals(emptyList<PostCall>(), hot.posts)
-        hot.wallet.bindSession(session)
+        hot.wallet.refreshNow()
         assertEquals(DamagedGuard, hot.wallet.unconfirmedSend, "a later bind")
         assertEquals("garbage\n", hot.guards.text, "the damaged file before the user's clear")
-        assertTrue(hot.wallet.clearUnconfirmedSend(session, DamagedGuard), "the user's clear")
+        assertTrue(hot.wallet.clearUnconfirmedSend(DamagedGuard), "the user's clear")
         assertNull(hot.wallet.unconfirmedSend)
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "what the next cold start restores")
-        assertEquals(DamagedGuard, hot.guards.guardOf(OTHER_CHECK), "a wallet whose user has not cleared it")
+        assertNull(hot.afterRestart(), "what the next cold start restores")
+        assertEquals(DamagedGuard, hot.guards.guardOf(OTHER_LINE), "a wallet whose user has not cleared it")
         var onThePhone: Unsettled? = null
         hot.postResult = {
-            onThePhone = hot.guards.guardOf()
+            onThePhone = hot.guard()
             HotSendResult(TXID)
         }
-        assertTrue(hot.wallet.broadcast(session, 100_000, 8, DESTINATION), "a payment after the clear")
+        assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION), "a payment after the clear")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), onThePhone, "the fresh guard on the phone when the post ran")
         assertEquals(1, hot.posts.size)
-        assertNull(hot.guards.guardOf(), "the payment is out, so its guard is gone")
+        assertNull(hot.guard(), "the payment is out, so its guard is gone")
     }
 
     // N1c. One damaged file stops every wallet on the phone until its own user clears it, and a wallet that clears the damaged guard
@@ -1191,22 +1218,22 @@ class SingleSigWalletBroadcastTest {
     fun aDamagedGuardFileStopsEveryWalletAndALateClearKeepsANewerGuard() {
         val guards = FakePlainFile().apply { text = "garbage\n" }
         val first = FakeHot(guards)
-        val firstSession = first.goLive()
+        first.goLive()
         val other = FakeHot(guards, OTHER_CHECK)
-        val otherSession = other.goLive()
+        other.goLive()
         assertEquals(DamagedGuard, first.wallet.unconfirmedSend)
         assertEquals(DamagedGuard, other.wallet.unconfirmedSend, "another wallet")
-        assertFalse(other.wallet.broadcast(otherSession, 50_000, 8, DESTINATION), "a payment from another wallet")
-        assertTrue(first.wallet.clearUnconfirmedSend(firstSession, DamagedGuard))
+        assertFalse(other.wallet.payNow(50_000, 8, DESTINATION), "a payment from another wallet")
+        assertTrue(first.wallet.clearUnconfirmedSend(DamagedGuard))
         first.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        assertFalse(first.wallet.broadcast(firstSession, 100_000, 8, DESTINATION))
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), guards.guardOf(TEST_CHECK), "the first wallet's fresh guard")
+        assertFalse(first.wallet.payNow(100_000, 8, DESTINATION))
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), guards.guardOf(OWN_LINE), "the first wallet's fresh guard")
         assertEquals(DamagedGuard, other.wallet.unconfirmedSend, "the other wallet still holds what its bind took")
-        assertTrue(other.wallet.clearUnconfirmedSend(otherSession, DamagedGuard), "the other wallet's late clear")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), guards.guardOf(TEST_CHECK), "the first wallet's guard after the late clear")
-        assertTrue(other.wallet.broadcast(otherSession, 50_000, 8, DESTINATION), "the other wallet after its clear")
+        assertTrue(other.wallet.clearUnconfirmedSend(DamagedGuard), "the other wallet's late clear")
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), guards.guardOf(OWN_LINE), "the first wallet's guard after the late clear")
+        assertTrue(other.wallet.payNow(50_000, 8, DESTINATION), "the other wallet after its clear")
         assertEquals(1, other.posts.size)
-        assertFalse(first.wallet.broadcast(firstSession, 50_000, 8, DESTINATION), "the first wallet's payment may be out")
+        assertFalse(first.wallet.payNow(50_000, 8, DESTINATION), "the first wallet's payment may be out")
         assertEquals(1, first.posts.size)
     }
 
@@ -1222,17 +1249,17 @@ class SingleSigWalletBroadcastTest {
         val session = restart(store, guards)
         assertEquals(p1, assertIs<UnlockResult.Opened>(SavedWallet(store).openNow()).oldGuard, "the record keeps P1 while the file holds P2")
         val hot = FakeHot(guards)
-        hot.wallet.bindSession(session)
+        hot.open(session)
         assertEquals(p1, hot.wallet.unconfirmedSend, "the record's payment is shown")
-        assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a payment while P1 may be out")
-        assertTrue(hot.wallet.clearUnconfirmedSend(session, p1), "the user's clear of P1")
+        assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment while P1 may be out")
+        assertTrue(hot.wallet.clearUnconfirmedSend(p1), "the user's clear of P1")
         assertNull(assertIs<UnlockResult.Opened>(SavedWallet(store).openNow()).oldGuard, "the record after P1's clear")
         assertEquals(p2, guards.guardOf(), "P2 after P1's clear")
-        assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a payment while P2 may be out")
+        assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment while P2 may be out")
         assertEquals(p2, hot.wallet.unconfirmedSend, "P2 is shown once the claim met it")
         assertEquals(emptyList<PostCall>(), hot.posts, "a post before both settled")
-        assertTrue(hot.wallet.clearUnconfirmedSend(session, p2), "the user's clear of P2")
-        assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a payment once both settled")
+        assertTrue(hot.wallet.clearUnconfirmedSend(p2), "the user's clear of P2")
+        assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment once both settled")
         assertEquals(1, hot.posts.size)
         assertNull(restart(store, guards).unconfirmedSend(), "the next cold start")
     }
@@ -1248,17 +1275,17 @@ class SingleSigWalletBroadcastTest {
         val session = restart(store, guards)
         assertEquals(pending, guards.guardOf(), "the move reached the file")
         val hot = FakeHot(guards)
-        hot.wallet.bindSession(session)
-        assertFalse(hot.wallet.clearUnconfirmedSend(session, pending), "a clear while the record cannot be saved")
+        hot.open(session)
+        assertFalse(hot.wallet.clearUnconfirmedSend(pending), "a clear while the record cannot be saved")
         assertEquals(pending, hot.wallet.unconfirmedSend, "the wallet")
         assertEquals(pending, guards.guardOf(), "the file")
         assertEquals(pending, assertIs<UnlockResult.Opened>(SavedWallet(store).openNow()).oldGuard, "the record")
-        assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION))
+        assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION))
         store.write = null
-        assertTrue(hot.wallet.clearUnconfirmedSend(session, pending), "the clear once the record can be saved")
+        assertTrue(hot.wallet.clearUnconfirmedSend(pending), "the clear once the record can be saved")
         assertNull(guards.guardOf(), "the file")
         assertNull(restart(store, guards).unconfirmedSend(), "the next cold start")
-        assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a payment after the clear")
+        assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment after the clear")
     }
 
     // R8 S2, the review of 2026-11-06. A clear the guard file could not take said it worked, so the screen cleared and the payment was
@@ -1266,14 +1293,14 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aClearTheGuardFileCannotTakeKeepsThePaymentEverywhere() {
         val hot = FakeHot()
-        val session = hot.unknownSend()
+        hot.unknownSend()
         hot.guards.failDelete = true
-        assertFalse(hot.wallet.clearUnconfirmedSend(session, UnconfirmedSend(TXID, SENT_AT)), "a clear whose delete failed")
+        assertFalse(hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT)), "a clear whose delete failed")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the wallet")
-        assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.guards.guardOf(), "the file")
+        assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.guard(), "the file")
         hot.guards.failDelete = false
-        assertTrue(hot.wallet.clearUnconfirmedSend(session, UnconfirmedSend(TXID, SENT_AT)), "the clear once the file can take it")
-        assertNull(hot.guards.guardOf(), "the file after the clear")
+        assertTrue(hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT)), "the clear once the file can take it")
+        assertNull(hot.guard(), "the file after the clear")
     }
 
     // C2. The first post writes the signed bytes into its guard's line before it posts, and only bytes that are its own transaction.
@@ -1282,22 +1309,22 @@ class SingleSigWalletBroadcastTest {
     fun theFirstPostKeepsItsSignedBytesWithTheGuardOnlyWhenTheyAreItsTransaction() {
         val hot = FakeHot()
         hot.prepareResult = SIGNED_PAYMENT
-        val session = hot.goLive()
+        hot.goLive()
         var inTheFile: String? = null
         hot.postResult = {
             inTheFile = hot.guards.text
             throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE)
         }
-        assertFalse(hot.wallet.broadcast(session, 100_000, 8, DESTINATION))
-        assertEquals("$TEST_CHECK $SIGNED_TXID $SENT_AT $SIGNED_HEX\n", inTheFile, "the guard file when the post ran")
+        assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
+        assertEquals("$OWN_LINE $SIGNED_TXID $SENT_AT $SIGNED_HEX\n", inTheFile, "the guard file when the post ran")
         assertEquals(SIGNED_GUARD, hot.wallet.unconfirmedSend)
-        assertEquals(SIGNED_GUARD, restart(hot.store, hot.guards).unconfirmedSend(), "what a cold start restores")
+        assertEquals(SIGNED_GUARD, hot.afterRestart(), "what a cold start restores")
 
         val plain = FakeHot()
-        val plainSession = plain.goLive()
+        plain.goLive()
         plain.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        assertFalse(plain.wallet.broadcast(plainSession, 100_000, 8, DESTINATION))
-        assertEquals("$TEST_CHECK $TXID $SENT_AT\n", plain.guards.text, "bytes that are not the txid's transaction")
+        assertFalse(plain.wallet.payNow(100_000, 8, DESTINATION))
+        assertEquals("$OWN_LINE $TXID $SENT_AT\n", plain.guards.text, "bytes that are not the txid's transaction")
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-1", TXID)), plain.posts, "the payment still went to the post")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), plain.wallet.unconfirmedSend)
     }
@@ -1307,18 +1334,18 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aRepostThatIsOutPostsTheSameBytesAndTakesTheGuardAndItsBytesOffThePhone() {
         val hot = FakeHot()
-        val session = hot.unknownSignedSend()
+        hot.unknownSignedSend()
         val other = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT, OTHER_SIGNED_HEX)
-        assertEquals(Claim.Written, PendingPayments(hot.guards).claim(OTHER_CHECK, other), "another wallet's guard with its bytes")
-        assertEquals(Repost.Out, hot.wallet.repost(session))
+        assertEquals(Claim.Written, PendingPayments(hot.guards).claim(OTHER_LINE, other), "another wallet's guard with its bytes")
+        assertEquals(Repost.Out, hot.wallet.repostNow())
         assertEquals(listOf(SIGNED_POST, SIGNED_POST), hot.posts, "the first post and the repost, the same bytes")
         assertNull(hot.wallet.unconfirmedSend, "the wallet")
-        assertEquals("$OTHER_CHECK $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", hot.guards.text, "the file keeps only the other wallet's line")
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "a cold start")
-        assertEquals(Repost.Failed, hot.wallet.repost(session), "a second tap once the guard is gone")
+        assertEquals("$OTHER_LINE $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", hot.guards.text, "the file keeps only the other wallet's line")
+        assertNull(hot.afterRestart(), "a cold start")
+        assertEquals(Repost.Failed, hot.wallet.repostNow(), "a second tap once the guard is gone")
         assertEquals(2, hot.posts.size, "the second tap posted nothing")
         hot.prepareResult = { rate -> PreparedSend(TXID, "hex-1", rate * 141uL, 50_000uL) }
-        assertTrue(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a new payment once the repost was out")
+        assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a new payment once the repost was out")
     }
 
     // C2, decision 3. Unlike a first post, a refused repost proves nothing. The payment may have confirmed long ago, or another
@@ -1334,14 +1361,14 @@ class SingleSigWalletBroadcastTest {
             Repost.Failed to { throw IllegalStateException("the answer could not be read") },
         )
         val hot = FakeHot()
-        val session = hot.unknownSignedSend()
+        hot.unknownSignedSend()
         answers.forEachIndexed { i, (outcome, answer) ->
             hot.postResult = answer
-            assertEquals(outcome, hot.wallet.repost(session), "answer $i")
+            assertEquals(outcome, hot.wallet.repostNow(), "answer $i")
             assertEquals(SIGNED_GUARD, hot.wallet.unconfirmedSend, "the wallet after answer $i")
-            assertEquals("$TEST_CHECK $SIGNED_TXID $SENT_AT $SIGNED_HEX\n", hot.guards.text, "the guard file after answer $i")
-            assertEquals(SIGNED_GUARD, restart(hot.store, hot.guards).unconfirmedSend(), "a cold start after answer $i")
-            assertFalse(hot.wallet.broadcast(session, 50_000, 8, DESTINATION), "a new payment after answer $i")
+            assertEquals("$OWN_LINE $SIGNED_TXID $SENT_AT $SIGNED_HEX\n", hot.guards.text, "the guard file after answer $i")
+            assertEquals(SIGNED_GUARD, hot.afterRestart(), "a cold start after answer $i")
+            assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a new payment after answer $i")
         }
         assertEquals(List(1 + answers.size) { SIGNED_POST }, hot.posts, "every repost posted the same bytes and no new payment went")
         assertEquals(1, hot.prepares.size, "no new payment was signed")
@@ -1352,13 +1379,13 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun theUsersClearTakesTheBytesOffThePhoneWithTheGuard() {
         val hot = FakeHot()
-        val session = hot.unknownSignedSend()
+        hot.unknownSignedSend()
         val other = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT, OTHER_SIGNED_HEX)
-        assertEquals(Claim.Written, PendingPayments(hot.guards).claim(OTHER_CHECK, other), "another wallet's guard with its bytes")
-        assertTrue(hot.wallet.clearUnconfirmedSend(session, SIGNED_GUARD))
-        assertEquals("$OTHER_CHECK $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", hot.guards.text, "the file after the clear")
-        assertNull(restart(hot.store, hot.guards).unconfirmedSend(), "a cold start")
-        assertEquals(Repost.Failed, hot.wallet.repost(session), "a repost after the clear")
+        assertEquals(Claim.Written, PendingPayments(hot.guards).claim(OTHER_LINE, other), "another wallet's guard with its bytes")
+        assertTrue(hot.wallet.clearUnconfirmedSend(SIGNED_GUARD))
+        assertEquals("$OTHER_LINE $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", hot.guards.text, "the file after the clear")
+        assertNull(hot.afterRestart(), "a cold start")
+        assertEquals(Repost.Failed, hot.wallet.repostNow(), "a repost after the clear")
         assertEquals(listOf(SIGNED_POST), hot.posts, "nothing posted since the clear")
     }
 
@@ -1366,23 +1393,22 @@ class SingleSigWalletBroadcastTest {
     // damaged file get no repost. Nothing is posted and the guard stays for the user's clear.
     @Test
     fun aGuardWithoutBytesOrADamagedFileGetsNoRepost() {
-        val lineOfThree = FakeHot(FakePlainFile().apply { text = "$TEST_CHECK $SIGNED_TXID $SENT_AT\n" })
-        val lineOfThreeSession = lineOfThree.goLive()
+        val lineOfThree = FakeHot(FakePlainFile().apply { text = "$OWN_LINE $SIGNED_TXID $SENT_AT\n" })
+        lineOfThree.goLive()
         val moved = FakeHot()
-        val movedSession = restart(storeHolding(oldRecordBytes(UnconfirmedSend(SIGNED_TXID, SENT_AT))), moved.guards)
-        moved.wallet.bindSession(movedSession)
+        moved.open(restart(storeHolding(oldRecordBytes(UnconfirmedSend(SIGNED_TXID, SENT_AT))), moved.guards))
         val damaged = FakeHot(FakePlainFile().apply { text = "garbage\n" })
-        val damagedSession = damaged.goLive()
+        damaged.goLive()
         val cases = listOf(
-            Triple("a line of three", lineOfThree, lineOfThreeSession),
-            Triple("a guard moved from an older record", moved, movedSession),
-            Triple("a damaged file", damaged, damagedSession),
+            "a line of three" to lineOfThree,
+            "a guard moved from an older record" to moved,
+            "a damaged file" to damaged,
         )
-        for ((case, hot, session) in cases) {
+        for ((case, hot) in cases) {
             val guard = assertNotNull(hot.wallet.unconfirmedSend, case)
             assertNull((guard as? UnconfirmedSend)?.hex, "no bytes to offer, $case")
             val file = hot.guards.text
-            assertEquals(Repost.Failed, hot.wallet.repost(session), case)
+            assertEquals(Repost.Failed, hot.wallet.repostNow(), case)
             assertEquals(emptyList<PostCall>(), hot.posts, case)
             assertEquals(guard, hot.wallet.unconfirmedSend, "the guard stays, $case")
             assertEquals(file, hot.guards.text, "the file, $case")
@@ -1392,9 +1418,9 @@ class SingleSigWalletBroadcastTest {
     // C2, decision 1. Bytes in the file that are not the line's own transaction make the file damaged, so they are never posted.
     @Test
     fun bytesThatAreNotTheLinesTransactionAreNeverPosted() {
-        val hot = FakeHot(FakePlainFile().apply { text = "$TEST_CHECK $SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n" })
-        val session = hot.goLive()
-        val reposted = hot.wallet.repost(session)
+        val hot = FakeHot(FakePlainFile().apply { text = "$OWN_LINE $SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n" })
+        hot.goLive()
+        val reposted = hot.wallet.repostNow()
         assertEquals(emptyList<PostCall>(), hot.posts, "what the repost posted")
         assertEquals(Repost.Failed, reposted)
         assertEquals(DamagedGuard, hot.wallet.unconfirmedSend, "what the bind took")
@@ -1405,17 +1431,16 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun anInstanceWhoseGuardTheFileNoLongerHoldsPostsNothing() {
         val first = FakeHot()
-        val firstSession = first.unknownSignedSend()
+        first.unknownSignedSend()
         val second = FakeHot(first.guards)
-        val secondSession = restart(first.store, first.guards)
-        second.wallet.bindSession(secondSession)
-        assertTrue(second.wallet.clearUnconfirmedSend(secondSession, SIGNED_GUARD), "the second instance's clear")
+        second.open(restart(first.store, first.guards))
+        assertTrue(second.wallet.clearUnconfirmedSend(SIGNED_GUARD), "the second instance's clear")
         second.prepareResult = { rate -> PreparedSend(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX, rate * 141uL, 100_000uL) }
         second.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
-        assertFalse(second.wallet.broadcast(secondSession, 100_000, 8, DESTINATION))
-        assertEquals("$TEST_CHECK $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", first.guards.text, "the new payment's guard")
+        assertFalse(second.wallet.payNow(100_000, 8, DESTINATION))
+        assertEquals("$OWN_LINE $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", first.guards.text, "the new payment's guard")
         assertEquals(SIGNED_GUARD, first.wallet.unconfirmedSend, "the first instance still shows the old one")
-        assertEquals(Repost.Failed, first.wallet.repost(firstSession))
+        assertEquals(Repost.Failed, first.wallet.repostNow())
         assertEquals(listOf(SIGNED_POST), first.posts, "the first instance posted only its first post")
     }
 
@@ -1424,19 +1449,18 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun aClearInAnotherInstanceWaitsWhileARepostOfThatPaymentRuns() {
         val first = FakeHot()
-        val firstSession = first.unknownSignedSend()
+        first.unknownSignedSend()
         val second = FakeHot(first.guards)
-        val secondSession = restart(first.store, first.guards)
-        second.wallet.bindSession(secondSession)
+        second.open(restart(first.store, first.guards))
         first.postResult = {
-            assertFalse(second.wallet.clearUnconfirmedSend(secondSession, SIGNED_GUARD), "the other instance's clear during the repost")
-            assertFalse(second.wallet.broadcast(secondSession, 50_000, 8, DESTINATION), "a new payment from it during the repost")
+            assertFalse(second.wallet.clearUnconfirmedSend(SIGNED_GUARD), "the other instance's clear during the repost")
+            assertFalse(second.wallet.payNow(50_000, 8, DESTINATION), "a new payment from it during the repost")
             throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE)
         }
-        assertEquals(Repost.Unknown, first.wallet.repost(firstSession))
+        assertEquals(Repost.Unknown, first.wallet.repostNow())
         assertEquals(SIGNED_GUARD, second.wallet.unconfirmedSend, "the other instance keeps the guard")
         assertEquals(emptyList<PostCall>(), second.posts)
-        assertTrue(second.wallet.clearUnconfirmedSend(secondSession, SIGNED_GUARD), "its clear once the repost ended")
+        assertTrue(second.wallet.clearUnconfirmedSend(SIGNED_GUARD), "its clear once the repost ended")
         assertNull(first.guards.text)
     }
 
@@ -1445,10 +1469,9 @@ class SingleSigWalletBroadcastTest {
     @Test
     fun twoInstancesThatRepostAtOncePostOnlyTheGuardsOwnBytes(): Unit = runBlocking {
         val first = FakeHot()
-        val firstSession = first.unknownSignedSend()
+        first.unknownSignedSend()
         val second = FakeHot(first.guards)
-        val secondSession = restart(first.store, first.guards)
-        second.wallet.bindSession(secondSession)
+        second.open(restart(first.store, first.guards))
         val inside = atomic(0)
         val most = atomic(0)
         val node = {
@@ -1460,8 +1483,8 @@ class SingleSigWalletBroadcastTest {
         }
         first.postResult = node
         second.postResult = node
-        val firstRepost = async(Dispatchers.Default) { first.wallet.repost(firstSession) }
-        val secondRepost = async(Dispatchers.Default) { second.wallet.repost(secondSession) }
+        val firstRepost = async(Dispatchers.Default) { first.wallet.repostNow() }
+        val secondRepost = async(Dispatchers.Default) { second.wallet.repostNow() }
         assertEquals(listOf(Repost.Out, Repost.Out), listOf(firstRepost.await(), secondRepost.await()))
         assertEquals(2, most.value, "both reposts were inside the post at once")
         assertEquals(listOf(SIGNED_POST, SIGNED_POST), first.posts, "the first post and the first instance's repost")
@@ -1472,5 +1495,9 @@ class SingleSigWalletBroadcastTest {
     }
 }
 
-/** Another wallet's fingerprint, distinct from [TEST_CHECK]. */
+/** Another key's fingerprint, distinct from [TEST_CHECK]. */
 private const val OTHER_CHECK = "9f8e7d6c"
+
+/** The guard file's line of the wallet a test pays from, and of [OTHER_CHECK]'s wallet. */
+private val OWN_LINE = phoneWallet().guardKey
+private val OTHER_LINE = phoneWallet(OTHER_CHECK).guardKey

@@ -56,7 +56,6 @@ import com.mebit.app.data.SendDraft
 import com.mebit.app.data.SelfPaymentRig
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
-import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.SingleSigWallets
 import com.mebit.app.data.VaultSend
 import com.mebit.app.data.Wallets
@@ -125,12 +124,6 @@ class NavHostIosTest {
             shelf,
             payments = PendingPayments(guards),
             forgetScans = {},
-            newChain = {
-                SingleSigWallet(
-                    snapshot = { _, _, n, _ -> HotWalletSnapshot(RAW_KEY_ADDRESS, 9_000uL, 9_000uL, n, HotScan.COMPLETE) },
-                    fetchHistory = { _, _, _, _ -> emptyList() },
-                )
-            },
             bookKeyName = { book.current.phoneKeyNames[it] },
             bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,

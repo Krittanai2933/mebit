@@ -37,7 +37,7 @@ internal fun fingerprintOfKey(words: List<String>, passphrase: String = ""): Str
     (words.joinToString(" ") + "/" + passphrase).hashCode().toUInt().toString(16).padStart(8, '0')
 
 private fun fakeKey(words: List<String>, passphrase: String) =
-    fingerprintOfKey(words, passphrase).let { SoftwareAccountKey(words, it, "tpub-$it", TESTNET_MULTISIG_ACCOUNT) }
+    fingerprintOfKey(words, passphrase).let { SoftwareAccountKey(words, it, "tpub-$it", multisigAccount(KeyNetwork.TEST)) }
 
 /** Address 0 of a descriptor: another address for every other descriptor, so a rename that touched one shows. */
 private fun fakeDescribe(descriptor: String, network: KeyNetwork) = WalletShape(1u, emptyList(), "addr0-${network.name}-" + descriptor.hashCode().toUInt(), 141uL)

@@ -3,8 +3,6 @@ package com.mebit.app.data
 import com.mebit.app.Place
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotSendResult
@@ -378,7 +376,7 @@ class OlderGuardLookupTest {
             run.app.next = OTHER_SIGNED_TXID to OTHER_SIGNED_HEX
             run.node = { throw MobileSignerException.BroadcastUnknown("answer lost") }
             val payer = run.app.singleSigs.chain(run.payer).apply { refresh() }
-            assertTrue(if (cancel) payer.prepareCancel(9L) else payer.prepareFeeBump(9L), story)
+            assertTrue(if (cancel) payer.prepareReplacement(Replacement.Cancel, 9L) else payer.prepareReplacement(Replacement.FeeBump, 9L), story)
             assertEquals(Repost.Unknown, payer.postReplacement(), story)
             run.app.next = NEW_TXID to NEW_HEX
             run.node = { HotSendResult(it) }
@@ -401,7 +399,7 @@ class OlderGuardLookupTest {
         run.node = { HotSendResult(it) }
         run.phone.guards.text += line(older)
         val chain = run.shown() as PhoneSingleSigChain
-        assertFalse(chain.prepareFeeBump(9L), "the older payment stops it")
+        assertFalse(chain.prepareReplacement(Replacement.FeeBump, 9L), "the older payment stops it")
         run.assertStopped(older, "the older payment shows while the phone keeps it")
         assertEquals(older, chain.unconfirmedSend, "with its bytes, over a refresh")
 
@@ -461,7 +459,7 @@ class OlderGuardLookupTest {
     }
 
     /** Clears [guard] on the wallet's screen, as its user does. */
-    private suspend fun Run.clears(guard: SingleSigWallet.Unsettled, story: String) {
+    private suspend fun Run.clears(guard: Unsettled, story: String) {
         val exits = shown()
         assertEquals(guard, exits.unconfirmedSend, story)
         assertTrue(exits.clearUnconfirmedSend(guard), story)
