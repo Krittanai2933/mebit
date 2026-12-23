@@ -80,7 +80,7 @@ cd app
 
 ในโฟลเดอร์นี้มี agent และ skill เตรียมไว้ให้แล้ว:
 - `.claude/agents/` — 1 agent ต่อคน/ขอบเขตงาน (`vault-core-descriptor`, `mobile-signer`) ใช้ agent ที่ตรงกับโมดูลที่กำลังทำ
-- `.claude/skills/` — ความรู้ร่วม: `bitcoin-fundamentals` (พื้นฐาน Bitcoin), `testnet-workflow` (วิธีทดสอบบน testnet), `design-tokens` (ดีไซน์ระบบของแอป), `organize-vault-send` (เช็คการส่งเงินจาก wallet หลายกุญแจ)
+- `.claude/skills/` — ความรู้ร่วม: `bitcoin-fundamentals` (พื้นฐาน Bitcoin), `testnet-workflow` (วิธีทดสอบบน testnet), `design-tokens` (ดีไซน์ระบบของแอป), `organize-vault-send` (เช็คการส่งเงินจาก wallet หลายกุญแจ), `verify-device-signatures` (เช็คตัวตรวจลายเซ็นที่ Jade และ Safe 7 ส่งกลับมา)
 
 `AGENTS.md` เป็นไฟล์คำสั่งกลาง Codex, Cursor, Kimi และ coding agent ตัวอื่นอ่านไฟล์นี้ตรง ๆ ส่วน `CLAUDE.md` เป็น stub ที่ import ไฟล์นั้นให้ Claude Code โหลดข้อความเดียวกัน ดังนั้นให้แก้ข้อความกลางที่ `AGENTS.md` ที่เดียว Claude Code ใช้ agent ใน `.claude/agents/` เป็น subagent ได้เลย ส่วน agent ตัวอื่นให้อ่านไฟล์ที่ตรงกับโมดูลตามตารางใน `AGENTS.md` และ `.agents/skills` เป็น symlink ไป `.claude/skills` สำหรับเครื่องมือที่อ่านแค่ path นั้น หลังแก้ไฟล์เหล่านี้ให้รัน `python3 -I scripts/check-agent-context.py`
 

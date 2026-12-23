@@ -26,6 +26,7 @@ Skills (each one's `description` says when to use it):
 - `.claude/skills/testnet-workflow/SKILL.md`
 - `.claude/skills/design-tokens/SKILL.md`
 - `.claude/skills/organize-vault-send/SKILL.md`
+- `.claude/skills/verify-device-signatures/SKILL.md`
 - `vault-workspace/mobile-signer-ffi/app/.claude/skills/verify/SKILL.md` drives the mobile app on an emulator or simulator and applies only under `vault-workspace/mobile-signer-ffi/app`. Agents that read only `.agents/skills` do not list it, so read it before verifying app changes.
 
 ## Module dependency order
@@ -39,7 +40,7 @@ Skills (each one's `description` says when to use it):
 `vault-core/src/hw/psbt_check.rs` and the PSBT checks in `vault-workspace/mobile-signer-ffi/rust/src/spend.rs` are what stop a key from signing a transaction that pays the wrong output or the wrong change. A bug here moves coins wrongly. It is not a UI glitch. Any change to them:
 
 - needs review from someone other than its author
-- comes with new adversarial test cases (wrong address, wrong amount, an extra output, change that isn't the wallet's), not only happy-path tests. For a several-key wallet's send, also follow `.claude/skills/organize-vault-send/SKILL.md`
+- comes with new adversarial test cases (wrong address, wrong amount, an extra output, change that isn't the wallet's), not only happy-path tests. For a several-key wallet's send, also follow `.claude/skills/organize-vault-send/SKILL.md`. For `psbt_check.rs`, also follow `.claude/skills/verify-device-signatures/SKILL.md`
 
 ## Conventions
 

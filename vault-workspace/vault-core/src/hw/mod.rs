@@ -10,6 +10,8 @@
 
 pub mod jade;
 pub mod psbt_check;
+#[cfg(test)]
+mod psbt_check_exhaustive;
 #[cfg(feature = "trezor")]
 pub mod trezor;
 
