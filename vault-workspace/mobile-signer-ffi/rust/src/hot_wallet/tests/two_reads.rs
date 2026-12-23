@@ -200,6 +200,12 @@ impl World {
         )
     }
 
+    /// This app posts a payment and the host answers `answer`.
+    fn post(&self, answer: &str) {
+        let sent = broadcast_via(self, answer, "txid", &self.fake.store);
+        assert_eq!(sent.is_ok(), answer == SENT);
+    }
+
     /// One sync of the phone wallet with no key derived, for runs by the thousand.
     fn sync(&self) -> Result<(ScanStatus, u64), MobileSignerError> {
         let synced = sync_scan(
@@ -251,8 +257,14 @@ impl ChainSource for World {
     fn best_blocks(&self, heights: &[u64]) -> Result<Vec<Option<BlockHash>>, MobileSignerError> {
         EsploraSource(&WithMulti(&self.fake)).best_blocks(heights)
     }
-    fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
-        unreachable!("a payment here lands by `lands`")
+    /// `answer` is one of `SENT`, `UNCLEAR` and `REFUSED`. The payment itself lands by `lands`.
+    fn broadcast(&self, answer: &str, txid: &str) -> Result<String, MobileSignerError> {
+        match answer {
+            SENT => Ok(txid.into()),
+            UNCLEAR => Err(MobileSignerError::BroadcastUnknown("no answer".into())),
+            REFUSED => Err(MobileSignerError::InvalidPsbtJson("refused".into())),
+            _ => unreachable!("{answer}"),
+        }
     }
     fn fee_tiers(&self) -> Option<FeeTiers> {
         None
@@ -274,6 +286,11 @@ impl ChainSource for World {
         Ok(Operator::Blockstream)
     }
 }
+
+/// What the host answers a payment this app posts.
+const SENT: &str = "sent";
+const UNCLEAR: &str = "unclear";
+const REFUSED: &str = "refused";
 
 /// The app's reads that show a balance.
 #[derive(Clone, Copy, Debug)]
@@ -341,7 +358,7 @@ fn change(index: usize) -> &'static Address {
 
 const LIMITED: &str =
     "esplora get: https://blockstream.info/testnet4/api: HTTP status 429, limited for 60 s more";
-/// It loses the host, which marks every scan stale.
+/// A read that loses the host, which marks every scan stale.
 const TIMED_OUT: &str = "esplora get: timed out";
 const OUTAGE: &str = "esplora get: HTTP status 503, gave up after 3 attempts";
 
@@ -558,14 +575,18 @@ fn one_payment_landing_at_any_answer_of_a_sync_leaves_a_true_balance_and_always_
     }
 }
 
-/// The wallet `wallet_of_three` holds, with no proof to make, just before a routine sync.
+/// The wallet `wallet_of_three` holds, with no proof to make, just before a routine sync or the one `start` names.
 fn quick_wallet() -> World {
+    quick_wallet_at(Start::Routine)
+}
+
+fn quick_wallet_at(start: Start) -> World {
     let held = [
         (receive(0), 50_000),
         (receive(1), 7_000),
         (change(0), 30_000),
     ];
-    started(World::new(&held).unconfirmed(), Start::Routine)
+    started(World::new(&held).unconfirmed(), start)
 }
 
 #[test]
@@ -604,6 +625,7 @@ fn random_payments_and_cut_short_syncs_leave_a_true_balance() {
             world.make(EVERY_PAYMENT[random(5) as usize], at);
         }
         let mut round = world.answers.get();
+        let mut in_progress = false;
         for _ in 0..6 {
             if random(3) == 0 {
                 let text = [LIMITED, TIMED_OUT, OUTAGE][random(3) as usize];
@@ -612,6 +634,7 @@ fn random_payments_and_cut_short_syncs_leave_a_true_balance() {
             }
             let result = world.sync();
             let to = world.answers.get() - 1;
+            in_progress = !matches!(result, Ok((ScanStatus::Complete, _)));
             if let Ok((ScanStatus::Complete, sats)) = result {
                 assert!(
                     world.held_between(sats, round, to),
@@ -622,8 +645,20 @@ fn random_payments_and_cut_short_syncs_leave_a_true_balance() {
             }
             world.later();
         }
+        // A round still in progress may end on a balance from since it began. The sync after it, or this one when there is
+        // none, shows the newest.
         world.fails.take();
+        let mut since = world.version(round)..=world.lands.len();
         world.lands.iter_mut().for_each(|at| *at = 0);
+        if in_progress {
+            let (status, sats) = world.sync().unwrap();
+            assert_eq!(status, ScanStatus::Complete, "seed {seed}");
+            assert!(
+                since.any(|version| world.truth(version) == sats),
+                "seed {seed}: shows {sats} at the end"
+            );
+            world.later();
+        }
         assert_eq!(
             world.sync().unwrap(),
             (ScanStatus::Complete, world.truth(world.lands.len())),
@@ -676,9 +711,14 @@ fn a_sync_cut_short_before_a_payment_and_gone_on_with_after_it_does_not_count_it
     }
 }
 
-/// A sync cut short at answer `cut` by `why`, and then `payment`, `offset` answers into the next sync.
-fn cut_short_then(payment: Moves, cut: usize, why: &'static str, offset: usize) -> World {
-    let mut world = quick_wallet();
+/// `world`'s sync cut short at answer `cut` by `why`, and then `payment`, `offset` answers into the next sync.
+fn cut_short_then(
+    mut world: World,
+    payment: Moves,
+    cut: usize,
+    why: &'static str,
+    offset: usize,
+) -> World {
     world.cut_short_at(world.answers.get() + cut, why);
     assert!(!matches!(world.sync(), Ok((ScanStatus::Complete, _))));
     world.later();
@@ -686,23 +726,81 @@ fn cut_short_then(payment: Moves, cut: usize, why: &'static str, offset: usize) 
     world
 }
 
-// The app's own payment, or a lost host, marks every scan stale. No answer from before it is in a balance shown after it.
+// Sent, or with no clear answer: no answer from before this app's payment is in a balance shown after it.
 #[test]
 fn a_round_cut_short_before_this_apps_payment_is_started_over_after_it() {
-    for payment in EVERY_PAYMENT {
-        for cut in 0..13 {
-            for offset in 0..20 {
-                let world = cut_short_then(payment, cut, LIMITED, offset);
-                world.fake.store.mark_stale();
-                let case = (payment, cut, offset);
-                assert_eq!(
-                    shows_a_true_balance(&world, &case),
-                    ScanStatus::Complete,
-                    "{case:?}"
-                );
+    for (start, cuts, step) in [
+        (Start::Routine, 13, 1),
+        (Start::Cold, 40, 3),
+        (Start::Full, 40, 3),
+    ] {
+        for payment in EVERY_PAYMENT {
+            for cut in (0..cuts).step_by(step) {
+                for offset in (0..20).step_by(step) {
+                    for answer in [SENT, UNCLEAR] {
+                        let world =
+                            cut_short_then(quick_wallet_at(start), payment, cut, LIMITED, offset);
+                        world.post(answer);
+                        let case = (start, payment, cut, offset, answer);
+                        assert_eq!(
+                            shows_a_true_balance(&world, &case),
+                            ScanStatus::Complete,
+                            "{case:?}"
+                        );
+                    }
+                }
             }
         }
     }
+}
+
+// The round goes on where it was cut short, so a wallet too large for one hour's requests completes on a phone that loses its
+// connection now and then. Only this app's payment starts it over.
+#[test]
+fn a_round_goes_on_after_a_lost_host_or_a_refused_payment_and_starts_over_after_a_sent_or_unclear_one()
+ {
+    // Receive 0 to 6, which are answered, then change 0 to 5.
+    let (rest, whole) = (6, 7 + 6);
+    let lose_a_host = |world: &World| {
+        let hosts = HostChoice::new(None);
+        forget_host_if_unreachable(&classify(Err(timed_out())), &hosts, &|| {
+            world.fake.store.mark_stale()
+        });
+    };
+    type Event<'a> = &'a dyn Fn(&World);
+    let cases: [(&str, Event, usize); 5] = [
+        ("nothing", &|_| {}, rest),
+        ("a lost host", &lose_a_host, rest),
+        ("a refused payment", &|world| world.post(REFUSED), rest),
+        ("a sent payment", &|world| world.post(SENT), whole),
+        ("an unclear payment", &|world| world.post(UNCLEAR), whole),
+    ];
+    for why in [LIMITED, TIMED_OUT, OUTAGE] {
+        for (name, event, asked) in &cases {
+            let world = quick_wallet();
+            world.cut_short_at(world.answers.get() + 8, why);
+            assert!(!matches!(world.sync(), Ok((ScanStatus::Complete, _))));
+            event(&world);
+            world.later();
+            let before = world.answers.get();
+            assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 87_000));
+            assert_eq!(world.answers.get() - before, *asked, "{name} after {why}");
+        }
+    }
+}
+
+// A sync shared inside ten seconds is over after a lost host and a payment, and not after a refused one.
+#[test]
+fn a_refused_payment_leaves_the_last_answer_shared_and_a_lost_host_does_not() {
+    let world = quick_wallet();
+    world.sync().unwrap();
+    let asked = world.answers.get();
+    world.post(REFUSED);
+    world.sync().unwrap();
+    assert_eq!(world.answers.get(), asked, "shared");
+    world.fake.store.mark_stale();
+    world.sync().unwrap();
+    assert!(world.answers.get() > asked, "asked again");
 }
 
 // A payment the app did not make can land while a round waits for a host's limit to end. The round may still end on the balance
@@ -715,7 +813,7 @@ fn a_round_gone_on_with_after_an_outside_payment_shows_a_balance_it_held_and_the
         for why in [LIMITED, OUTAGE] {
             for cut in 0..13 {
                 for offset in 0..20 {
-                    let world = cut_short_then(payment, cut, why, offset);
+                    let world = cut_short_then(quick_wallet(), payment, cut, why, offset);
                     let resumed = world.answers.get();
                     let (status, sats) = world.sync().unwrap();
                     let case = (payment, why, cut, offset);
@@ -828,7 +926,7 @@ fn a_shared_answer_is_the_agreed_one_and_a_sent_payment_ends_the_sharing() {
     world.pay(&[change(0)], &[(change(1), 1_000)], asked + 1);
     assert_eq!(world.sync().unwrap(), first);
     assert_eq!(world.answers.get(), asked, "shared");
-    world.fake.store.mark_stale();
+    world.post(SENT);
     assert_eq!(world.sync().unwrap(), (ScanStatus::Complete, 1_000));
 }
 

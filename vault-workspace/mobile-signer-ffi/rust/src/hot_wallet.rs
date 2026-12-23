@@ -9390,7 +9390,7 @@ pub(crate) mod tests {
         let forgot = AtomicBool::new(false);
         let get = |url: &str| {
             if !forgot.swap(true, SeqCst) {
-                fake.store.mark_stale(); // what `broadcast_via` does once the payment is out
+                fake.store.mark_paid(); // what `broadcast_via` does once the payment is out
             }
             fake.get(url)
         };
