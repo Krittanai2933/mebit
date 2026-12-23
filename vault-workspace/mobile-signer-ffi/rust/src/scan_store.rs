@@ -7,13 +7,14 @@
 //! indices back nothing until a source proves them used again, except the receive address picked while no source
 //! answers (`ChainScan::issued_offline`, docs/04-open-items.md item 116). The rules of a scan are in `crate::scan`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use bitcoin::{OutPoint, Transaction};
 use serde_json::{Value, json};
 
 use crate::scan::{ChainScan, GAP, Proof, ScanStatus, Seen};
@@ -80,6 +81,12 @@ pub(crate) struct Last {
     pub(crate) status: ScanStatus,
 }
 
+/// How long a coin that this app's payment spent is offered to no other payment, whatever the source lists. A server
+/// that has not caught up still lists it, and a second payment of it at a higher fee would replace the first, whose
+/// recipient would never be paid. After that a listed coin is free again, because the network dropped the payment.
+/// shortcut: memory only, so a restart within the server's lag forgets it; keep it in the scan file if that is seen.
+const SPENT_FOR: Duration = Duration::from_secs(60 * 60);
+
 /// Every wallet's scan, each with the folder its file goes to.
 #[derive(Default)]
 pub(crate) struct ScanStore {
@@ -88,6 +95,8 @@ pub(crate) struct ScanStore {
     epoch: AtomicU64,
     /// How many payments went out from this app.
     payments: AtomicU64,
+    /// The coins this app's payments spent, each with when the source took the payment.
+    spent: Mutex<HashMap<OutPoint, SystemTime>>,
 }
 
 #[derive(Default)]
@@ -154,6 +163,24 @@ impl ScanStore {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    /// The source took `payment` at `now`, so `spent` names its coins for `SPENT_FOR`.
+    pub(crate) fn record_spent(&self, payment: &Transaction, now: SystemTime) {
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        spent.retain(|_, at| still_spent(*at, now));
+        spent.extend(payment.input.iter().map(|i| (i.previous_output, now)));
+    }
+
+    /// The coins of this app's payments that the source took less than `SPENT_FOR` before `now`.
+    pub(crate) fn spent(&self, now: SystemTime) -> HashSet<OutPoint> {
+        self.spent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, at)| still_spent(**at, now))
+            .map(|(coin, _)| *coin)
+            .collect()
+    }
+
     pub(crate) fn payments(&self) -> u64 {
         self.payments.load(Ordering::SeqCst)
     }
@@ -212,6 +239,11 @@ impl ScanStore {
             }
         }
     }
+}
+
+/// A clock moved back since `at` keeps the coin spent, because freeing it too early is the one that loses a payment.
+fn still_spent(at: SystemTime, now: SystemTime) -> bool {
+    now.duration_since(at).is_ok_and(|ago| ago < SPENT_FOR) || now < at
 }
 
 fn change_proof(scan: &WalletScan) -> Option<u32> {
