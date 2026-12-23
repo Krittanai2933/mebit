@@ -97,7 +97,6 @@ class SendErrorThaiTest {
             PUBLIC_JADE_WALLET,
             PendingPayments(FakePlainFile()),
             HardwareLink(null, KeyNetwork.TEST) { FakeDeviceLink() },
-            { listOf(TEST_CHECK) },
             DescribedCore(
                 snapshot = { _, _ -> HotWalletSnapshot(PUBLIC_JADE_WALLET.address, 50_000uL, 40_000uL, KeyNetwork.TEST, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },

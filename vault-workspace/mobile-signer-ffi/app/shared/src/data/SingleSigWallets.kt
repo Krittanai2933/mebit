@@ -137,7 +137,6 @@ class SingleSigWallets internal constructor(
     private val payments: PendingPayments = PendingPayments(null),
     /** [Wallets.unopened]. No default, so no caller forgets it and calls such a key deleted. */
     private val unopened: () -> Map<Place, UnlockResult>,
-    private val guardKeys: () -> List<String>? = { emptyList() },
     private val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     private val core: DescribedCore = DescribedCore(),
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
@@ -168,7 +167,6 @@ class SingleSigWallets internal constructor(
             saved = { all.find { it.descriptor == descriptor } },
             keyLink = { keyLink(wallet) },
             payments = payments,
-            others = { guardKeys()?.minus(wallet.guardKey) },
             core = core,
             nowSeconds = nowSeconds,
             io = io,
@@ -227,7 +225,6 @@ class PhoneSingleSigChain internal constructor(
     wallet: SingleSigRecord,
     private val keyLink: () -> PhoneKeyLink,
     private val payments: PendingPayments,
-    private val others: () -> List<String>?,
     private val core: DescribedCore = DescribedCore(),
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
     private val io: CoroutineDispatcher = Dispatchers.Default,
@@ -250,6 +247,14 @@ class PhoneSingleSigChain internal constructor(
     val keyPresent: Boolean get() = link is PhoneKeyLink.Present
 
     val keySession: OnboardingSession? get() = (link as? PhoneKeyLink.Present)?.key?.session
+
+    /** The key's own session also knows an older guard still in its record. */
+    private val keyGuards = object : KeyGuards {
+        override fun of(fingerprint: String): Unsettled? = keySession?.unconfirmedSend() ?: payments.of(fingerprint)
+
+        override fun settle(fingerprint: String, guard: Unsettled): Boolean = keySession?.clearUnconfirmedSend(guard) ?: payments.settle(fingerprint, guard)
+    }
+    private val guards = OneKeyGuard(payments, keyGuards, wallet.guardKey, wallet.fingerprint)
 
     override var mode: WalletMode by mutableStateOf(WalletMode.Demo)
         private set
@@ -303,10 +308,10 @@ class PhoneSingleSigChain internal constructor(
         withContext(io) {
             lastError = null
             lastFailure = null
-            // The wallets of one key share its older guard, so another of them may have cleared it since.
-            val held = unconfirmedSend
-            val kept = guardOnPhone()
-            if (unconfirmedSend == held && (held == null || kept == null)) unconfirmedSend = kept
+            // The wallets of one key share its older guard, so another of them may have cleared or replaced it since.
+            val shown = unconfirmedSend
+            val held = guards.heldAfter(shown)
+            if (unconfirmedSend == shown) unconfirmedSend = held
             try {
                 show(core.snapshot(wallet.descriptor, network))
                 val judged = unconfirmedSend as? UnconfirmedSend
@@ -317,7 +322,7 @@ class PhoneSingleSigChain internal constructor(
                     null
                 }
                 history = loaded ?: emptyList()
-                if (loaded != null && judged?.settledBy(loaded) == true) clearUnconfirmedSend(judged)
+                if (loaded != null && judged != null && guards.settledBy(judged, loaded) { core.detail(wallet.descriptor, network, it) }) clearUnconfirmedSend(judged)
             } catch (e: Exception) {
                 mode = WalletMode.Unavailable
                 lastError = readErrorThai(e.message)
@@ -436,7 +441,7 @@ class PhoneSingleSigChain internal constructor(
             prepared.hex,
             net,
             core.postHex,
-            claim = { send -> claim(send).also { if (it == Claim.Written) unconfirmedSend = send } },
+            claim = { send -> guards.claim(send).also { if (it == Claim.Written) unconfirmedSend = send } },
             clear = { clearUnconfirmedSend(it) },
         )
         when (posted) {
@@ -459,9 +464,9 @@ class PhoneSingleSigChain internal constructor(
 
     override suspend fun repost(): Repost = withContext(io) {
         val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = payments.repost(lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
+        val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
         if (outcome == Repost.Out && !pending.holdsCancel) {
-            settle(pending)
+            guards.settle(pending)
             letGo(pending)
         }
         outcome
@@ -521,7 +526,7 @@ class PhoneSingleSigChain internal constructor(
         val prepared = held.prepared
         val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
         if (stoppedByKey(earlier)) return@withContext Repost.Failed
-        when (val swap = payments.swap(lineOf(earlier), earlier, next)) {
+        when (val swap = payments.swap(guards.lineOf(earlier), earlier, next)) {
             Swap.Written -> unconfirmedSend = next
             is Swap.Changed -> {
                 unconfirmedSend = swap.now
@@ -529,7 +534,7 @@ class PhoneSingleSigChain internal constructor(
             }
             Swap.NotSaved -> return@withContext Repost.Failed
         }
-        val outcome = payments.repost(lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
+        val outcome = payments.repost(guards.lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
         if (outcome == Repost.Out && !next.holdsCancel) {
             clearUnconfirmedSend(next)
             lastTxid = prepared.txid
@@ -541,46 +546,22 @@ class PhoneSingleSigChain internal constructor(
     }
 
     override fun clearUnconfirmedSend(guard: Unsettled): Boolean {
-        if (!settle(guard)) return false
+        if (!guards.settle(guard)) return false
         letGo(guard)
         return true
     }
 
-    /**
-     * The guard that a build before [SingleSigRecord] kept for the key, under its master fingerprint in the guard file, or still in the
-     * key's record. It does not say which of the key's wallets paid, so it stops all of them.
-     */
-    private fun keyGuard(): Unsettled? = keySession?.unconfirmedSend() ?: payments.of(wallet.fingerprint)
-
-    private fun guardOnPhone(): Unsettled? = payments.of(wallet.guardKey) ?: keyGuard()
-
-    /** Whether a [keyGuard] other than [pending] stops the replacement of [pending]. It then shows in [pending]'s place, so the user can settle it. */
+    /** Whether an older guard of the key ([OneKeyGuard.ofKey]) other than [pending] stops the replacement of [pending]. It then shows in [pending]'s place, so the user can settle it. */
     private fun stoppedByKey(pending: UnconfirmedSend): Boolean {
-        val earlier = keyGuard() ?: return false
+        val earlier = guards.ofKey() ?: return false
         if ((earlier as? UnconfirmedSend)?.txid == pending.txid) return false
         unconfirmedSend = earlier
         lastError = EARLIER_UNSETTLED
         return true
     }
 
-    private fun claim(send: UnconfirmedSend): Claim = when (val earlier = keyGuard()) {
-        null -> payments.claim(wallet.guardKey, send)
-        is UnconfirmedSend -> Claim.Taken(earlier)
-        DamagedGuard -> Claim.Damaged
-    }
-
-    /** The guard file's key for the line that holds [guard]: the fingerprint for an older one ([keyGuard]), else this wallet's own. */
-    private fun lineOf(guard: UnconfirmedSend): String =
-        if ((payments.of(wallet.fingerprint) as? UnconfirmedSend)?.txid == guard.txid) wallet.fingerprint else wallet.guardKey
-
-    /** Drops [guard] from this wallet's line and from the key's, whichever holds it. A settle of a line that does not hold it changes nothing. */
-    private fun settle(guard: Unsettled): Boolean = payments.settle(wallet.guardKey, guard, others()) && when (guard) {
-        is UnconfirmedSend -> keySession?.clearUnconfirmedSend(guard) ?: payments.settle(wallet.fingerprint, guard)
-        DamagedGuard -> payments.settle(wallet.fingerprint, guard, others())
-    }
-
     /** Forgets [guard] here, then takes the other guard the phone may still hold for this wallet. */
     private fun letGo(guard: Unsettled) {
-        if (unconfirmedSend == guard) unconfirmedSend = guardOnPhone().takeUnless { it == guard }
+        if (unconfirmedSend == guard) unconfirmedSend = guards.held().takeUnless { it == guard }
     }
 }

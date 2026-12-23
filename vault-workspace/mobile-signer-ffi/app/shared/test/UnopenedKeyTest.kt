@@ -41,7 +41,6 @@ class UnopenedKeyTest {
             notKept = app.wallets::notKept,
             payments = app.wallets.payments,
             unopened = { app.wallets.unopened },
-            guardKeys = app.wallets::guardKeys,
             core = DescribedCore(
                 snapshot = { _, n -> HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },

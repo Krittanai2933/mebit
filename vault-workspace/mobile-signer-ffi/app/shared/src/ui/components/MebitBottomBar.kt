@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.navigation.BarTab
 import com.mebit.app.resources.Res
-import com.mebit.app.resources.ic_tab_bitcoin
+import com.mebit.app.resources.ic_bitcoin
 import com.mebit.app.resources.ic_tab_key
 import com.mebit.app.resources.ic_tab_wallet
 import com.mebit.app.ui.theme.MbBody
@@ -106,16 +106,16 @@ fun MebitBottomBar(
                 .testTag("tab_receive_send"),
         ) {
             Box(Modifier.offset(x = 12.dp).size(60.dp).background(MbPage, CircleShape))
-            Box(
-                Modifier
+            Image(
+                painterResource(Res.drawable.ic_bitcoin),
+                contentDescription = null,
+                modifier = Modifier
                     .offset(x = 16.dp, y = 4.dp)
                     .size(52.dp)
                     .shadow(4.dp, CircleShape, clip = false, ambientColor = MbBtcOrange.copy(alpha = 0.16f), spotColor = MbBtcOrange.copy(alpha = 0.16f))
-                    .background(MbBtcOrange, CircleShape)
                     .clip(CircleShape)
                     .indication(press, ripple(color = MbWhite)),
             )
-            Image(painterResource(Res.drawable.ic_tab_bitcoin), contentDescription = null, modifier = Modifier.offset(x = 16.dp, y = 4.dp).size(52.dp), colorFilter = ColorFilter.tint(MbWhite))
             // No fixed height on the labels: a Thai line is taller than the board's 15 dp, and a 15 dp box clipped its bottom.
             // 26 + 34 dp, the tabs' label line: Penpot sets all three labels on one line.
             Box(Modifier.offset(y = 60.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {

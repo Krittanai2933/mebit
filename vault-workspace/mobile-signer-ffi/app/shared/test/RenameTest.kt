@@ -159,7 +159,7 @@ class RenameTest {
         val before = app.book.current.nameless()
         val guards = f.phone.guards.text
         val vaultGuards = f.phone.vaultGuards.text
-        val guardKeys = app.wallets.guardKeys()
+        val guardKeys = app.guardKeys()
         val keyStores = f.phone.keyStoreActivity()
         val fingerprints = app.keyring.keys.map { Triple(it.id, it.fingerprint, it.xpub) }
 
@@ -170,7 +170,7 @@ class RenameTest {
 
         assertEquals(before, app.book.current.nameless(), "ids, descriptors, addresses, BSMS texts, key ids, fingerprints, numbers and App Lock")
         assertEquals(fingerprints, app.keyring.keys.map { Triple(it.id, it.fingerprint, it.xpub) })
-        assertEquals(guardKeys, app.wallets.guardKeys())
+        assertEquals(guardKeys, app.guardKeys())
         assertEquals(guards, f.phone.guards.text, "the one-key pay-twice guards")
         assertEquals(vaultGuards, f.phone.vaultGuards.text, "the several-key pay-twice guards")
         assertEquals(keyStores, f.phone.keyStoreActivity(), "no key's record is written and no pairing either")
@@ -189,7 +189,7 @@ class RenameTest {
         val next = f.phone.open()
         assertEquals(before, next.book.current.nameless(), "the next launch")
         assertEquals(VaultsHealth.Ok, next.book.health)
-        assertEquals(guardKeys, next.wallets.guardKeys())
+        assertEquals(guardKeys, next.guardKeys())
         assertEquals(true, next.wallets.appLockInForce(next.book))
     }
 

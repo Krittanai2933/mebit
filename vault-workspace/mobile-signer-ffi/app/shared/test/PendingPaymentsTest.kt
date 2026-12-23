@@ -13,8 +13,8 @@ import kotlin.test.fail
 
 /**
  * The guard file when the phone holds a damaged one: a file that is there but cannot be read, or holds text no build writes. It
- * cannot say which wallet's payment may be out, so it stops every wallet's payments until the user clears it, and only that clear
- * deletes it.
+ * cannot say which wallet's payment may be out, so it stops every wallet's payments. A user's clear speaks for one wallet, and the
+ * file that replaces the damaged one stops every other, a wallet that is not on the phone at the clear included (issue #119).
  */
 class PendingPaymentsTest {
     private val send = UnconfirmedSend(TEST_TXID, SENT_AT)
@@ -52,6 +52,24 @@ class PendingPaymentsTest {
         // A wallet's "damaged" line, which only stands alone.
         "a damaged mark with another field" to FakePlainFile().apply { text = "$TEST_CHECK damaged $SENT_AT\n" },
         "a wallet's damaged mark beside its guard" to FakePlainFile().apply { text = "$TEST_CHECK damaged\n$TEST_CHECK $TEST_TXID $SENT_AT\n" },
+        // The marks a clear of a damaged file leaves ("* damaged", then one "cleared" line for each wallet that cleared), cut or mixed up.
+        "the mark with no final newline" to FakePlainFile().apply { text = "* damaged" },
+        "the mark twice" to FakePlainFile().apply { text = "* damaged\n* damaged\n" },
+        "the mark after another line" to FakePlainFile().apply { text = "$TEST_CHECK cleared\n* damaged\n" },
+        "the mark after a guard" to FakePlainFile().apply { text = "$TEST_CHECK $TEST_TXID $SENT_AT\n* damaged\n" },
+        "the mark after a blank line" to FakePlainFile().apply { text = "\n* damaged\n" },
+        "the mark with a space after it" to FakePlainFile().apply { text = "* damaged \n$TEST_CHECK cleared\n" },
+        "every wallet cleared" to FakePlainFile().apply { text = "* cleared\n" },
+        "the mark with every wallet cleared" to FakePlainFile().apply { text = "* damaged\n* cleared\n" },
+        "every wallet's guard" to FakePlainFile().apply { text = "* $TEST_TXID $SENT_AT\n" },
+        "a cleared line without the mark" to FakePlainFile().apply { text = "$TEST_CHECK cleared\n" },
+        "a cleared line twice" to FakePlainFile().apply { text = "* damaged\n$TEST_CHECK cleared\n$TEST_CHECK cleared\n" },
+        "a cleared line cut short" to FakePlainFile().apply { text = "* damaged\n$TEST_CHECK clea" },
+        "a cleared line with another field" to FakePlainFile().apply { text = "* damaged\n$TEST_CHECK cleared $SENT_AT\n" },
+        "a cleared line in uppercase" to FakePlainFile().apply { text = "* damaged\n${TEST_CHECK.uppercase()} cleared\n" },
+        "a cleared line of no wallet" to FakePlainFile().apply { text = "* damaged\n cleared\n" },
+        "a cleared line of 7 hex" to FakePlainFile().apply { text = "* damaged\n${TEST_CHECK.drop(1)} cleared\n" },
+        "a cleared wallet's guard twice" to FakePlainFile().apply { text = "* damaged\n$TEST_CHECK cleared\n$TEST_CHECK $TEST_TXID $SENT_AT\n$TEST_CHECK $SIGNED_TXID $SENT_AT\n" },
     )
 
     private val signed = UnconfirmedSend(SIGNED_TXID, SENT_AT, SIGNED_HEX)
@@ -202,9 +220,13 @@ class PendingPaymentsTest {
         assertFalse(payments.settle(TEST_CHECK, send), "the settle of the last line, whose delete failed")
         assertEquals(send, payments.of(TEST_CHECK), "the guard after the failed delete")
         for ((case, damaged) in damagedFiles()) {
-            damaged.failDelete = true
-            assertFalse(PendingPayments(damaged).settle(TEST_CHECK, DamagedGuard), "the clear of a damaged file whose delete failed, $case")
+            damaged.failWrite = true
+            assertFalse(PendingPayments(damaged).settle(TEST_CHECK, DamagedGuard), "the clear of a damaged file whose write failed, $case")
             assertEquals(DamagedGuard, PendingPayments(damaged).of(TEST_CHECK), case)
+            assertEquals(Claim.Damaged, PendingPayments(damaged).claim(TEST_CHECK, send), case)
+            damaged.failWrite = false
+            assertTrue(PendingPayments(damaged).settle(TEST_CHECK, DamagedGuard), "the clear once the write works, $case")
+            assertNull(PendingPayments(damaged).of(TEST_CHECK), case)
         }
         file.failDelete = false
         assertTrue(payments.settle(TEST_CHECK, send), "the settle once the delete works")
@@ -285,43 +307,225 @@ class PendingPaymentsTest {
         }
     }
 
+    // Issue #119. The lost guard may be of a wallet the phone no longer holds, so nothing names it at the clear.
     @Test
-    fun theClearOfADamagedGuardDeletesTheFileSoEveryWalletCanClaimAgain() {
-        for ((case, file) in damagedFiles()) {
-            val payments = PendingPayments(file)
-            payments.settle(TEST_CHECK, send)
-            assertEquals(DamagedGuard, payments.of(TEST_CHECK), "a payment's settle left the damaged file, $case")
-            payments.settle(TEST_CHECK, DamagedGuard)
-            assertNull(file.text, "the file after the clear, $case")
-            assertNull(payments.of(TEST_CHECK), case)
-            assertNull(payments.of(OTHER_CHECK), "another wallet, $case")
-            assertEquals(Claim.Written, payments.claim(TEST_CHECK, send), "a fresh guard, $case")
-            assertEquals(send, payments.of(TEST_CHECK), case)
-        }
-    }
-
-    // One user's clear of a damaged file speaks for one wallet. Each other wallet keeps a "damaged" line that refuses its payments as the
-    // damaged file did, until its own clear drops that line alone. While another wallet may be unread, the damaged file stays.
-    @Test
-    fun theClearOfADamagedFileLeavesADamagedLineForEachOtherWallet() {
+    fun theClearOfADamagedFileFreesThatWalletAloneAndEachOtherNeedsItsOwnClearOnce() {
         val bump = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT + 60, OTHER_SIGNED_HEX, listOf(SIGNED_TXID))
         for ((case, file) in damagedFiles()) {
             val payments = PendingPayments(file)
-            assertFalse(payments.settle(TEST_CHECK, DamagedGuard, others = null), "while another wallet may be unread, $case")
-            assertEquals(DamagedGuard, payments.of(TEST_CHECK), case)
-            assertTrue(payments.settle(TEST_CHECK, DamagedGuard, others = listOf(OTHER_CHECK, THIRD_CHECK)), case)
-            assertEquals("$OTHER_CHECK damaged\n$THIRD_CHECK damaged\n", file.text, case)
+            assertTrue(payments.settle(TEST_CHECK, send), "a payment's settle finds no line of its own, $case")
+            assertEquals(DamagedGuard, payments.of(TEST_CHECK), "and leaves the damaged file, $case")
+
+            assertTrue(payments.settle(TEST_CHECK, DamagedGuard), case)
             assertNull(payments.of(TEST_CHECK), "the wallet that cleared it, $case")
+            assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed), "that wallet pays again, $case")
             assertEquals(DamagedGuard, payments.of(OTHER_CHECK), case)
             assertEquals(Claim.Damaged, payments.claim(OTHER_CHECK, send), case)
             assertEquals(DamagedGuard, assertIs<Swap.Changed>(payments.swap(OTHER_CHECK, signed, bump), case).now)
             assertNull(payments.repost(OTHER_CHECK, signed) { fail(case) }, case)
-            assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed), "the wallet that cleared it pays again, $case")
+
             assertTrue(payments.settle(OTHER_CHECK, DamagedGuard), case)
-            assertEquals("$THIRD_CHECK damaged\n$TEST_CHECK $SIGNED_TXID $SENT_AT $SIGNED_HEX\n", file.text, "only that wallet's line goes, $case")
-            assertTrue(payments.settle(THIRD_CHECK, DamagedGuard), case)
+            assertEquals(signed, payments.of(TEST_CHECK), "the first wallet's payment outlives the other's clear, $case")
+            assertEquals(Claim.Written, payments.claim(OTHER_CHECK, send), case)
+            assertTrue(payments.settle(OTHER_CHECK, send), case)
             assertTrue(payments.settle(TEST_CHECK, signed), case)
-            assertNull(file.text, "the file once no line is left, $case")
+            val later = PendingPayments(file)
+            assertNull(later.of(TEST_CHECK), "one clear is enough, $case")
+            assertNull(later.of(OTHER_CHECK), "one clear is enough, $case")
+            assertEquals(DamagedGuard, later.of(THIRD_CHECK), "a wallet that comes to the phone once every payment settled, $case")
+        }
+    }
+
+    // The bytes on the phone, because the next build must read them and an earlier one must find them damaged.
+    @Test
+    fun theFileAClearLeavesNamesTheDamageFirstThenTheClearedWalletsThenTheGuards() {
+        val file = FakePlainFile().apply { text = "garbage\n" }
+        val payments = PendingPayments(file)
+        assertTrue(payments.settle(TEST_CHECK, DamagedGuard))
+        assertEquals("* damaged\n$TEST_CHECK cleared\n", file.text)
+        assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed))
+        assertTrue(payments.settle(OTHER_CHECK, DamagedGuard))
+        assertEquals("* damaged\n$TEST_CHECK cleared\n$OTHER_CHECK cleared\n$TEST_CHECK $SIGNED_TXID $SENT_AT $SIGNED_HEX\n", file.text)
+    }
+
+    // A cut at a line's end leaves text that reads, so the mark has to stop every wallet by itself.
+    @Test
+    fun theMarkAloneStopsEveryWallet() {
+        val payments = PendingPayments(FakePlainFile().apply { text = "* damaged\n" })
+        for (wallet in listOf(TEST_CHECK, OTHER_CHECK)) {
+            assertEquals(DamagedGuard, payments.of(wallet))
+            assertEquals(Claim.Damaged, payments.claim(wallet, send))
+        }
+    }
+
+    @Test
+    fun aFileDamagedAgainStopsTheWalletsThatClearedItBeforeToo() {
+        for ((case, again) in damagedFiles()) {
+            val file = FakePlainFile().apply { text = "garbage\n" }
+            val payments = PendingPayments(file)
+            for (wallet in listOf(TEST_CHECK, OTHER_CHECK)) assertTrue(payments.settle(wallet, DamagedGuard))
+            assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed))
+            file.text = again.text
+            file.unreadable = again.unreadable
+            assertTrue(payments.settle(OTHER_CHECK, DamagedGuard), case)
+            assertNull(payments.of(OTHER_CHECK), case)
+            assertEquals(DamagedGuard, payments.of(TEST_CHECK), "the clear before spoke for the damage before, $case")
+            assertEquals(Claim.Damaged, payments.claim(TEST_CHECK, send), case)
+        }
+    }
+
+    // A payment's whole life in a file that was damaged: claimed, replaced, posted again and settled, with the damage never lost.
+    @Test
+    fun noStepOfAPaymentInAFileThatWasDamagedFreesAnotherWallet() {
+        val file = FakePlainFile().apply { text = "garbage\n" }
+        val payments = PendingPayments(file)
+        fun step(name: String, wallet: SingleSigWallet.Unsettled?) {
+            assertEquals(wallet, PendingPayments(file).of(TEST_CHECK), name)
+            assertEquals(Claim.Damaged, PendingPayments(file).claim(OTHER_CHECK, send), "another wallet, $name")
+        }
+        assertTrue(payments.settle(TEST_CHECK, DamagedGuard))
+        step("cleared", null)
+        assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed))
+        step("claimed", signed)
+        assertIs<Claim.Taken>(payments.claim(TEST_CHECK, send), "a second payment")
+        val cancel = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT + 60, OTHER_SIGNED_HEX, listOf(SIGNED_TXID), holdsCancel = true)
+        assertEquals(Swap.Written, payments.swap(TEST_CHECK, signed, cancel))
+        step("replaced", cancel)
+        assertEquals(OTHER_SIGNED_HEX, payments.repost(TEST_CHECK, cancel) { hex -> hex.also { assertFalse(payments.settle(TEST_CHECK, cancel)) } })
+        step("posted again", cancel)
+        assertTrue(payments.settle(TEST_CHECK, signed), "a late settle of the payment it replaced")
+        step("settled late", cancel)
+        file.failWrite = true
+        assertFalse(payments.settle(TEST_CHECK, cancel))
+        step("a settle whose write failed", cancel)
+        file.failWrite = false
+        assertTrue(payments.settle(TEST_CHECK, cancel))
+        step("settled", null)
+    }
+
+    // The bytes on the phone. Builds from issue #119 on read a cleared wallet's payment beside its "cleared" line.
+    @Test
+    fun aClearOfTheDamageKeepsTheWalletsOwnPaymentAndMarksItOnce() {
+        val bump = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT + 60, OTHER_SIGNED_HEX, listOf(SIGNED_TXID))
+        for (held in listOf(send, signed, bump, bump.copy(holdsCancel = true))) {
+            val file = FakePlainFile().apply { text = "garbage\n" }
+            assertTrue(PendingPayments(file).keptForErase(TEST_CHECK, held))
+            val line = file.text!!.removePrefix("* damaged\n")
+            assertTrue(PendingPayments(file).settle(OTHER_CHECK, DamagedGuard), "another wallet's clear")
+            assertEquals("* damaged\n$OTHER_CHECK cleared\n$line", file.text)
+            assertTrue(PendingPayments(file).settle(TEST_CHECK, DamagedGuard))
+            assertEquals("* damaged\n$OTHER_CHECK cleared\n$TEST_CHECK cleared\n$line", file.text)
+            assertEquals(held, PendingPayments(file).of(TEST_CHECK), "it reads back the same")
+            val writes = file.writes
+            assertTrue(PendingPayments(file).settle(TEST_CHECK, DamagedGuard), "a repeat")
+            assertEquals(writes, file.writes, "a repeat writes nothing")
+            assertTrue(PendingPayments(file).settle(TEST_CHECK, held))
+            assertNull(PendingPayments(file).of(TEST_CHECK), "the damage does not come back")
+            assertEquals(DamagedGuard, PendingPayments(file).of("aabb0009"), "every other wallet still stops")
+        }
+    }
+
+    @Test
+    fun aLateClearOfTheDamageChangesNothingInAFileThatWasNeverDamaged() {
+        val file = FakePlainFile()
+        assertEquals(Claim.Written, PendingPayments(file).claim(TEST_CHECK, signed))
+        val before = file.text
+        for (wallet in listOf(TEST_CHECK, OTHER_CHECK)) assertTrue(PendingPayments(file).settle(wallet, DamagedGuard))
+        assertEquals(before to 1, file.text to file.writes)
+    }
+
+    @Test
+    fun aFailedClearInAFileThatWasDamagedKeepsThatWalletStoppedAndTheOthersPayments() {
+        val file = FakePlainFile().apply { text = "garbage\n" }
+        val payments = PendingPayments(file)
+        assertTrue(payments.settle(TEST_CHECK, DamagedGuard))
+        assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed))
+        file.failWrite = true
+        assertFalse(payments.settle(OTHER_CHECK, DamagedGuard))
+        assertEquals(DamagedGuard, payments.of(OTHER_CHECK))
+        assertEquals(signed, payments.of(TEST_CHECK))
+        file.failWrite = false
+        assertTrue(payments.settle(OTHER_CHECK, DamagedGuard))
+        assertNull(payments.of(OTHER_CHECK))
+        assertEquals(signed, payments.of(TEST_CHECK))
+    }
+
+    // An older record's payment is the one the damage may have hidden, so the file takes it for a wallet whose user cleared nothing yet.
+    @Test
+    fun anOlderRecordsPaymentMovesIntoAFileThatWasDamagedAndTheWalletIsDamagedAgainOnceItSettlesUnlessItsUserClearedThat() {
+        for (clearedFirst in listOf(false, true)) for ((name, file) in damagedFiles()) {
+            val case = "$name, clearedFirst=$clearedFirst"
+            val payments = PendingPayments(file)
+            assertFalse(payments.moved(TEST_CHECK, send), "a damaged file takes nothing, $case")
+            assertTrue(payments.settle(OTHER_CHECK, DamagedGuard), case)
+            file.failWrite = true
+            assertFalse(payments.moved(TEST_CHECK, send), "a write that failed, $case")
+            assertEquals(DamagedGuard, payments.of(TEST_CHECK), case)
+            file.failWrite = false
+            assertTrue(payments.moved(TEST_CHECK, send), case)
+            assertTrue(payments.moved(TEST_CHECK, send), "again, as after a save that failed, $case")
+            assertFalse(payments.moved(TEST_CHECK, signed), "another payment of the wallet, $case")
+            assertEquals(send, payments.of(TEST_CHECK), case)
+            assertEquals(send, assertIs<Claim.Taken>(payments.claim(TEST_CHECK, signed), case).earlier)
+            if (clearedFirst) {
+                assertTrue(payments.settle(TEST_CHECK, DamagedGuard), "a late clear of the damage, $case")
+                assertEquals(send, payments.of(TEST_CHECK), "leaves the payment, $case")
+            }
+            assertTrue(payments.settle(TEST_CHECK, send), case)
+            if (!clearedFirst) {
+                assertEquals(DamagedGuard, payments.of(TEST_CHECK), case)
+                assertEquals(Claim.Damaged, payments.claim(TEST_CHECK, signed), case)
+                assertTrue(payments.settle(TEST_CHECK, DamagedGuard), case)
+            }
+            assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed), case)
+        }
+    }
+
+    // What the build before issue #119 wrote: a "damaged" line for each wallet it knew of, and nothing for the rest.
+    @Test
+    fun theDamagedLinesAnEarlierBuildWroteStillStopTheirWalletsAlone() {
+        val file = FakePlainFile().apply { text = "$TEST_CHECK damaged\n$OTHER_CHECK damaged\n$THIRD_CHECK $SIGNED_TXID $SENT_AT $SIGNED_HEX\n" }
+        val payments = PendingPayments(file)
+        assertEquals(DamagedGuard, payments.of(TEST_CHECK))
+        assertEquals(Claim.Damaged, payments.claim(TEST_CHECK, send))
+        assertFalse(payments.moved(TEST_CHECK, send), "a line of its own that says damaged")
+        assertEquals(signed, payments.of(THIRD_CHECK))
+        assertNull(payments.of("77777777"), "a wallet with no line")
+        assertTrue(payments.settle(TEST_CHECK, DamagedGuard))
+        assertNull(payments.of(TEST_CHECK))
+        assertEquals(DamagedGuard, payments.of(OTHER_CHECK), "the other line stays")
+        assertTrue(payments.settle(OTHER_CHECK, DamagedGuard))
+        assertTrue(payments.settle(THIRD_CHECK, signed))
+        assertNull(file.text, "the file once no line is left")
+    }
+
+    @Test
+    fun aPhoneWhoseFileWasNeverDamagedKeepsNothingOnceItsPaymentsSettle() {
+        val file = FakePlainFile()
+        val payments = PendingPayments(file)
+        assertTrue(payments.settle(TEST_CHECK, DamagedGuard), "a clear with nothing to clear")
+        assertTrue(payments.settle(TEST_CHECK, send), "a settle with nothing to settle")
+        assertEquals(0, file.writes)
+        assertEquals(Claim.Written, payments.claim(TEST_CHECK, signed))
+        assertNull(payments.of(OTHER_CHECK))
+        assertTrue(payments.settle(TEST_CHECK, DamagedGuard), "a late clear of a damage that is gone")
+        assertEquals("$TEST_CHECK $SIGNED_TXID $SENT_AT $SIGNED_HEX\n", file.text)
+        assertTrue(payments.settle(TEST_CHECK, signed))
+        assertNull(file.text, "no file stays")
+    }
+
+    @Test
+    fun aKeyThatIsNoFingerprintNeverPaysAndFreesNoOtherWallet() {
+        for (key in listOf("", "*", TEST_CHECK.uppercase(), TEST_CHECK.drop(1), "${TEST_CHECK}0", "0a1b 3d4", "zzzzzzzz")) {
+            for ((case, file) in listOf("a new file" to FakePlainFile()) + damagedFiles()) {
+                val payments = PendingPayments(file)
+                val before = payments.of(OTHER_CHECK)
+                assertTrue(payments.claim(key, send) != Claim.Written, "'$key', $case")
+                assertFalse(payments.moved(key, send), "'$key', $case")
+                payments.settle(key, DamagedGuard)
+                assertTrue(payments.claim(key, send) != Claim.Written, "'$key' after its clear, $case")
+                assertEquals(before, payments.of(OTHER_CHECK), "another wallet after the clear of '$key', $case")
+            }
         }
     }
 
