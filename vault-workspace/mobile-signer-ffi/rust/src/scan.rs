@@ -164,18 +164,23 @@ impl ChainScan {
     /// and a reorg that undoes a lower payment whose coin was spent shows only at the next full pass; close them if a
     /// wallet is seen paid past a restore's reach.
     pub(crate) fn issued(&self) -> u32 {
-        self.issued_above(self.frontier())
+        self.issued_above(self.frontier(), 0)
     }
 
-    /// `issued` with the index the scan file holds taken as proven, for a receive address picked while no source answers,
-    /// so a wallet used past `GAP` indices is not sent back to an address it used. A file the app wrote is trusted here and
-    /// nowhere else. shortcut: a file edited to name a higher index hands out an address past a restore's reach; keep the
+    /// `issued` for a receive address picked with no whole read of the chain behind it, as when no source answers or a
+    /// sync was cut short. The index the scan file holds is taken as proven, and `handed_out`, what the wallet showed
+    /// last, is a floor, so a chain read in part never sends the wallet back to an address it used. Only the gap the
+    /// source answered in full goes below that floor, because no restore crosses it. A file the app wrote is trusted
+    /// here and nowhere else. shortcut: a file edited to name a higher index hands out an address past a restore's reach; keep the
     /// index somewhere the app can authenticate if the scan folder is ever reachable by another app.
-    pub(crate) fn issued_offline(&self) -> u32 {
-        self.issued_above(self.proof.map_or(0, |proof| proof.index() + 1))
+    pub(crate) fn issued_unread(&self, handed_out: Option<u32>) -> u32 {
+        self.issued_above(
+            self.proof.map_or(0, |proof| proof.index() + 1),
+            handed_out.unwrap_or(0),
+        )
     }
 
-    fn issued_above(&self, frontier: u32) -> u32 {
+    fn issued_above(&self, frontier: u32, floor: u32) -> u32 {
         let after_last_use = self
             .seen
             .iter()
@@ -194,6 +199,7 @@ impl ChainScan {
         after_last_use
             .max(frontier)
             .min(frontier + GAP - 1)
+            .max(floor)
             .min(cap)
     }
 }
