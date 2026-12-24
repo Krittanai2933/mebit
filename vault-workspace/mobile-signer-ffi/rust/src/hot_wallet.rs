@@ -14234,6 +14234,159 @@ pub(crate) mod tests {
         assert_eq!(fake.requests(), before, "no request");
     }
 
+    // Home's read of a wallet holds its lock for the whole read. Review asks whose the address is for two figures alone, so it must
+    // not wait for that read, as `ScanStore::change_proof` does not.
+    #[test]
+    fn whose_an_address_is_never_waits_for_a_sync_in_progress() {
+        use crate::script::tests::one_key;
+        let wallet =
+            Described::parse_on(&one_key(AddressType::NativeSegwit), KeyNetwork::Test).unwrap();
+        let store = ScanStore::default();
+        let held = store.wallet(&wallet.id());
+        let (answer, answered) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let sync = held.lock().unwrap();
+            let (wallet, store) = (&wallet, &store);
+            scope.spawn(move || {
+                let own = owns(wallet, KeyNetwork::Test, &addr(Chain::External, 0), store);
+                let _ = answer.send(own.unwrap());
+            });
+            let own = answered.recv_timeout(Duration::from_secs(5));
+            drop(sync);
+            assert_eq!(own, Ok(true), "no answer while the sync runs");
+        });
+    }
+
+    // A restart reads the scan from its file, which proves nothing yet, and Review may ask before a sync did.
+    #[test]
+    fn a_wallet_read_from_its_file_owns_what_its_last_scan_asked_before_any_sync() {
+        use crate::script::tests::{WithMulti, at, one_key};
+        let one = one_key(AddressType::NativeSegwit);
+        let mut fake = Fake::new();
+        for i in 0..=30 {
+            fake.touch(&addr(Chain::External, i));
+        }
+        let folder = Folder::new("owns-restart");
+        let restarted = || {
+            let store = ScanStore::default();
+            store.use_dir(folder.0.clone());
+            store
+        };
+        described_snapshot(
+            &EsploraSource(&WithMulti(&fake)),
+            &one,
+            KeyNetwork::Test,
+            &|| fake.now(),
+            &restarted(),
+        )
+        .unwrap();
+
+        let store = restarted();
+        let wallet = Described::parse_on(&one, KeyNetwork::Test).unwrap();
+        let handed_out = last_receive(&wallet, &store).unwrap();
+        assert_eq!(handed_out, addr(Chain::External, 31));
+        for (address, own) in [
+            (addr(Chain::External, 25), true),
+            (handed_out, true),
+            (addr(Chain::External, 30 + GAP), true),
+            (addr(Chain::External, 31 + GAP), false),
+            (addr(Chain::Internal, GAP - 1), true),
+            (addr(Chain::Internal, GAP), false),
+        ] {
+            assert_eq!(owned(&one, &address, &store), own, "{address}");
+        }
+
+        // A damaged file that names an index near the last one there is must not have Review derive its way there.
+        let file = folder.0.join(&folder.files()[0]);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let damaged = text.replacen("\"proof\":30", "\"proof\":2147483000", 1);
+        assert_ne!(damaged, text);
+        std::fs::write(&file, damaged).unwrap();
+        let store = restarted();
+        let read = store.wallet(&wallet.id()).lock().unwrap().scan.clone();
+        assert_eq!(
+            read.chains[0].proof.map(|proof| proof.index()),
+            Some(2_147_483_000),
+            "the file was read"
+        );
+        assert_eq!(store.asked(&wallet.id()), [31 + GAP, GAP]);
+        assert!(owned(
+            &one,
+            &at(&one, Chain::External, 25).to_string(),
+            &store
+        ));
+        assert!(!owned(&one, SOMEONE, &store));
+    }
+
+    // Receive never hands out an index a complete sync did not ask, not even when payments still in the mempool fill the
+    // window past the last proven one, nor once a reorg caps it.
+    #[test]
+    fn a_wallet_owns_the_address_receive_hands_out_whatever_a_complete_sync_saw() {
+        use crate::script::tests::{WithMulti, one_key};
+        let one = one_key(AddressType::NativeSegwit);
+        let wallet = Described::parse_on(&one, KeyNetwork::Test).unwrap();
+        // The indices paid and confirmed, those paid and not confirmed, and the index Receive then shows.
+        for (paid, pending, shown) in [
+            (0..0, 0..0, 0),
+            (0..0, 0..GAP, GAP - 1),
+            (0..25, 0..0, 25),
+            (0..25, 25..60, 24 + GAP),
+            (30..31, 0..0, GAP - 1),
+        ] {
+            let mut fake = Fake::new();
+            for i in paid.clone() {
+                fake.touch(&addr(Chain::External, i));
+            }
+            for i in pending.clone() {
+                fake.fund_unconfirmed(&addr(Chain::External, i), 1_000, '1');
+            }
+            if paid.start > 0 {
+                // An index past the first window is reached only through a scan that proved it before.
+                let entry = fake.store.wallet(&wallet.id());
+                let proof = Proof::Stored(paid.start);
+                entry.lock().unwrap().scan.chains[0].proof = Some(proof);
+            }
+            let case = format!("{paid:?} confirmed, {pending:?} pending");
+            let source = WithMulti(&fake);
+            let synced = wallet
+                .synced(
+                    &EsploraSource(&source),
+                    KeyNetwork::Test,
+                    &|| fake.now(),
+                    &fake.store,
+                )
+                .unwrap();
+            complete(synced).unwrap();
+            let handed_out = last_receive(&wallet, &fake.store).unwrap();
+            assert_eq!(handed_out, addr(Chain::External, shown), "{case}");
+            assert!(owned(&one, &handed_out, &fake.store), "{case}");
+        }
+    }
+
+    // A sync that a dead link cut short keeps the windows it finished, and the wallet owns those and its first `GAP`.
+    #[test]
+    fn a_wallet_owns_what_a_sync_cut_short_had_asked() {
+        use crate::script::tests::{WithMulti, one_key};
+        let one = one_key(AddressType::NativeSegwit);
+        for (dead, end) in [(3, GAP), (25, GAP), (45, 2 * GAP)] {
+            let mut fake = Fake::new();
+            for i in 0..=30 {
+                fake.touch(&addr(Chain::External, i));
+            }
+            fake.failing.insert(addr(Chain::External, dead));
+            let cut = described_snapshot(
+                &EsploraSource(&WithMulti(&fake)),
+                &one,
+                KeyNetwork::Test,
+                &|| fake.now(),
+                &fake.store,
+            );
+            assert!(cut.is_err());
+            assert!(owned(&one, &addr(Chain::External, end - 1), &fake.store));
+            assert!(!owned(&one, &addr(Chain::External, end), &fake.store));
+        }
+    }
+
     // A draft to an address the wallet owns, its own change address included, is one payment of the amount typed like any
     // other, so what leaves is its fee and Review can name the address, the amount and the fee.
     #[test]

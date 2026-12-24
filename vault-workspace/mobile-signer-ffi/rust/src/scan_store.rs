@@ -561,10 +561,12 @@ pub(crate) mod tests {
         let other = store.wallet(&[9; 32]);
         store.save(&[9; 32], &other, &scan());
         assert_eq!(folder.files().len(), 2);
+        assert_eq!((store.asked(&ID), store.change_proof(&ID)), ([4, 0], None));
         store.forget();
         assert!(folder.files().is_empty(), "{:?}", folder.files());
         store.save(&ID, &entry, &scan());
         assert!(folder.files().is_empty(), "{:?}", folder.files());
+        assert_eq!(store.asked(&ID), [0, 0], "nor to what the store answers");
         assert_eq!(
             store.wallet(&ID).lock().unwrap().scan,
             WalletScan::default()
