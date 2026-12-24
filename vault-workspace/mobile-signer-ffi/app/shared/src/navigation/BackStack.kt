@@ -62,6 +62,16 @@ internal fun stackAfterSent(stack: List<Stop>, slip: MovieRoute): List<Stop> = s
 internal fun stackBeforePayment(stack: List<Stop>, slip: MovieRoute): List<Stop> =
     stack.dropLastWhile { it.route in PaymentScreens.getValue(slip) }.ifEmpty { listOf(Stop(MovieRoute.VaultList, stack.last().place)) }
 
+/**
+ * Pure. Back from hardware Sign on top of [stack]. A repost there that is out empties the draft, so a Review with nothing [drafted] is
+ * skipped for where the payment began. The debug catalog can open Sign over another screen, and Back returns to that one.
+ */
+internal fun stackBehindSign(stack: List<Stop>, drafted: Boolean): List<Stop> = when {
+    stack.size == 1 -> stack
+    !drafted && stack[stack.lastIndex - 1].route == MovieRoute.HardwareReview -> stackBeforePayment(stack, MovieRoute.HardwareSent)
+    else -> stack.dropLast(1)
+}
+
 /** Pure. The slip's way to its wallet's [home]: Back when that Home is right under it, else that Home on top. */
 internal fun stackAfterSlipHome(stack: List<Stop>, home: MovieRoute): List<Stop> {
     val stop = stopFor(stack.last(), home)

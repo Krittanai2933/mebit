@@ -1426,10 +1426,7 @@ internal fun MebitNavHost(
                             draft = hardware.sendDraft(w),
                             confirmRepost = confirmRepost,
                             onSent = { land(stackAfterSent(backStack, MovieRoute.HardwareSent)) },
-                            // A repost here that is out emptied the draft, so Review has no payment to go back to.
-                            onBack = onBack?.let { back ->
-                                { if (hardware.sendDraft(w).destination.isEmpty()) land(stackBeforePayment(backStack, MovieRoute.HardwareSent)) else back() }
-                            },
+                            onBack = onBack?.let { { land(stackBehindSign(backStack, drafted = hardware.sendDraft(w).destination.isNotEmpty())) } },
                             onOpenCatalog = openCatalog,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
