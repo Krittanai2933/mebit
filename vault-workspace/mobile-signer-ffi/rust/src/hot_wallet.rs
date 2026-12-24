@@ -401,7 +401,7 @@ fn sync_scan(
     {
         return Ok(Synced {
             scan: entry.scan.clone(),
-            receive: entry.receive_unread(),
+            receive: entry.scan.receive_unread(),
             balances: entry.balances.clone(),
             status: last.status.clone(),
             spent: store.spent(clock()),
@@ -411,6 +411,8 @@ fn sync_scan(
     let started = clock();
     let entry = &mut *entry;
     let scan = &mut entry.scan;
+    // Before anything the scan knows is cleared.
+    scan.handed_out = Some(scan.receive_unread());
     let start_full = match scan.full {
         None => true,
         Some(FullPass::Running(_)) => false,
@@ -479,6 +481,12 @@ fn sync_scan(
         scan.full = None;
         entry.round = None;
     }
+    // Only a whole read may take the address back, as after a reorg. Any other end knows only a part of what was used.
+    let receive = match pass {
+        Ok(ScanStatus::Complete) => scan.chains[Chain::External as usize].issued(),
+        _ => scan.receive_unread(),
+    };
+    scan.handed_out = Some(receive);
     store.save(&id, &held, scan);
     entry.last = None;
     let last = Last {
@@ -487,12 +495,6 @@ fn sync_scan(
         status: pass?,
     };
     entry.last = Some(last.clone());
-    // Only a whole read may take the address back, as after a reorg. One cut short knows only a part of what was used.
-    let receive = match last.status {
-        ScanStatus::Complete => entry.scan.chains[Chain::External as usize].issued(),
-        ScanStatus::Continuing(_) | ScanStatus::Unverified(_) => entry.receive_unread(),
-    };
-    entry.handed_out = Some(receive);
     Ok(Synced {
         scan: entry.scan.clone(),
         receive,
@@ -997,6 +999,7 @@ fn last_receive(
     let index = held
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+        .scan
         .receive_unread();
     Ok(wallet.address(Chain::External, index)?.to_string())
 }

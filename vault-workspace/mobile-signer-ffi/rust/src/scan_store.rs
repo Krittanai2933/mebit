@@ -33,6 +33,17 @@ pub(crate) struct WalletScan {
     /// The last full pass, which asks every index again from 0. None before the first sync, whose discovery is
     /// the first full pass, and after a host lied, so the next sync starts one.
     pub(crate) full: Option<FullPass>,
+    /// The receive index the wallet handed out last. A sync clears `seen` for a full pass before any host answers, and
+    /// `seen` alone knows a payment no block holds yet, so this keeps the address past it until a whole read. None before
+    /// the first sync, and in the file of a build that did not keep it.
+    pub(crate) handed_out: Option<u32>,
+}
+
+impl WalletScan {
+    /// The receive index the wallet shows with no whole read behind it, by `ChainScan::issued_unread`.
+    pub(crate) fn receive_unread(&self) -> u32 {
+        self.chains[Chain::External as usize].issued_unread(self.handed_out)
+    }
 }
 
 /// When the last full pass started, in Unix seconds, and whether it ended.
@@ -59,16 +70,6 @@ pub(crate) struct Entry {
     pub(crate) holdings: Vec<(usize, usize, u64)>,
     /// What the last sync found, while a call may still share it.
     pub(crate) last: Option<Last>,
-    /// The receive index the last sync that answered handed out. A sync that fails or is cut short can clear `seen` for a full
-    /// pass, and this keeps the address it would have lost.
-    pub(crate) handed_out: Option<u32>,
-}
-
-impl Entry {
-    /// The receive index the wallet shows with no whole read behind it, by `ChainScan::issued_unread`.
-    pub(crate) fn receive_unread(&self) -> u32 {
-        self.scan.chains[Chain::External as usize].issued_unread(self.handed_out)
-    }
 }
 
 /// A round of syncs in progress.
@@ -379,6 +380,7 @@ fn encode(id: &WalletId, scan: &WalletScan) -> String {
         "version": VERSION,
         "wallet": hex(id),
         "full": full,
+        "handedOut": scan.handed_out,
         "chains": [chain(&scan.chains[0]), chain(&scan.chains[1])],
     })
     .to_string()
@@ -432,6 +434,10 @@ fn decode(id: &WalletId, text: &str) -> Option<WalletScan> {
     Some(WalletScan {
         chains: [chain(receive)?, chain(change)?],
         full,
+        handed_out: file["handedOut"]
+            .as_u64()
+            .filter(|index| *index < 1 << 31)
+            .map(|index| index as u32),
     })
 }
 
