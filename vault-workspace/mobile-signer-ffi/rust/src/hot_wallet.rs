@@ -272,6 +272,8 @@ pub(crate) struct Wallet<K = OwnKey> {
     keys: [Vec<K>; 2],
     balances: [Vec<u64>; 2],
     status: ScanStatus,
+    /// The coins this app's payments spent, by `ScanStore::spent`, which the source may still list.
+    spent: HashSet<OutPoint>,
 }
 
 impl<K: Owner> Wallet<K> {
@@ -349,6 +351,7 @@ struct Synced {
     scan: WalletScan,
     balances: [Vec<u64>; 2],
     status: ScanStatus,
+    spent: HashSet<OutPoint>,
 }
 
 /// The wallet as `store` and `source` give it, by one of three syncs:
@@ -391,6 +394,7 @@ fn sync_scan(
             scan: entry.scan.clone(),
             balances: entry.balances.clone(),
             status: last.status.clone(),
+            spent: store.spent(clock()),
         });
     }
     let epoch = store.epoch();
@@ -478,6 +482,7 @@ fn sync_scan(
         scan: entry.scan.clone(),
         balances: entry.balances.clone(),
         status: last.status,
+        spent: store.spent(clock()),
     })
 }
 
@@ -559,6 +564,7 @@ fn wallet_of<K>(
         scans: synced.scan.chains,
         balances: synced.balances,
         status: synced.status,
+        spent: synced.spent,
     })
 }
 
@@ -1179,6 +1185,8 @@ pub(crate) fn described_history(
     history_by(
         source,
         &complete(wallet.synced(source, network, clock, store)?)?,
+        clock,
+        store,
     )
 }
 
@@ -1208,26 +1216,31 @@ fn history_of(
         }
         .synced(source, clock, store)?,
     )?;
-    history_by(source, &wallet)
+    history_by(source, &wallet, clock, store)
 }
 
 /// `history_of`'s rows for `wallet`, whose scan is complete.
 pub(crate) fn history_by<K: Owner>(
     source: &dyn ChainSource,
     wallet: &Wallet<K>,
+    clock: &dyn Fn() -> SystemTime,
+    store: &ScanStore,
 ) -> Result<Vec<HotTx>, MobileSignerError> {
     let used: Vec<&Address> = wallet.used().map(|(_, k)| k.address()).collect();
-    history_over(source, &used, &wallet.addresses())
+    history_over(source, &used, &wallet.addresses(), clock, store)
 }
 
 /// The latest transactions of the `used` addresses, each once and read against `own`, every address the wallet counts:
 /// the mempool first, then confirmed transactions newest first. No request when nothing is used, else one page per used
 /// address, the tip and `forget_lost_blocks`'s looks. The tail a one-key wallet and a several-key wallet share, so both
-/// net and order by one rule.
+/// net and order by one rule. The coins of `own` that a recent one spends are recorded as spent, because the server
+/// that lists coins may lag behind the one that listed the payment, and the app stops guarding a payment it sees here.
 fn history_over(
     source: &dyn ChainSource,
     used: &[&Address],
     own: &[String],
+    clock: &dyn Fn() -> SystemTime,
+    store: &ScanStore,
 ) -> Result<Vec<HotTx>, MobileSignerError> {
     if used.is_empty() {
         return Ok(Vec::new());
@@ -1235,7 +1248,22 @@ fn history_over(
     let (mut pages, tip) = source.history(used)?;
     forget_lost_blocks(source, pages.iter_mut().flatten(), tip);
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
+    let recent = pages.iter().flatten().filter(|tx| {
+        tx.confirmed
+            .as_ref()
+            .is_none_or(|block| tip.saturating_sub(block.height) < BELIEVED_DEPTH)
+    });
+    store.record_spent(recent.flat_map(|tx| own_coins(tx, &own)), clock());
     merge_history(&pages, tip, &own)
+}
+
+/// The coins of the addresses `own` that `tx` spends, as far as the source named them.
+fn own_coins<'a>(tx: &'a TxView, own: &'a [&str]) -> impl Iterator<Item = OutPoint> + 'a {
+    tx.inputs.iter().filter_map(|input| {
+        let address = input.prevout.as_ref()?.address.as_deref()?;
+        own.contains(&address)
+            .then_some(OutPoint::new(input.prev_txid?, input.prev_vout?))
+    })
 }
 
 /// How many confirmations a block needs before the source's word that it holds a transaction is believed without a look.
@@ -1784,19 +1812,32 @@ pub fn hot_broadcast(
     txid: String,
 ) -> Result<HotSendResult, MobileSignerError> {
     check_network(network)?;
-    broadcast_via(source_of(network), &hex, &txid, &SCAN_STORE)
+    broadcast_via(
+        source_of(network),
+        &hex,
+        &txid,
+        &SystemTime::now,
+        &SCAN_STORE,
+    )
 }
 
 /// `source`'s broadcast. Once the payment is out, or may be, every wallet's picture is stale (the call
 /// does not know which wallet paid), so the next call makes a routine sync, which asks the coins spent and
-/// the change address. A refusal posted nothing.
+/// the change address. A refusal posted nothing. Only a payment the source took has its coins recorded as spent. One that
+/// only may be out must share its coins with the next, so that at most one of the two can ever pay, until a history lists it.
 fn broadcast_via(
     source: &dyn ChainSource,
     hex: &str,
     txid: &str,
+    clock: &dyn Fn() -> SystemTime,
     store: &ScanStore,
 ) -> Result<HotSendResult, MobileSignerError> {
     let result = source.broadcast(hex, txid);
+    if result.is_ok()
+        && let Ok(payment) = deserialize_hex::<Transaction>(hex)
+    {
+        store.record_spent(payment.input.iter().map(|i| i.previous_output), clock());
+    }
     if matches!(result, Ok(_) | Err(MobileSignerError::BroadcastUnknown(_))) {
         store.mark_paid();
     }
@@ -2002,22 +2043,26 @@ pub(crate) fn spendable_coins<'w, K: Owner>(
         wallet.funded().map(|(c, k)| (c, k, k.address())).collect();
     let own = wallet.addresses();
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
-    spendable_among(source, &owners, &own)
+    spendable_among(source, &owners, &own, &wallet.spent)
 }
 
 /// `spendable_coins`' rule over `owners`, each a funded address with its chain and whoever owns its coins, and `own`, every
-/// address of the wallet, which own change must spend from. The one rule for a one-key wallet and a several-key wallet.
+/// address of the wallet, which own change must spend from, leaving out the coins in `spent`. The one rule for a one-key
+/// wallet and a several-key wallet.
 fn spendable_among<'o, K>(
     source: &dyn ChainSource,
     owners: &[(Chain, &'o K, &Address)],
     own: &[&str],
+    spent: &HashSet<OutPoint>,
 ) -> Result<(Coins<'o, K>, u64), MobileSignerError> {
     let addresses: Vec<&Address> = owners.iter().map(|(_, _, a)| *a).collect();
     let lists = source.utxos(&addresses)?;
     let mut listed: Vec<(Utxo, &K, Chain)> = Vec::new();
     for ((chain, owner, _), list) in owners.iter().zip(lists) {
         for utxo in list {
-            listed.push((utxo, *owner, *chain));
+            if !spent.contains(&OutPoint::new(utxo.txid, utxo.vout)) {
+                listed.push((utxo, *owner, *chain));
+            }
         }
     }
     let own_change = own_change_transactions(source, own, &listed)?;
@@ -2696,7 +2741,9 @@ fn signed_replacement(
     check_rate(rate_sat_vb)?;
     check_network(wallet.network)?;
     let own_spend = wallet.address_type.input_weight();
-    let scanned = complete(wallet.synced(source, clock, store)?)?;
+    let mut scanned = complete(wallet.synced(source, clock, store)?)?;
+    // A replacement spends the coins of the payment it replaces, which this app may have recorded as spent.
+    scanned.spent.retain(|coin| !spent.contains(coin));
     // Every address of the change chain the scan derived, which is where this wallet puts change.
     let own: Vec<ScriptBuf> = scanned.keys[Chain::Internal as usize]
         .iter()
@@ -3068,6 +3115,7 @@ pub(crate) mod tests {
     use bitcoin::sighash::EcdsaSighashType;
     use std::fs;
 
+    mod spent_coins;
     mod two_reads;
 
     const OWN_SPEND: InputWeightPrediction = AddressType::NativeSegwit.input_weight();
@@ -4639,6 +4687,7 @@ pub(crate) mod tests {
                 }),
                 &ready.hex,
                 &ready.txid,
+                &|| self.now(),
                 &self.store,
             )
         }
@@ -9671,7 +9720,13 @@ pub(crate) mod tests {
             post: &post,
             lookup: &lookup,
         };
-        let result = broadcast_via(&EsploraSource(&no_host), &good.hex, &good.txid, &fake.store);
+        let result = broadcast_via(
+            &EsploraSource(&no_host),
+            &good.hex,
+            &good.txid,
+            &|| fake.now(),
+            &fake.store,
+        );
         match result {
             Err(MobileSignerError::InvalidPsbtJson(m)) => {
                 assert!(m.starts_with("esplora get: no testnet4 host"), "{m}")
@@ -9685,7 +9740,13 @@ pub(crate) mod tests {
             post: &post,
             lookup: &lookup,
         };
-        let result = broadcast_via(&EsploraSource(&second), &good.hex, &good.txid, &fake.store);
+        let result = broadcast_via(
+            &EsploraSource(&second),
+            &good.hex,
+            &good.txid,
+            &|| fake.now(),
+            &fake.store,
+        );
         assert_eq!(result.unwrap().txid, good.txid);
         assert_eq!(*posted_to.lock().unwrap(), vec![HOSTS[1]]);
     }
@@ -13470,7 +13531,8 @@ pub(crate) mod tests {
 
     // The user approved the scan file on the condition that it holds no key, address or amount. A txid or a block
     // hash breaks that condition too, because any explorer turns either into the address, the amount and the
-    // wallet's history.
+    // wallet's history. This is about the scan file alone: the user approved `spent.json`, which names txids, as a second
+    // exception, and `spent_coins::the_spent_file_holds_nothing_but_coins_and_times` checks that one.
     #[test]
     fn the_scan_file_names_no_payment_address_or_amount_the_source_served() {
         let fake = three_used();

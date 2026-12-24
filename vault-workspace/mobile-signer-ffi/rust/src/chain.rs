@@ -89,6 +89,8 @@ pub(crate) struct Input {
     /// The transaction that created the coin it spends, or None when the source gave none that reads as a
     /// txid. Only a proof needs it.
     pub(crate) prev_txid: Option<Txid>,
+    /// Which output of `prev_txid` that coin is, or None when the source gave no output index.
+    pub(crate) prev_vout: Option<u32>,
     /// As the source gave it, since only the detail reads it.
     pub(crate) sequence: Option<u64>,
 }
@@ -450,6 +452,7 @@ fn tx_view(tx: &Value) -> Result<TxView, String> {
             Ok(Input {
                 prevout,
                 prev_txid: input["txid"].as_str().and_then(|txid| txid.parse().ok()),
+                prev_vout: input["vout"].as_u64().and_then(|vout| vout.try_into().ok()),
                 sequence: input["sequence"].as_u64(),
             })
         })

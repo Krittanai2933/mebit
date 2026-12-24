@@ -202,7 +202,7 @@ impl World {
 
     /// This app posts a payment and the host answers `answer`.
     fn post(&self, answer: &str) {
-        let sent = broadcast_via(self, answer, "txid", &self.fake.store);
+        let sent = broadcast_via(self, answer, "txid", &|| self.fake.now(), &self.fake.store);
         assert_eq!(sent.is_ok(), answer == SENT);
     }
 

@@ -6,14 +6,17 @@
 //! no scan writes is ignored, which costs requests and never coins. A file that parses is still outside data, so its
 //! indices back nothing until a source proves them used again, except the receive address picked while no source
 //! answers (`ChainScan::issued_offline`, docs/04-open-items.md item 116). The rules of a scan are in `crate::scan`.
+//!
+//! One more file, `SPENT_FILE`, names the coins that recent payments spent, for every wallet of the folder.
 
-use std::collections::HashMap;
-use std::fs;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fs, io};
 
+use bitcoin::OutPoint;
 use serde_json::{Value, json};
 
 use crate::scan::{ChainScan, GAP, Proof, ScanStatus, Seen};
@@ -80,6 +83,14 @@ pub(crate) struct Last {
     pub(crate) status: ScanStatus,
 }
 
+/// How long a coin that this app's payment spent is offered to no other payment, whatever the source lists. A server
+/// that has not caught up still lists it, and a second payment of it at a higher fee would replace the first, whose
+/// recipient would never be paid. After that a listed coin is free again, because the network dropped the payment.
+const SPENT_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// The spent coins in the folder `use_dir` names, so a restart inside a server's lag still knows them.
+const SPENT_FILE: &str = "spent.json";
+
 /// Every wallet's scan, each with the folder its file goes to.
 #[derive(Default)]
 pub(crate) struct ScanStore {
@@ -88,6 +99,8 @@ pub(crate) struct ScanStore {
     epoch: AtomicU64,
     /// How many payments went out from this app.
     payments: AtomicU64,
+    /// The coins that payments of this phone's wallets spent, each with when a source last took or listed the payment.
+    spent: Mutex<HashMap<OutPoint, SystemTime>>,
 }
 
 #[derive(Default)]
@@ -136,7 +149,16 @@ impl ScanStore {
     /// named when it opened, so a sync still running when the app names another network's folder saves into the
     /// wallet's own folder. One opened while no folder was named takes `dir` at its next sync.
     pub(crate) fn use_dir(&self, dir: PathBuf) {
+        let kept = fs::read_to_string(dir.join(SPENT_FILE))
+            .ok()
+            .and_then(|text| decode_spent(&text))
+            .unwrap_or_default();
         self.wallets().dir = Some(dir);
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        for (coin, at) in kept {
+            let known = spent.entry(coin).or_insert(at);
+            *known = at.max(*known);
+        }
     }
 
     /// The wallet `id`, from memory, else from its file, else as a wallet never scanned.
@@ -152,6 +174,43 @@ impl ScanStore {
 
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// A source took or listed a payment of `coins` at `now`, so `spent` names them for `SPENT_FOR`.
+    pub(crate) fn record_spent(&self, coins: impl IntoIterator<Item = OutPoint>, now: SystemTime) {
+        self.update_spent(now, |spent| {
+            spent.extend(coins.into_iter().map(|c| (c, now)))
+        });
+    }
+
+    /// The coins of payments that a source took or listed less than `SPENT_FOR` before `now`.
+    pub(crate) fn spent(&self, now: SystemTime) -> HashSet<OutPoint> {
+        self.update_spent(now, |_| ()).into_keys().collect()
+    }
+
+    /// The spent coins as of `now` after `change`, written to the folder when that differs from what was held. A time
+    /// after `now` was taken before the clock moved back, so it counts from `now`: that keeps the coin, but for no longer
+    /// than `SPENT_FOR`. A clock set an hour or more back and then right again frees a coin early. A failed write leaves
+    /// the coins in memory.
+    fn update_spent(
+        &self,
+        now: SystemTime,
+        change: impl FnOnce(&mut HashMap<OutPoint, SystemTime>),
+    ) -> HashMap<OutPoint, SystemTime> {
+        let dir = self.wallets().dir.clone();
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = spent.clone();
+        for at in spent.values_mut() {
+            *at = now.min(*at);
+        }
+        spent.retain(|_, at| now.duration_since(*at).is_ok_and(|ago| ago < SPENT_FOR));
+        change(&mut spent);
+        if let Some(dir) = dir
+            && *spent != before
+        {
+            let _ = write_file(&dir, SPENT_FILE, &encode_spent(&spent));
+        }
+        spent.clone()
     }
 
     pub(crate) fn payments(&self) -> u64 {
@@ -189,15 +248,11 @@ impl ScanStore {
         let Some(dir) = &open.dir else {
             return;
         };
-        // A temp file renamed into place, so a crash mid-write leaves the old file or the new one, never half.
-        let path = dir.join(file_name(id));
-        let temp = path.with_extension("json.tmp");
-        let _ = fs::create_dir_all(dir)
-            .and_then(|()| fs::write(&temp, encode(id, scan)))
-            .and_then(|()| fs::rename(&temp, &path));
+        let _ = write_file(dir, &file_name(id), &encode(id, scan));
     }
 
-    /// Every wallet's scan gone from memory, and every scan file gone from the folder named now, but from no other.
+    /// Every wallet's scan gone from memory, and every file gone from the folder named now, but from no other. The spent
+    /// coins stay in memory, because a wallet set up again at once could still spend one twice.
     pub(crate) fn forget(&self) {
         let mut wallets = self.wallets();
         wallets.open.clear();
@@ -214,6 +269,44 @@ impl ScanStore {
     }
 }
 
+/// `text` in the file `name` of `dir`, by a temp file renamed into place, so a crash mid-write leaves the old file or
+/// the new one, never half.
+fn write_file(dir: &Path, name: &str, text: &str) -> io::Result<()> {
+    let path = dir.join(name);
+    let temp = path.with_extension("json.tmp");
+    fs::create_dir_all(dir)?;
+    fs::write(&temp, text)?;
+    fs::rename(&temp, &path)
+}
+
+/// Each coin as `txid:vout` with the Unix second of its time.
+fn encode_spent(spent: &HashMap<OutPoint, SystemTime>) -> String {
+    let coins: HashMap<String, u64> = spent
+        .iter()
+        .map(|(coin, at)| {
+            let at = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+            (coin.to_string(), at.as_secs())
+        })
+        .collect();
+    json!({"version": SPENT_VERSION, "spent": coins}).to_string()
+}
+
+/// The coins in `text`, or None when it is not this version's file.
+fn decode_spent(text: &str) -> Option<HashMap<OutPoint, SystemTime>> {
+    let file: Value = serde_json::from_str(text).ok()?;
+    if file["version"].as_u64() != Some(SPENT_VERSION) {
+        return None;
+    }
+    file["spent"]
+        .as_object()?
+        .iter()
+        .map(|(coin, at)| {
+            let at = UNIX_EPOCH.checked_add(Duration::from_secs(at.as_u64()?))?;
+            Some((coin.parse().ok()?, at))
+        })
+        .collect()
+}
+
 fn change_proof(scan: &WalletScan) -> Option<u32> {
     scan.chains[1].proof.map(|proof| proof.index())
 }
@@ -228,6 +321,9 @@ fn hex(id: &WalletId) -> String {
 
 /// The file's format. A file of any other version is a fresh start.
 const VERSION: u64 = 2;
+
+/// The format of `SPENT_FILE`. A file of any other version names no coin.
+const SPENT_VERSION: u64 = 1;
 
 /// Each index's flags as one number.
 const USED: u64 = 1;
