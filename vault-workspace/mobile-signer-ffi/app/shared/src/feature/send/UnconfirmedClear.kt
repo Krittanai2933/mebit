@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,9 +24,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.EARLIER_UNSETTLED
@@ -125,28 +129,43 @@ internal fun UnconfirmedClearControl(
         replacements(pending)
     }
     if (!offered || repost.running) return
+    ClearExit(pending) { exits.clearUnconfirmedSend(pending) }
+}
+
+/**
+ * The text link that opens the clear of the guard [pending], then the confirm in its place ([clearConfirm]). [clear] answers false when the
+ * phone could not finish it, which the confirm says. The confirm scrolls into view as it opens, because its warning is what stops a second payment.
+ */
+@Composable
+internal fun ClearExit(pending: SingleSigWallet.Unsettled, clear: () -> Boolean) {
     var confirming by remember(pending) { mutableStateOf(false) }
     var stuck by remember(pending) { mutableStateOf(false) }
+    val text = clearConfirm(pending)
     Spacer(modifier = Modifier.height(12.dp))
     if (!confirming) {
-        LinkRow("ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้", "unconfirmed_clear") { confirming = true }
+        LinkRow(text.link, "unconfirmed_clear") { confirming = true }
         return
     }
     val shape = RoundedCornerShape(16.dp)
-    Column(modifier = Modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
-        val text = clearConfirm(pending)
+    Column(modifier = Modifier.keptInView().fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
         Text(text.named, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag))
         Spacer(modifier = Modifier.height(6.dp))
         Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta("ยืนยันส่งใหม่", "unconfirmed_clear_confirm", { stuck = !exits.clearUnconfirmedSend(pending) }, height = 44.dp)
-        if (stuck) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = Modifier.testTag("unconfirmed_clear_failed"))
-        }
+        PrimaryCta(text.confirm, "unconfirmed_clear_confirm", { stuck = !clear() }, height = 44.dp)
+        if (stuck) Note(text.failed, "unconfirmed_clear_failed")
         Spacer(modifier = Modifier.height(4.dp))
         LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) { confirming = false }
     }
+}
+
+/** Scrolls the page to show all of this when it appears and whenever its size changes. */
+@Composable
+private fun Modifier.keptInView(): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(size) { if (size != IntSize.Zero) requester.bringIntoView() }
+    return bringIntoViewRequester(requester).onSizeChanged { size = it }
 }
 
 /** The words of the retry of a guard's own bytes, a draft awaiting design review. */
@@ -173,9 +192,17 @@ private val CANCEL_RETRY_COPY = RetryCopy(
 
 /**
  * What the clear's confirm names, under [tag], and the line under it, a draft awaiting design review. Any transaction of a chain may
- * be the one that is out, so it names every one, oldest first, and the user must check them all.
+ * be the one that is out, so it names every one, oldest first, and the user must check them all. [link] opens it, [confirm] is its button,
+ * and [failed] says that the phone could not finish the clear.
  */
-internal class ClearConfirm(val named: String, val tag: String, val warning: String)
+internal class ClearConfirm(
+    val named: String,
+    val tag: String,
+    val warning: String,
+    val link: String = "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้",
+    val confirm: String = "ยืนยันส่งใหม่",
+    val failed: String = "ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง",
+)
 
 /** The clear's confirm for the guard [pending]. */
 internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = when (pending) {
@@ -184,7 +211,35 @@ internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = wh
         "unconfirmed_clear_txid",
         if (pending.replaces.isEmpty()) ONE_PAYMENT_WARNING else CHAIN_WARNING,
     )
-    SingleSigWallet.DamagedGuard -> ClearConfirm("บันทึกการส่งครั้งก่อนเสียหาย ไม่ทราบ txid", "unconfirmed_clear_damaged", ONE_PAYMENT_WARNING)
+    SingleSigWallet.DamagedGuard -> ClearConfirm(
+        "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
+        "unconfirmed_clear_damaged",
+        "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
+        link = "ไม่มีรายการค้าง ส่งต่อได้",
+        confirm = "ยืนยันและส่งต่อ",
+        failed = "บันทึกไม่สำเร็จ ลองใหม่ภายหลัง",
+    )
+}
+
+/**
+ * Over the Send form while the guard file is damaged, where [IssueBanner] says a key is missing: no payment can start, so the form cannot
+ * either, and [exits], the ways out, sit in the panel whose words say the user can go on. A damaged file stops every wallet, one that never
+ * paid included, so the words speak of the phone's record and not of an earlier payment. A draft awaiting design review.
+ */
+@Composable
+internal fun DamagedGuardPanel(guard: SingleSigWallet.Unsettled?, exits: @Composable () -> Unit) {
+    if (guard != SingleSigWallet.DamagedGuard) return
+    IssuePanel("PAYMENT RECORD DAMAGED", "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้", exits)
+    Spacer(modifier = Modifier.height(16.dp))
+}
+
+/** Under the Send form, why it stops for a payment that may be out ([message]), then [exits], the ways out. [DamagedGuardPanel] says the other reason. */
+@Composable
+internal fun UnconfirmedPanel(guard: SingleSigWallet.Unsettled?, message: String, exits: @Composable () -> Unit) {
+    if (guard == SingleSigWallet.DamagedGuard) return
+    Spacer(modifier = Modifier.height(20.dp))
+    IssuePanel("PAYMENT UNCONFIRMED", message)
+    exits()
 }
 
 private const val ONE_PAYMENT_WARNING = "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ"

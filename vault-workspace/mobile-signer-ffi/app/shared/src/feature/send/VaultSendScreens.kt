@@ -169,6 +169,7 @@ fun VaultSendScreen(
         ) {
             ReceiveSendSwitch(sendSelected = true, onReceive = { if (send.busy == null) onReceive() }, onSend = {})
             Spacer(modifier = Modifier.height(20.dp))
+            DamagedGuardPanel(send.guard) { VaultGuardControl(send, confirmRepost) }
             SendFormFields(draft, entry, quote, spendable != null, spendable ?: 0L, issue, enter, onScan = if (cameraAvailable) ({ scanning = true }) else null)
             Spacer(modifier = Modifier.height(16.dp))
             SignaturesBanner(send.vault.m, send.vault.n)
@@ -182,9 +183,7 @@ fun VaultSendScreen(
                     IssuePanel("BALANCE UNAVAILABLE", BALANCE_UNKNOWN)
                 }
                 SendIssue.PaymentUnconfirmed -> {
-                    Spacer(modifier = Modifier.height(20.dp))
-                    IssuePanel("PAYMENT UNCONFIRMED", PAYMENT_UNCONFIRMED)
-                    VaultGuardControl(send, confirmRepost)
+                    UnconfirmedPanel(send.guard, PAYMENT_UNCONFIRMED) { VaultGuardControl(send, confirmRepost) }
                 }
                 is SendIssue.Insufficient -> {
                     Spacer(modifier = Modifier.height(20.dp))
@@ -260,25 +259,7 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
         }
     }
     if (!offered || send.busy != null) return
-    var confirming by remember(pending) { mutableStateOf(false) }
-    var stuck by remember(pending) { mutableStateOf(false) }
-    Spacer(modifier = Modifier.height(12.dp))
-    if (!confirming) {
-        LinkRow("ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้", "unconfirmed_clear") { confirming = true }
-        return
-    }
-    val shape = RoundedCornerShape(16.dp)
-    Column(modifier = Modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
-        val text = clearConfirm(pending)
-        Text(text.named, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag))
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
-        Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta("ยืนยันส่งใหม่", "unconfirmed_clear_confirm", { stuck = !send.clearGuard() }, height = 44.dp)
-        if (stuck) GuardNote("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", "unconfirmed_clear_failed")
-        Spacer(modifier = Modifier.height(4.dp))
-        LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) { confirming = false }
-    }
+    ClearExit(pending, send::clearGuard)
 }
 
 @Composable

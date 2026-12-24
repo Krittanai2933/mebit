@@ -2,6 +2,10 @@ package com.mebit.app.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -16,45 +20,78 @@ import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.Why
+import com.mebit.app.data.CreatedVault
+import com.mebit.app.data.CustodyPolicy
 import com.mebit.app.data.DescribedCore
+import com.mebit.app.data.DescribedWallet
+import com.mebit.app.data.FakeDeviceLink
+import com.mebit.app.data.FakePlainFile
 import com.mebit.app.data.FakeSecureStore
 import com.mebit.app.data.FakeShelf
 import com.mebit.app.data.FakeVaultsStorage
+import com.mebit.app.data.HardwareLink
+import com.mebit.app.data.HardwareWallets
+import com.mebit.app.data.JADE_FOUND
+import com.mebit.app.data.KeySigner
 import com.mebit.app.data.KeySourceLabel
+import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.NodeSettings
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.data.PendingPayments
 import com.mebit.app.data.PUBLIC_ACCOUNTS
 import com.mebit.app.data.PUBLIC_FINGERPRINT
 import com.mebit.app.data.PUBLIC_JADE_WALLET
 import com.mebit.app.data.PUBLIC_WORDS_12
 import com.mebit.app.data.PUBLIC_WORDS_24
 import com.mebit.app.data.QuoteCache
+import com.mebit.app.data.SIGNED_HEX
+import com.mebit.app.data.SIGNED_TXID
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.SavedWallet
+import com.mebit.app.data.ScanBlock
+import com.mebit.app.data.ScanBlocked
 import com.mebit.app.data.SendDraft
 import com.mebit.app.data.SelfPaymentRig
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.SingleSigWallets
+import com.mebit.app.data.VaultSend
 import com.mebit.app.data.Wallets
+import com.mebit.app.data.keySigners
+import com.mebit.app.data.vaultGuardKey
+import com.mebit.app.feature.keys.HardwareWalletScreen
 import com.mebit.app.feature.onboarding.AddressTypeScreen
+import com.mebit.app.feature.send.CollectSignaturesScreen
 import com.mebit.app.feature.send.HardwareReviewScreen
+import com.mebit.app.feature.send.HardwareSendScreen
+import com.mebit.app.feature.send.HardwareSignScreen
 import com.mebit.app.feature.send.S4SendScreen
 import com.mebit.app.feature.send.S5ReviewSignScreen
+import com.mebit.app.feature.send.SignOnDeviceScreen
 import com.mebit.app.feature.send.VaultReviewScreen
+import com.mebit.app.feature.send.VaultSendScreen
 import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.BleException
+import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
+import com.mebit.ffi.signer.QuotedSend
+import com.mebit.ffi.signer.SpendOutput
+import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.WalletKey
+import com.mebit.ffi.signer.WalletKind
+import com.mebit.ffi.signer.WalletShape
 import com.mebit.ffi.signer.generateSoftwareMultisigKey
 import com.mebit.ffi.signer.hotAccountXpub
 import com.mebit.ffi.signer.hotReceiveAddress
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.readBytes
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.compose.resources.ExperimentalResourceApi
@@ -64,6 +101,7 @@ import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.dataWithContentsOfFile
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -80,11 +118,12 @@ import kotlin.time.TimeSource
 class NavHostIosTest {
     /**
      * A phone after its unlock, with real key derivation, no network and nothing saved but what a test adds. [shelf] and [storage] are
-     * what it keeps between processes, so a Phone made over another's is that phone's next launch.
+     * what it keeps between processes, so a Phone made over another's is that phone's next launch. [guards] is its pay-twice guard file.
      */
-    private class Phone(val shelf: FakeShelf = FakeShelf(), val storage: FakeVaultsStorage = FakeVaultsStorage()) {
+    private class Phone(val shelf: FakeShelf = FakeShelf(), val storage: FakeVaultsStorage = FakeVaultsStorage(), val guards: FakePlainFile = FakePlainFile()) {
         val wallets: Wallets = Wallets(
             shelf,
+            payments = PendingPayments(guards),
             forgetScans = {},
             newChain = {
                 SingleSigWallet(
@@ -100,7 +139,7 @@ class NavHostIosTest {
 
         /** The app killed and opened again over what this phone kept: the gate's route once the owner's unlock passed, and the new process. */
         suspend fun relaunch(): Pair<MovieRoute, Phone> {
-            val next = Phone(shelf, storage)
+            val next = Phone(shelf, storage, guards)
             val gate = WalletGateState(next.wallets)
             gate.unlock("test")
             val boot = gate.boot
@@ -128,12 +167,12 @@ class NavHostIosTest {
     }
 
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(height: Int = 1_400, content: @Composable () -> Unit) {
-        constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, {
+    private class Screen(height: Int = 1_400, width: Int = 393, fontScale: Float = 1f, content: @Composable () -> Unit) {
+        constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, content = {
             MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
         })
 
-        private val scene = ImageComposeScene(393, height, Density(1f)) {
+        private val scene = ImageComposeScene(width, height, Density(1f, fontScale)) {
             CompositionLocalProvider(LocalResourceReader provides SourceResources, content = content)
         }
 
@@ -188,7 +227,43 @@ class NavHostIosTest {
         /** Whether all of [tag]'s element is in view, not scrolled out of the window. */
         fun inView(tag: String): Boolean = node(tag).run { boundsInRoot.height >= size.height - 1 && size.height > 0 }
 
+        /** Whether all of the element that says [text] is in view. */
+        fun textInView(text: String): Boolean =
+            nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }.run { boundsInRoot.height >= size.height - 1 && size.height > 0 }
+
         fun top(tag: String): Float = node(tag).boundsInRoot.top
+
+        /** Draws frames until nothing on the screen moved for ten of them, so an animated scroll is over. */
+        suspend fun rest() {
+            val began = TimeSource.Monotonic.markNow()
+            var last = emptyList<Float>()
+            var still = 0
+            while (still < 10) {
+                assertTrue(began.elapsedNow() < 10.seconds, "the screen never came to rest")
+                frame()
+                val now = nodes().map { it.positionInRoot.y }
+                still = if (now == last) still + 1 else 0
+                last = now
+            }
+        }
+
+        /** The texts of the page and its buttons that are wholly in view, in reading order. */
+        fun textsInView(): List<String> = nodes().filter { it.size.height > 0 && it.boundsInRoot.height >= it.size.height - 1 }
+            .mapNotNull { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } }
+
+        /** Where [tag]'s element starts and ends across the page. */
+        fun across(tag: String): Pair<Float, Float> = node(tag).boundsInRoot.run { left to right }
+
+        /** How far down the page is scrolled. */
+        fun scrolled(): Float = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config[SemanticsProperties.VerticalScrollAxisRange].value()
+
+        /** Scrolls the page to its end, or back to its top. It asks for just the way that is left, because a longer scroll goes on when the page grows. */
+        suspend fun scroll(toEnd: Boolean) {
+            val page = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config
+            val way = page[SemanticsProperties.VerticalScrollAxisRange].run { (if (toEnd) maxValue() else 0f) - value() }
+            assertNotNull(page[SemanticsActions.ScrollBy].action).invoke(0f, way)
+            rest()
+        }
 
         fun text(tag: String): String = node(tag).config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
 
@@ -224,6 +299,13 @@ class NavHostIosTest {
             until(tag)
             assertNotNull(node(tag).config.getOrNull(SemanticsActions.OnClick)?.action, "$tag takes a tap").invoke()
             frame()
+        }
+
+        /** Puts the cursor in [tag]'s field, as a tap on it does. */
+        suspend fun focus(tag: String) {
+            until(tag)
+            assertNotNull(node(tag).config.getOrNull(SemanticsActions.RequestFocus)?.action, "$tag takes the focus").invoke()
+            rest()
         }
 
         suspend fun type(tag: String, text: String) {
@@ -1065,6 +1147,364 @@ class NavHostIosTest {
         }
     }
 
+    /**
+     * A wallet of a one-key phone, a Jade or several keys, funded and with a payment typed, at its Send. [content] opens the screen
+     * ตรวจสอบ leads to once [review] is tapped, and [reviewed] says that screen holds the payment. [panel] is what Send says of a payment
+     * that may be out, and [replace] the links it offers beside the retry.
+     */
+    private class SendCase(
+        val name: String,
+        val guards: FakePlainFile,
+        val guardKey: String,
+        val review: String,
+        val panel: String,
+        val replace: List<String> = emptyList(),
+        val reviewed: Screen.() -> Boolean,
+        val content: @Composable () -> Unit,
+    )
+
+    @Composable
+    private fun SendThenReview(send: @Composable (onReview: () -> Unit) -> Unit, review: @Composable () -> Unit) {
+        var reviewing by remember { mutableStateOf(false) }
+        if (reviewing) review() else send { reviewing = true }
+    }
+
+    /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. */
+    private suspend fun sendCases(online: Boolean = true, guard: (guardKey: String) -> String): List<SendCase> {
+        val destination = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
+        val core = DescribedCore(
+            snapshot = { _, n -> if (online) HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) else error("no network") },
+            history = { _, _ -> emptyList() },
+            detail = { _, _, _ -> null },
+            feeTiers = { error("no network") },
+            draft = { _, _, to, sats, _ -> SpendReview("psbt", "d".repeat(64), listOf(SpendOutput(to, assertNotNull(sats))), 69_718uL, 282uL, emptyList(), 2u) },
+            describe = { _, _ -> WalletShape(2u, VAULT.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, VAULT.address, 201uL) },
+        )
+        val quotes = QuoteCache({ null }, { 0L })
+        fun SendDraft.typed() = apply {
+            this.destination = destination
+            setAmountInSats(10_000L)
+        }
+        val oneKeyPanel = "การส่งครั้งก่อนยังยืนยันไม่ได้ รอสักครู่ แล้วเปิดหน้าแรกเพื่อตรวจยอดก่อนส่งอีกครั้ง"
+
+        val phone = phoneWithAKeyAndNoWallet()
+        val oneKey = walletOf("sig_1", phone.wallets.at(Place.FIRST).session)
+        phone.book.edit { it.copy(singleSigs = listOf(oneKey), lastSingleSigNumber = 1) }
+        phone.guards.text = guard(oneKey.guardKey)
+        val chain = SingleSigWallets(
+            phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, payments = phone.wallets.payments, unopened = { phone.wallets.unopened },
+            core = core, quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, assertNotNull(sats), 0uL, 141uL) },
+        ).chain(oneKey).apply { refresh() }
+        val draft = SendDraft().typed()
+
+        val jadeGuards = FakePlainFile().apply { text = guard(PUBLIC_JADE_WALLET.guardKey) }
+        val jade = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(jadeGuards), HardwareLink(null, KeyNetwork.TEST) { error("no device") }, core) { NOW }.apply { refresh() }
+        val jadeDraft = SendDraft().typed()
+
+        val vaultGuards = FakePlainFile().apply { text = guard(vaultGuardKey(VAULT)) }
+        val vault = VaultSend(VAULT, PendingPayments(vaultGuards), KeyNetwork.TEST, { NOW }, core = core).apply { this.draft.typed() }
+
+        return listOf(
+            SendCase("a phone key's wallet", phone.guards, oneKey.guardKey, "cta_s4_review", oneKeyPanel, listOf("ยกเลิกรายการนี้"), { takesATap("cta_s5_sign") }) {
+                SendThenReview({ S4SendScreen(chain, draft, quotes, { false }, { false }, it, {}, null, {}) }) {
+                    S5ReviewSignScreen(chain, false, draft, quotes, { false }, { false }, { false }, {}, null, {})
+                }
+            },
+            SendCase("a Jade's wallet", jadeGuards, PUBLIC_JADE_WALLET.guardKey, "cta_s4_review", oneKeyPanel, reviewed = { takesATap("cta_hw_review_sign") }) {
+                SendThenReview({ HardwareSendScreen(jade, jadeDraft, quotes, { false }, it, {}, null, {}) }) {
+                    HardwareReviewScreen(jade, jadeDraft, quotes, {}, null, {})
+                }
+            },
+            SendCase(
+                "a several-key wallet", vaultGuards, vaultGuardKey(VAULT), "cta_m1_review",
+                "การส่งครั้งก่อนจาก Wallet นี้ยังยืนยันไม่ได้ เปิดรายละเอียด Wallet เพื่อตรวจรายการก่อนส่งอีกครั้ง",
+                reviewed = { "m2_summary" in tags() },
+            ) {
+                SendThenReview({ VaultSendScreen(vault, quotes, { false }, it, {}, null, {}) }) {
+                    CollectSignaturesScreen(vault, keySigners(VAULT, emptyList(), emptyList()), emptyList(), quotes, {}, {}, {}, {}, null, {})
+                }
+            },
+        )
+    }
+
+    /** What Send says from the guard panel's [label] down, its button left out. */
+    private fun Screen.saysFrom(label: String): List<String> = texts().filter { it.isNotEmpty() }.dropWhile { it != label }.minus("ตรวจสอบ")
+
+    /** After the clear: no panel or control, ตรวจสอบ takes a tap, and the screen it opens holds the payment and speaks of no earlier one. */
+    private suspend fun Screen.goesOnToReview(case: SendCase, where: String) {
+        settle()
+        assertFalse("send_issue" in tags(), "$where: the panel is gone, not ${texts()}")
+        assertFalse(tags().any { it.startsWith("unconfirmed_") }, "$where: its controls are gone, not ${tags()}")
+        assertTrue(takesATap(case.review), "$where: ตรวจสอบ takes a tap")
+        tap(case.review)
+        settle()
+        assertTrue(case.reviewed(this), "$where: the next screen holds the payment, not ${tags()}")
+        assertFalse("send_unknown" in tags(), "$where: ${texts()}")
+        speaksOfNoEarlierPayment(where)
+    }
+
+    private fun Screen.speaksOfNoEarlierPayment(where: String) {
+        for (words in listOf("PAYMENT UNCONFIRMED", "ครั้งก่อน", "รายการเดิม", "txid", "ส่งใหม่")) {
+            assertFalse(texts().any { words in it }, "$where says $words: ${texts()}")
+        }
+    }
+
+    // The file as it is found damaged, and as it stays once another wallet's user cleared the damage, which stops a wallet made later.
+    @Test
+    fun aDamagedPaymentRecordStopsEveryWalletWithWordsOfTheRecordAndItsClearLeadsToReview(): Unit = runBlocking {
+        for (text in listOf("not a guard file", "* damaged\n0badc0de cleared\n")) {
+            for (case in sendCases { text }) Screen(content = case.content).run {
+                val where = "${case.name}, $text"
+                fun says(lines: List<String>, why: String = where) = assertEquals(lines, saysFrom(lines[0]).takeWhile { it != "ส่งไปที่" }, why)
+                until("unconfirmed_clear")
+                settle()
+                val panel = listOf(
+                    "PAYMENT RECORD DAMAGED",
+                    "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้",
+                )
+                says(panel + "ไม่มีรายการค้าง ส่งต่อได้")
+                speaksOfNoEarlierPayment(where)
+                assertFalse(takesATap(case.review), "$where: ตรวจสอบ is off")
+
+                tap("unconfirmed_clear")
+                settle()
+                val confirm = listOf(
+                    "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
+                    "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
+                    "ยืนยันและส่งต่อ",
+                )
+                says(panel + confirm + "ยกเลิก")
+                assertEquals(confirm[0], text("unconfirmed_clear_damaged"), where)
+                speaksOfNoEarlierPayment(where)
+
+                tap("unconfirmed_clear_cancel")
+                settle()
+                says(panel + "ไม่มีรายการค้าง ส่งต่อได้", "$where: ยกเลิก clears nothing")
+                assertEquals(text, case.guards.text, where)
+
+                tap("unconfirmed_clear")
+                tap("unconfirmed_clear_confirm")
+                goesOnToReview(case, where)
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aClearOfADamagedRecordThatThePhoneCouldNotSaveKeepsThePanelAndSaysSo(): Unit = runBlocking {
+        for (case in sendCases { "not a guard file" }) Screen(content = case.content).run {
+            case.guards.failWrite = true
+            tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            settle()
+            assertEquals("บันทึกไม่สำเร็จ ลองใหม่ภายหลัง", text("unconfirmed_clear_failed"), case.name)
+            assertTrue("PAYMENT RECORD DAMAGED" in texts(), "${case.name}: ${texts()}")
+            speaksOfNoEarlierPayment(case.name)
+            assertFalse(takesATap(case.review), "${case.name}: ตรวจสอบ is still off")
+            assertEquals("not a guard file", case.guards.text, case.name)
+
+            case.guards.failWrite = false
+            tap("unconfirmed_clear_confirm")
+            goesOnToReview(case, "${case.name}, the second try")
+            close()
+        }
+    }
+
+    @Test
+    fun aPaymentThatMayBeOutKeepsItsOwnWordsAndItsClearLeadsToReview(): Unit = runBlocking {
+        for (case in sendCases { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }) Screen(content = case.content).run {
+            until("unconfirmed_clear")
+            settle()
+            val panel = listOf("PAYMENT UNCONFIRMED", case.panel, "ส่งรายการเดิมอีกครั้ง") + case.replace
+            assertEquals(panel + "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้", saysFrom(panel[0]), case.name)
+            assertFalse(takesATap(case.review), "${case.name}: ตรวจสอบ is off")
+
+            tap("unconfirmed_clear")
+            settle()
+            val confirm = listOf(
+                "txid ${SIGNED_TXID.take(4)} … ${SIGNED_TXID.takeLast(4)}",
+                "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ",
+                "ยืนยันส่งใหม่",
+            )
+            assertEquals(panel + confirm + "ยกเลิก", saysFrom(panel[0]), case.name)
+            assertEquals(confirm[0], text("unconfirmed_clear_txid"), case.name)
+
+            // The last line of the file leaves with the file, so a clear the phone cannot save is a delete that fails.
+            case.guards.failDelete = true
+            tap("unconfirmed_clear_confirm")
+            settle()
+            assertEquals("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", text("unconfirmed_clear_failed"), case.name)
+            assertFalse(takesATap(case.review), "${case.name}: ตรวจสอบ is still off")
+
+            case.guards.failDelete = false
+            tap("unconfirmed_clear_confirm")
+            goesOnToReview(case, case.name)
+            close()
+        }
+    }
+
+    // On an iPhone 15 the link sat below the edge of Send, under a panel that says the user can go on.
+    @Test
+    fun aDamagedRecordShowsItsWayOnAndThenTheWholeWarningWithoutAScroll(): Unit = runBlocking {
+        val panel = listOf(
+            "PAYMENT RECORD DAMAGED",
+            "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้",
+        )
+        val link = "ไม่มีรายการค้าง ส่งต่อได้"
+        val confirm = listOf(
+            "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
+            "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
+            "ยืนยันและส่งต่อ",
+            "ยกเลิก",
+        )
+        for (height in listOf(IPHONE_15_PAGE, SMALL_PAGE)) for (case in sendCases { "not a guard file" }) Screen(height, content = case.content).run {
+            val where = "${case.name}, a page $height high"
+            fun shows(lines: List<String>) = assertEquals(lines, textsInView().filter { it in lines }, "$where: in view, not only ${textsInView()}")
+            until("unconfirmed_clear")
+            rest()
+            shows(panel + link)
+            assertEquals(0f, scrolled(), "$where: the page opens at its top and stays there")
+            assertTrue(top("unconfirmed_clear") < top("s4_address"), "$where: the panel stands above the form")
+            assertTrue(across("unconfirmed_clear").first > across(case.review).first, "$where: the link is inside the panel")
+
+            tap("unconfirmed_clear")
+            rest()
+            shows(confirm)
+
+            tap("unconfirmed_clear_cancel")
+            rest()
+            shows(panel + link)
+            assertEquals("not a guard file", case.guards.text, where)
+
+            tap("unconfirmed_clear")
+            rest()
+            case.guards.failWrite = true
+            tap("unconfirmed_clear_confirm")
+            rest()
+            shows(confirm.dropLast(1) + "บันทึกไม่สำเร็จ ลองใหม่ภายหลัง" + "ยกเลิก")
+
+            case.guards.failWrite = false
+            tap("unconfirmed_clear_confirm")
+            goesOnToReview(case, where)
+            close()
+        }
+    }
+
+    @Test
+    fun aDamagedRecordNeverScrollsAPageTheUserMoved(): Unit = runBlocking {
+        for (case in sendCases { "not a guard file" }) Screen(IPHONE_15_PAGE - KEYBOARD, content = case.content).run {
+            until("unconfirmed_clear")
+            rest()
+            scroll(toEnd = true)
+            val there = scrolled()
+            assertFalse(inView("unconfirmed_clear"), "${case.name}: the user left the panel")
+            type("s4_amount", "0.0002")
+            rest()
+            assertEquals(there, scrolled(), "${case.name}: after another amount")
+            close()
+        }
+    }
+
+    // The panel once stood under the form, left while the address was wrong, and scrolled the page to itself when it came back.
+    @Test
+    fun theAddressStaysInViewWhileTheUserEditsItUnderADamagedRecord(): Unit = runBlocking {
+        for (height in listOf(IPHONE_15_PAGE - KEYBOARD, SMALL_PAGE)) for (case in sendCases { "not a guard file" }) Screen(height, content = case.content).run {
+            until("unconfirmed_clear")
+            rest()
+            scroll(toEnd = false)
+            focus("s4_address")
+            assertTrue(inView("s4_address"), "${case.name}, a page $height high: the address is in view when the user is in it")
+            for (text in listOf("t", "", ADDRESS.dropLast(1), ADDRESS)) {
+                type("s4_address", text)
+                rest()
+                assertTrue(inView("s4_address"), "${case.name}, a page $height high: the address is in view after the field became '$text'")
+            }
+            close()
+        }
+    }
+
+    // A several-key wallet reads the record after its Send opened, so the panel can push the form down under a user who just tapped the address.
+    @Test
+    fun aDamagedRecordReadAfterTheUserIsInTheAddressLeavesTheAddressInView(): Unit = runBlocking {
+        val case = sendCases { "not a guard file" }.last()
+        val read = CompletableDeferred<Unit>()
+        case.guards.onRead = { runBlocking { read.await() } }
+        Screen(SMALL_PAGE, content = case.content).run {
+            focus("s4_address")
+            assertFalse("unconfirmed_clear" in tags(), "the record is not read yet")
+            read.complete(Unit)
+            until("unconfirmed_clear")
+            rest()
+            assertTrue(inView("s4_address"), "the address is in view once the panel shows")
+            assertEquals(0f, scrolled(), "the page did not move")
+            close()
+        }
+    }
+
+    @Test
+    fun aDamagedRecordShowsOnceAboveTheFormWhateverElseStopsThePayment(): Unit = runBlocking {
+        for (online in listOf(true, false)) for (case in sendCases(online) { "not a guard file" }) Screen(content = case.content).run {
+            val where = "${case.name}, " + if (online) "online" else "offline"
+            fun shows(under: String?, why: String) {
+                assertEquals(
+                    listOfNotNull("PAYMENT RECORD DAMAGED", under), texts().filter { it in listOf("PAYMENT RECORD DAMAGED", "PAYMENT UNCONFIRMED", "INVALID ADDRESS", "BALANCE UNAVAILABLE") },
+                    "$where, $why: from the top down",
+                )
+                assertTrue(top("unconfirmed_clear") < top("s4_address"), "$where, $why: the way on stands above the form")
+                assertFalse(takesATap(case.review), "$where, $why: ตรวจสอบ is off")
+            }
+            until("unconfirmed_clear")
+            settle()
+            shows("BALANCE UNAVAILABLE".takeUnless { online }, "a good address")
+            type("s4_address", ADDRESS.dropLast(1))
+            settle()
+            shows("INVALID ADDRESS", "a wrong address")
+
+            tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            settle()
+            assertFalse("PAYMENT RECORD DAMAGED" in texts(), "$where: the clear removes the panel, not ${texts()}")
+            assertTrue("INVALID ADDRESS" in texts(), "$where: the address is still wrong")
+            assertFalse(takesATap(case.review), "$where: ตรวจสอบ is off until the address is right")
+            type("s4_address", ADDRESS)
+            settle()
+            assertEquals(online, takesATap(case.review), "$where: ตรวจสอบ once the address is right")
+            close()
+        }
+    }
+
+    @Test
+    fun aPaymentThatMayBeOutKeepsItsControlsUnderThePanelAndShowsTheWholeWarning(): Unit = runBlocking {
+        val confirm = listOf(
+            "txid ${SIGNED_TXID.take(4)} … ${SIGNED_TXID.takeLast(4)}",
+            "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ",
+            "ยืนยันส่งใหม่",
+            "ยกเลิก",
+        )
+        for (height in listOf(IPHONE_15_PAGE, SMALL_PAGE)) for (case in sendCases { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }) Screen(height, content = case.content).run {
+            val where = "${case.name}, a page $height high"
+            until("unconfirmed_clear")
+            rest()
+            assertTrue(inView("s4_address"), "$where: the page opens at its top")
+            scroll(toEnd = true)
+            val controls = listOfNotNull("send_issue", "unconfirmed_repost", "unconfirmed_cancel".takeIf { case.replace.isNotEmpty() }, "unconfirmed_clear")
+            val page = listOf("s4_address") + controls
+            assertEquals(page, page.sortedBy { top(it) }, "$where: from the top down")
+            for (control in controls.drop(1)) assertEquals(across(case.review), across(control), "$where: $control is as wide as the page, not inside the panel")
+
+            tap("unconfirmed_clear")
+            rest()
+            assertEquals(confirm, textsInView().filter { it in confirm }, "$where: in view, not only ${textsInView()}")
+
+            // The line that says the clear failed makes the card taller, and it must not push the last button off the page.
+            case.guards.failDelete = true
+            tap("unconfirmed_clear_confirm")
+            rest()
+            for (tag in listOf("unconfirmed_clear_failed", "unconfirmed_clear_cancel")) assertTrue(inView(tag), "$where: $tag is in view")
+            close()
+        }
+    }
+
     @Test
     fun appLockAfterAFirstImportOffersNoWayBack(): Unit = runBlocking {
         val phone = Phone()
@@ -1225,6 +1665,181 @@ class NavHostIosTest {
         assertEquals(emptyList(), phone.book.current.vaults)
     }
 
+    /** What a page shows of a blocked search: the block's words, the button to the settings, whole on [this] screen, and no other failure's words. */
+    private suspend fun Screen.saysTheBlock(block: ScanBlock, where: String) {
+        until("cta_scan_settings")
+        settle()
+        assertEquals(1, texts().count { it == block.title }, "$block $where: ${texts()}")
+        assertEquals(1, texts().count { it == block.message }, "$block $where: ${texts()}")
+        assertEquals(listOf("ไปที่การตั้งค่า"), spoken("cta_scan_settings"), "$block $where")
+        assertTrue(takesATap("cta_scan_settings") && inView("cta_scan_settings"), "$block $where: the button takes a tap")
+    }
+
+    @Test
+    fun addKeySaysWhatBlocksTheSearchOffersTheSettingsAndFindsTheDeviceOnceItIsLifted(): Unit = runBlocking {
+        for (block in ScanBlock.entries) {
+            var blocked = true
+            var asked = 0
+            val store = KeyringStore(scan = { kind ->
+                asked++
+                if (blocked) throw ScanBlocked(block)
+                if (kind == WalletKind.JADE) listOf(JADE_FOUND) else throw BleException.NotFound("no Safe 7")
+            })
+            val screen = Screen { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = null, onOpenCatalog = {}) }
+            screen.saysTheBlock(block, "on Add Key")
+            assertEquals(1, asked, "$block: opening the page asks once")
+            assertEquals("Bluetooth · ค้นหาไม่ได้", screen.text("hw_status"), "$block: the pill does not say that Bluetooth is on, or off")
+            for (other in listOf("hw_none_found", "hw_bt_off_banner", "cta_hw_open_bluetooth", "cta_hw_jade")) assertFalse(other in screen.tags(), "$block: $other")
+            blocked = false
+            screen.tap("cta_hw_rescan")
+            screen.until("cta_hw_jade")
+            screen.settle()
+            for (gone in listOf("hw_scan_issue", "cta_scan_settings")) assertFalse(gone in screen.tags(), "$block is lifted: $gone")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun addKeyWithBluetoothOffKeepsItsOwnWordsAndButton(): Unit = runBlocking {
+        val store = KeyringStore(scan = { throw BleException.BluetoothOff("off") })
+        val screen = Screen { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = null, onOpenCatalog = {}) }
+        screen.until("hw_bt_off_banner")
+        assertEquals("Bluetooth ปิดอยู่ · เปิดเพื่อค้นหา", screen.text("hw_status"))
+        assertTrue(screen.takesATap("cta_hw_open_bluetooth"))
+        for (other in listOf("hw_scan_issue", "cta_scan_settings")) assertFalse(other in screen.tags(), other)
+        screen.close()
+    }
+
+    /** The device's search of a sign page: [block] until it is null, then one device in range, which [reached] says shows the payment and which never answers. */
+    private class Search(var block: ScanBlock?) {
+        var asked = 0
+        var reached = false
+        val hardware = HardwareWallets(SavedVaults.memoryOnly(), scan = { kind ->
+            asked++
+            block?.let { throw ScanBlocked(it) }
+            listOf(FoundWallet(kind, "ble-1", "device"))
+        })
+        val link = HardwareLink(null, KeyNetwork.TEST) {
+            FakeDeviceLink { _, _, _ ->
+                reached = true
+                awaitCancellation()
+            }
+        }
+    }
+
+    private val reviewed = SpendReview("unsigned", "d".repeat(64), listOf(SpendOutput("tb1qdestination", 10_000uL)), 39_500uL, 500uL, emptyList(), 1u)
+
+    /** [sign]'s page on a small screen for each block, then with the block lifted: ลองอีกครั้ง ([retry]) reaches the device. */
+    private suspend fun signPageSaysEachBlock(where: String, retry: String, sign: suspend (Search) -> (@Composable () -> Unit)) {
+        for (block in ScanBlock.entries) {
+            val search = Search(block)
+            val screen = Screen(content = sign(search))
+            screen.saysTheBlock(block, where)
+            assertEquals(1, search.asked, "$block $where: opening the page asks once")
+            assertEquals("ไม่ได้", screen.text("hw_sign_status"), "$block $where")
+            assertEquals("ไม่มีลายเซ็นถูกบันทึก · เงินยังไม่ถูกส่ง", screen.text("hw_sign_failed_line"), "$block $where")
+            search.block = null
+            screen.tap(retry)
+            screen.until("hw_sign_details")
+            screen.settle()
+            assertEquals(2, search.asked, "$block $where")
+            assertTrue(search.reached, "$block $where: the retry reaches the device")
+            assertFalse("cta_scan_settings" in screen.tags(), "$block $where is lifted")
+            screen.close()
+        }
+    }
+
+    /** A one-key Jade wallet's sign page with a payment ready, whose device [search] finds. */
+    private suspend fun oneKeySignPage(search: Search): @Composable () -> Unit {
+        val core = DescribedCore(
+            snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
+            history = { _, _ -> emptyList() },
+            draft = { _, _, _, _, _ -> reviewed },
+        )
+        val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(null), search.link, core, { 1_000L })
+        chain.refresh()
+        assertTrue(chain.draft("tb1qdestination", 10_000, 2))
+        return { HardwareSignScreen(chain, "Jade ของฉัน", { search.hardware.nearest(WalletKind.JADE) }, false, SendDraft(), { false }, {}, {}, {}) }
+    }
+
+    /** A 2-of-2 wallet's sign page of its Safe 7 with a payment ready, whose device [search] finds. */
+    private suspend fun severalKeySignPage(search: Search): @Composable () -> Unit {
+        val keys = listOf(PUBLIC_FINGERPRINT.uppercase(), "BBBB0000")
+        val vault = CreatedVault("vault_1", "Wallet 1", m = 2, n = 2, CustodyPolicy.PersonalCustody, "tb1qvaultreceive0", bsms = "", keyFingerprints = keys)
+        val send = VaultSend(
+            vault,
+            PendingPayments(null),
+            KeyNetwork.TEST,
+            nowSeconds = { 1_000L },
+            worker = EmptyCoroutineContext,
+            core = DescribedCore(
+                describe = { _, _ -> WalletShape(2u, keys.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
+                draft = { _, _, _, _, _ -> reviewed.copy(needed = 2u) },
+            ),
+            link = search.link,
+        )
+        send.draft.destination = "tb1qdestination"
+        send.draft.setAmountInSats(10_000)
+        assertTrue(send.prepare())
+        return { SignOnDeviceScreen(send, KeySigner.Device(0, WalletKind.TREZOR_SAFE7), emptyList(), search.hardware::nearest, { false }, sample = null, {}, {}, {}) }
+    }
+
+    @Test
+    fun aOneKeyWalletsSignPageSaysWhatBlocksTheSearchAndReachesTheDeviceOnceItIsLifted(): Unit = runBlocking {
+        signPageSaysEachBlock("on a one-key wallet's sign page", retry = "cta_hw_sign_retry", ::oneKeySignPage)
+    }
+
+    @Test
+    fun aSeveralKeyWalletsSignPageSaysWhatBlocksTheSearchAndReachesTheDeviceOnceItIsLifted(): Unit = runBlocking {
+        signPageSaysEachBlock("on a several-key wallet's sign page", retry = "cta_m3_retry", ::severalKeySignPage)
+    }
+
+    /** What is left of a 360 x 640 dp phone's screen between a 24 dp status bar and a 48 dp navigation bar, with [content] at [fontScale]. */
+    private fun smallPhone(fontScale: Float, content: @Composable () -> Unit): Screen = Screen(height = 568, width = 360, fontScale = fontScale, content = content)
+
+    /** [block]'s words and the button to the settings are whole in view as the page opens, with nothing scrolled. */
+    private suspend fun Screen.opensOnTheBlock(block: ScanBlock, where: String) {
+        until("cta_scan_settings")
+        settle()
+        assertTrue(textInView(block.title), "$block $where: the title is in view")
+        assertTrue(textInView(block.message), "$block $where: the reason is in view")
+        assertTrue(inView("cta_scan_settings"), "$block $where: the button is in view")
+    }
+
+    @Test
+    fun aSmallPhoneOpensAddKeyOnWhatBlocksTheSearchAndTheWayToLiftIt(): Unit = runBlocking {
+        for (block in ScanBlock.entries) for (fontScale in listOf(1f, 1.3f)) {
+            val store = KeyringStore(scan = { throw ScanBlocked(block) })
+            val screen = smallPhone(fontScale) { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = {}, onOpenCatalog = {}) }
+            screen.opensOnTheBlock(block, "on Add Key at text x$fontScale")
+            assertTrue(screen.takesATap("cta_hw_rescan") && screen.inView("cta_hw_rescan"), "$block at text x$fontScale: search again is in view")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun aSmallPhoneOpensBothSignPagesOnWhatBlocksTheSearchAndTheWayToLiftIt(): Unit = runBlocking {
+        val pages = mapOf<String, suspend (Search) -> (@Composable () -> Unit)>("a one-key wallet's" to ::oneKeySignPage, "a several-key wallet's" to ::severalKeySignPage)
+        for ((whose, page) in pages) for (block in ScanBlock.entries) for (fontScale in listOf(1f, 1.3f)) {
+            val screen = smallPhone(fontScale, page(Search(block)))
+            screen.opensOnTheBlock(block, "on $whose sign page at text x$fontScale")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun aSearchThatFailedKeepsItsWordsUnderTheSteps(): Unit = runBlocking {
+        for ((error, banner) in listOf(BleException.BluetoothOff("off") to "hw_bt_off_banner", BleException.Link("lost") to "hw_scan_issue")) {
+            val store = KeyringStore(scan = { throw error })
+            val screen = Screen { HardwareWalletScreen(store, onEnrolled = {}, onUnsupported = {}, onBack = null, onOpenCatalog = {}) }
+            screen.until(banner)
+            screen.settle()
+            assertTrue(screen.top(banner) > screen.top("hw_steps"), "$error")
+            assertFalse("cta_scan_settings" in screen.tags(), "$error")
+            screen.close()
+        }
+    }
+
     /** Two keys of other phones, real ones, because this host reads them with the real core. */
     private fun otherPhones(): List<SavedKey> = (1..2).map { n ->
         val key = generateSoftwareMultisigKey("", KeyNetwork.TEST, n.toUInt())
@@ -1253,6 +1868,31 @@ private object SourceResources : ResourceReader {
 }
 
 private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
+
+/** What an iPhone 15 leaves a page between its status bar and its home indicator, in dp, and the smaller page of the other small-screen tests. */
+private const val IPHONE_15_PAGE = 759
+private const val SMALL_PAGE = 640
+
+/** What an iPhone 15's keyboard takes from that page. */
+private const val KEYBOARD = 302
+
+/** A good testnet address, which is a wrong one without its last letter. */
+private const val ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+
+/** The phone clock of a device's or a several-key wallet's send. */
+private const val NOW = 1_790_000_000L
+
+/** A 2-of-3 wallet the fake core describes. */
+private val VAULT = CreatedVault(
+    id = "vault_1",
+    name = "Wallet 1",
+    m = 2,
+    n = 3,
+    policy = CustodyPolicy.PersonalCustody,
+    address = "tb1qvaultreceive0",
+    bsms = "BSMS 1.0\nwsh(sortedmulti(2,[aaaa0000/48'/1'/0'/2']tpubA,[bbbb0000/48'/1'/0'/2']tpubB,[cccc0000/48'/1'/0'/2']tpubC))\n/0/*,/1/*\ntb1qvaultreceive0",
+    keyFingerprints = listOf("AAAA0000", "BBBB0000", "CCCC0000"),
+)
 
 /** The reason line of the owner sheet in front of the 24 words, which the system sheet shows. */
 private const val WORDS_REASON = "ยืนยันตัวตนเพื่อดู 24 คำ"

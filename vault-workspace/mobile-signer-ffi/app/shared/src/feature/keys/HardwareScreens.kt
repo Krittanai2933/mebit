@@ -67,6 +67,7 @@ import com.mebit.app.data.hardwareSource
 import com.mebit.app.data.oneKeyPath
 import com.mebit.app.feature.onboarding.AddressTypeRows
 import com.mebit.app.feature.vault.Tick
+import com.mebit.app.ScanSettingsButton
 import com.mebit.app.rememberBluetoothSettingsOpener
 import com.mebit.app.rememberTestMode
 import com.mebit.app.ui.components.IssueBanner
@@ -214,7 +215,7 @@ fun HardwareWalletScreen(
     val searching = scan !is HardwareScan.Done
     val bluetoothOff = problem == ScanProblem.BluetoothOff
     // A scan that found nothing and failed cannot say Bluetooth is on, or that the room is empty.
-    val unavailable = bluetoothOff || problem is ScanProblem.PermissionDenied || (problem is ScanProblem.Failed && found.isEmpty())
+    val unavailable = bluetoothOff || problem is ScanProblem.Blocked || (problem is ScanProblem.Failed && found.isEmpty())
     val searchingNow = (searching || busy) && !unavailable
     val demoDisabled = store.hardwareBusy
     val safe7Connecting = connecting?.kind == WalletKind.TREZOR_SAFE7
@@ -251,6 +252,12 @@ fun HardwareWalletScreen(
                     Text("ค้นหาอีกครั้ง", color = MbNavy, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
+        if (problem is ScanProblem.Blocked) {
+            // Over the search panel, because nothing below can happen until the user lifts it, and a small phone shows no more than the panel.
+            Spacer(Modifier.height(16.dp))
+            IssueBanner(problem.block.title, problem.block.message, "hw_scan_issue")
+            ScanSettingsButton(problem.block)
         }
         Spacer(Modifier.height(24.dp))
         ScanCard {
@@ -313,16 +320,11 @@ fun HardwareWalletScreen(
                     tag = "hw_bt_off_banner",
                 )
             }
-            is ScanProblem.PermissionDenied -> {
-                Spacer(Modifier.height(17.dp))
-                // The OS text names an internal class, so the banner says what to do instead.
-                IssueBanner("ไม่ได้รับอนุญาตให้ใช้ Bluetooth", "เปิดสิทธิ์ Bluetooth ให้ mebit ในตั้งค่าของเครื่อง แล้วกดค้นหาอีกครั้ง", "hw_scan_issue")
-            }
             is ScanProblem.Failed -> {
                 Spacer(Modifier.height(17.dp))
                 IssueBanner("ค้นหาไม่สำเร็จ", problem.message, "hw_scan_issue")
             }
-            null -> Unit
+            is ScanProblem.Blocked, null -> Unit
         }
         store.lastError?.let {
             Spacer(Modifier.height(12.dp))

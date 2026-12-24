@@ -44,7 +44,10 @@ data class SavedKey(
 /** Why a scan could not list everything. The wallets found before it stay in [HardwareScan.Done.found]. */
 sealed interface ScanProblem {
     data object BluetoothOff : ScanProblem
-    data class PermissionDenied(val message: String) : ScanProblem
+
+    /** The phone does not allow the search yet. */
+    data class Blocked(val block: ScanBlock) : ScanProblem
+
     data class Failed(val message: String) : ScanProblem
 }
 
@@ -196,8 +199,8 @@ class KeyringStore internal constructor(
 
     /**
      * Scans for a Jade, then a Safe 7 (about 4 s each), or for the [kinds] given, and publishes the rows after each kind. A kind that is
-     * not in range adds no rows and is no problem. Ignored while a scan or a connect is running. A cancelled
-     * scan keeps the rows it had.
+     * not in range adds no rows and is no problem. A search the phone blocks ([ScanBlocked]) ends the scan, because the next kind would be
+     * blocked too and would ask the user again. Ignored while a scan or a connect is running. A cancelled scan keeps the rows it had.
      */
     suspend fun scanHardware(kinds: List<WalletKind> = listOf(WalletKind.JADE, WalletKind.TREZOR_SAFE7)) {
         if (hardwareScan is HardwareScan.Scanning || hardwareBusy) return
@@ -212,6 +215,9 @@ class KeyringStore internal constructor(
                     throw e
                 } catch (e: BleException.NotFound) {
                     // On iOS this is also what Bluetooth off looks like, so it cannot be told apart from an empty room.
+                } catch (e: ScanBlocked) {
+                    problem = e.toScanProblem()
+                    break
                 } catch (e: Exception) {
                     problem = problem ?: e.toScanProblem()
                 }
@@ -399,7 +405,8 @@ internal fun defaultKeyLabel(source: KeySourceLabel, isMock: Boolean): String =
 
 private fun Exception.toScanProblem(): ScanProblem = when (this) {
     is BleException.BluetoothOff -> ScanProblem.BluetoothOff
-    is BleException.PermissionDenied -> ScanProblem.PermissionDenied(message.orEmpty())
+    is ScanBlocked -> ScanProblem.Blocked(block)
+    is BleException.PermissionDenied -> ScanProblem.Blocked(ScanBlock.BluetoothDenied)
     else -> ScanProblem.Failed(message ?: "ค้นหาไม่สำเร็จ")
 }
 
