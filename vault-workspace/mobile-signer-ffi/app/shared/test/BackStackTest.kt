@@ -225,6 +225,8 @@ class BackStackTest {
         assertEquals(home + Stop(MovieRoute.HardwareSent, p1, "hw_1"), sent, "Back from the slip is Home, never a screen that could sign again")
         assertEquals(home, stackAfterSlipHome(sent, MovieRoute.HardwareHome), "the slip's way home is Back to the Home under it")
 
+        assertEquals(home, stackBeforePayment(stacks.last(), MovieRoute.HardwareSent), "Back from Sign once a repost there is out skips Review, whose draft is empty")
+
         val chooser = stops(p1, MovieRoute.VaultList, MovieRoute.ChooseWalletReceive)
         val fromChooser = stackAfterOpen(chooser, Stop(MovieRoute.HardwareSend, p1, "hw_1"))
         val sentFromChooser = stackAfterSent(walk(fromChooser, MovieRoute.HardwareReview, MovieRoute.HardwareSign).last(), MovieRoute.HardwareSent)

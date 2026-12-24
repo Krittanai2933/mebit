@@ -41,6 +41,7 @@ import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.Repost
 import com.mebit.app.data.SendDraft
+import com.mebit.app.data.SendRequest
 import com.mebit.app.data.UnconfirmedSend
 import com.mebit.app.data.Unsettled
 import com.mebit.app.data.amountCutLine
@@ -52,6 +53,7 @@ import com.mebit.app.ui.theme.MbEyebrow
 import com.mebit.app.ui.theme.MbNavy
 import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbWhite
+import com.mebit.ffi.signer.PreparedSend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -443,11 +445,21 @@ internal class RepostAttempt {
     var signFailure: SignFailure? by mutableStateOf(null)
         private set
 
+    /** The draft as it was when a post here first put a transaction out, or null. The draft is empty from then on, so Review shows this in its place. */
+    var sent: SendRequest? by mutableStateOf(null)
+        private set
+
+    /** The last fee bump posted here. It may go out only on a later repost of its bytes. */
+    private var bump: PreparedSend? by mutableStateOf(null)
+
+    /** The fee bump that is out, by its own post or by a repost, or null. It paid its own fee, and maybe less than the draft. */
+    val sentBump: PreparedSend? get() = bump?.takeIf { it.txid == outTxid || replaced?.outcome == Repost.Out && replaced?.txid == it.txid }
+
     /** The txid of the payment a repost on this screen put out, or null. */
     val outTxid: String? get() = done?.takeIf { it.outcome == Repost.Out }?.txid
 
-    /** True once a repost or a replacement here put a transaction out. */
-    val wentOut: Boolean get() = outTxid != null || replaced?.outcome == Repost.Out
+    /** True from the first repost or replacement here that put a transaction out. A later one that fails does not undo it, or Review would sign [sent] again. */
+    val wentOut: Boolean get() = sent != null
 
     /** Whether the node last refused the bytes of the guard [txid] here, on a repost of them or on the post of the replacement that made them. */
     fun refused(txid: String): Boolean =
@@ -490,6 +502,7 @@ internal class RepostAttempt {
         step = Step.Post(held.kind)
         try {
             val outcome = withContext(Dispatchers.Default) { postDropping(draft, post) }
+            if (held.kind == Replacement.FeeBump) bump = held.prepared
             replaced = Replaced(held.kind, held.replaces.txid, held.prepared.txid, outcome)
         } finally {
             step = null
@@ -515,9 +528,18 @@ internal class RepostAttempt {
     fun start(scope: CoroutineScope, txid: String, confirm: suspend () -> Boolean, draft: SendDraft, post: suspend () -> Repost): Job =
         scope.launch { run(txid, confirm) { postDropping(draft, post) } }
 
-    /** [post], then the drop of [draft] once it is out. Not cancellable, because a cancelled [post] still finishes and clears the guard, and then throws before the drop. */
-    private suspend fun postDropping(draft: SendDraft, post: suspend () -> Repost): Repost =
-        withContext(NonCancellable) { post().also { if (it == Repost.Out) draft.reset() } }
+    /**
+     * [post], then the drop of [draft] once it is out. Not cancellable, because a cancelled [post] still finishes and clears the guard, and then
+     * throws before the drop. [sent] is set before the drop, so no frame shows the empty draft, and once, because a cancel can go out again.
+     */
+    private suspend fun postDropping(draft: SendDraft, post: suspend () -> Repost): Repost = withContext(NonCancellable) {
+        post().also {
+            if (it == Repost.Out) {
+                sent = sent ?: draft.request
+                draft.reset()
+            }
+        }
+    }
 
     /** [go], unless a repost runs here, because leaving the screen meanwhile would hide a payment that may still go out. */
     fun unlessRunning(go: () -> Unit): () -> Unit = { if (!running) go() }

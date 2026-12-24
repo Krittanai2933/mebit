@@ -33,6 +33,7 @@ import com.mebit.app.data.QuoteLoad
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.SendDraft
 import com.mebit.app.data.FeeQuestion
+import com.mebit.app.data.leavingSats
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.ui.theme.amountFontFamily
 import com.mebit.ffi.signer.KeyNetwork
@@ -106,7 +107,7 @@ fun S5ReviewSignScreen(
         }
     }
     var retries by remember { mutableIntStateOf(0) }
-    val request = draft.request
+    val request = repost.sent ?: draft.request
     var load by remember(request) { mutableStateOf<QuoteLoad>(QuoteLoad.Loading) }
     LaunchedEffect(request, retries) {
         load = QuoteLoad.Loading
@@ -115,6 +116,8 @@ fun S5ReviewSignScreen(
     // Review signs only what it quoted, so no quote, no Sign.
     val shown = (load as? QuoteLoad.Quoted)?.quote
     val question = shown?.let { wallet.heldQuestion(it) }
+    val amountSats = repost.sentBump?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
+    val feeSats = repost.sentBump?.feeSats?.toLong() ?: shown?.feeSats
 
     fun attemptTo(step: suspend () -> Boolean) {
         if (!attempt.begin()) return
@@ -130,17 +133,13 @@ fun S5ReviewSignScreen(
         tag = "screen_send/s5",
         onBack = leave,
         onOpenCatalog = onOpenCatalog,
-        amountSats = shown?.amountSats ?: draft.amountSats,
-        sendAll = draft.isSendAll,
-        estimate = draft.isSendAll && shown == null,
-        destination = draft.destination,
+        amountSats = amountSats,
+        sendAll = request.sendAll,
+        estimate = request.sendAll && shown == null && repost.sentBump == null,
+        destination = request.destination,
         from = wallet.wallet.name,
-        fee = when (val state = load) {
-            QuoteLoad.Loading -> "กำลังคำนวณ…"
-            is QuoteLoad.Failed -> "—"
-            is QuoteLoad.Quoted -> realFeeText(state.quote.feeSats, quote)
-        },
-        leavingSats = shown?.leavingSats,
+        fee = feeSats?.let { realFeeText(it, quote) } ?: if (load == QuoteLoad.Loading) "กำลังคำนวณ…" else "—",
+        leavingSats = shown?.let { leavingSats(amountSats, feeSats ?: it.feeSats, it.toSelf) },
         balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown },
         quote = quote,
         bottom = {
@@ -191,7 +190,7 @@ fun S5ReviewSignScreen(
                 },
             )
         }
-        reviewIssue(refused, failed && !reposted, wallet.unconfirmedSend != null, wallet.lastError, notSigned && !reposted, (load as? QuoteLoad.Failed)?.line)?.let {
+        reviewIssue(refused, failed, wallet.unconfirmedSend != null, wallet.lastError, notSigned, (load as? QuoteLoad.Failed)?.line, reposted)?.let {
             Spacer(modifier = Modifier.height(20.dp))
             IssueBanner(it.title, it.message, it.tag)
             if (it.retry) {
@@ -202,7 +201,7 @@ fun S5ReviewSignScreen(
         // The guard of this screen's own post has no answer yet, and only a guard of unknown outcome takes a retry, a replacement or a clear.
         if (!attempt.running) UnconfirmedClearControl(wallet, draft, quote, repost, scope, confirmRepost, confirmReplacement)
         RepostedNote(repost, wallet)
-        if (shown != null && shown.totalSats > wallet.spendableSats) {
+        if (shown != null && !reposted && shown.totalSats > wallet.spendableSats) {
             Spacer(modifier = Modifier.height(12.dp))
             Text("ยอดไม่พอ", color = MaterialTheme.colorScheme.error)
         }
@@ -336,9 +335,11 @@ private fun HighFeeConfirm(held: PreparedSend, question: FeeQuestion, quote: Fia
  * failed broadcast, because nothing was signed. [failure] is the wallet's line for the failed attempt, so a guard the phone could not
  * keep ([GUARD_NOT_SAVED]) names its own reason, and so does a sign that [notSigned] refused. That one has no line when the user left
  * while it ran, and then there is nothing to say. A quote that failed ([notQuoted], its line) comes last, because nothing was signed.
+ * Once a repost or a replacement settled the payment ([reposted]), only a guard that is still set has anything to say.
  */
-internal fun reviewIssue(refused: Boolean, failed: Boolean, unconfirmedSend: Boolean = false, failure: String? = null, notSigned: Boolean = false, notQuoted: String? = null): ReviewIssue? = when {
+internal fun reviewIssue(refused: Boolean, failed: Boolean, unconfirmedSend: Boolean = false, failure: String? = null, notSigned: Boolean = false, notQuoted: String? = null, reposted: Boolean = false): ReviewIssue? = when {
     unconfirmedSend -> ReviewIssue.BroadcastUnknown
+    reposted -> null
     refused -> ReviewIssue.SignRefused
     notSigned && failure != null -> ReviewIssue.notSigned(failure)
     failed && failure == GUARD_NOT_SAVED -> ReviewIssue.GuardNotSaved
