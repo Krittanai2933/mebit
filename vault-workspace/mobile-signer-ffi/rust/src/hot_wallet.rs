@@ -14079,6 +14079,192 @@ pub(crate) mod tests {
         );
     }
 
+    /// Whether the wallet `descriptor` describes owns `address`, by the scan in `store`.
+    fn owned(descriptor: &str, address: &str, store: &ScanStore) -> bool {
+        let wallet = Described::parse_on(descriptor, KeyNetwork::Test).unwrap();
+        owns(&wallet, KeyNetwork::Test, address, store).unwrap()
+    }
+
+    // Review counts only the fee of a payment to the wallet's own address. Before any scan the reach is the first GAP
+    // indices of each chain, of every kind of wallet.
+    #[test]
+    fn a_wallet_owns_its_first_twenty_receive_and_change_addresses_and_no_other_wallets() {
+        use crate::script::tests::{at, multisig, one_key};
+        let mut wallets: Vec<String> = AddressType::ALL.into_iter().map(one_key).collect();
+        // The same three keys with another threshold are another wallet.
+        wallets.extend([multisig(2, &[1, 2, 3]), multisig(1, &[1, 2, 3])]);
+        let store = ScanStore::default();
+        for wallet in &wallets {
+            let first = at(wallet, Chain::External, 0).to_string();
+            for other in &wallets {
+                assert_eq!(
+                    owned(other, &first, &store),
+                    other == wallet,
+                    "receive 0 of {wallet}, asked of {other}"
+                );
+            }
+            for chain in [Chain::External, Chain::Internal] {
+                for (index, own) in [(GAP - 1, true), (GAP, false)] {
+                    assert_eq!(
+                        owned(wallet, &at(wallet, chain, index).to_string(), &store),
+                        own,
+                        "{} {index} of {wallet}",
+                        chain.name()
+                    );
+                }
+            }
+        }
+    }
+
+    // A QR code writes a Bech32 address in capitals, and it is the same address.
+    #[test]
+    fn a_wallet_owns_its_address_in_capitals_and_no_text_that_a_payment_refuses() {
+        use crate::script::tests::{at, one_key, two_of_three};
+        let store = ScanStore::default();
+        for wallet in [
+            one_key(AddressType::NativeSegwit),
+            one_key(AddressType::Taproot),
+            two_of_three(),
+        ] {
+            let address = at(&wallet, Chain::External, 0).to_string();
+            assert!(owned(&wallet, &address.to_uppercase(), &store));
+            let half = address.replacen("tb1", "TB1", 1);
+            for text in [
+                "",
+                " ",
+                "tb1",
+                "junk",
+                "\u{0e17}\u{0e35}\u{0e48}",
+                &half,
+                &address[..address.len() - 1],
+                &format!("{address} "),
+                &format!("bitcoin:{address}"),
+                &wallet,
+            ] {
+                assert!(!owned(&wallet, text, &store), "{text:?}");
+                assert!(
+                    destination_on(text, KeyNetwork::Test).is_err(),
+                    "{text:?} is no destination either"
+                );
+            }
+        }
+        assert!(!owned(&two_of_three(), SOMEONE, &store));
+    }
+
+    // The wallet's own script written as an address of the other network is no address a payment of this wallet can pay.
+    #[test]
+    fn a_wallet_owns_no_address_of_the_other_network() {
+        use crate::script::tests::{at, main_multisig, multisig};
+        let (test, main) = (multisig(2, &[1, 2, 3]), main_multisig(2, &[1, 2, 3]));
+        let store = ScanStore::default();
+        let on = |descriptor: &str, network, to: Network, of: &str| {
+            let wallet = Described::parse_on(descriptor, network).unwrap();
+            let script = at(of, Chain::External, 0).script_pubkey();
+            let address = Address::from_script(&script, to).unwrap().to_string();
+            owns(&wallet, network, &address, &store).unwrap()
+        };
+        assert!(on(&test, KeyNetwork::Test, Network::Testnet4, &test));
+        assert!(!on(&test, KeyNetwork::Test, Network::Bitcoin, &test));
+        assert!(on(&main, KeyNetwork::Main, Network::Bitcoin, &main));
+        assert!(!on(&main, KeyNetwork::Main, Network::Testnet4, &main));
+        for (descriptor, network) in [(&test, KeyNetwork::Main), (&main, KeyNetwork::Test)] {
+            let address = at(descriptor, Chain::External, 0).to_string();
+            assert!(
+                wallet_owns_address(descriptor.clone(), network, address).is_err(),
+                "a wallet of the other network is refused"
+            );
+        }
+        assert!(wallet_owns_address("junk".into(), KeyNetwork::Test, SOMEONE.into()).is_err());
+    }
+
+    // The reach moves with the scan, so an address far along a long-used wallet is still its own, and so is every one that
+    // Receive hands out.
+    #[test]
+    fn a_wallet_owns_addresses_as_far_as_its_scan_reached_and_asks_nothing() {
+        use crate::script::tests::{WithMulti, at, fund_multi, one_key, two_of_three};
+        let (one, several) = (one_key(AddressType::NativeSegwit), two_of_three());
+        let mut fake = Fake::new();
+        for i in 0..=30 {
+            fake.touch(&addr(Chain::External, i));
+        }
+        fake.touch(&addr(Chain::Internal, 4));
+        fund_multi(&mut fake, &at(&several, Chain::External, 1), 50_000, '1');
+        let [handed_out, _] = [&one, &several].map(|wallet| {
+            described_snapshot(
+                &EsploraSource(&WithMulti(&fake)),
+                wallet,
+                KeyNetwork::Test,
+                &|| fake.now(),
+                &fake.store,
+            )
+            .unwrap()
+            .receive_address
+        });
+        assert_eq!(handed_out, addr(Chain::External, 31));
+
+        let before = fake.requests();
+        assert!(owned(&one, &handed_out, &fake.store));
+        for (wallet, chain, last_used) in [
+            (&one, Chain::External, Some(30)),
+            (&one, Chain::Internal, Some(4)),
+            (&several, Chain::External, Some(1)),
+            (&several, Chain::Internal, None),
+        ] {
+            let end = last_used.map_or(0, |i| i + 1) + GAP;
+            for (index, own) in [(0, true), (end - 1, true), (end, false)] {
+                assert_eq!(
+                    owned(wallet, &at(wallet, chain, index).to_string(), &fake.store),
+                    own,
+                    "{} {index} of {wallet}",
+                    chain.name()
+                );
+            }
+        }
+        assert_eq!(fake.requests(), before, "no request");
+    }
+
+    // A draft to an address the wallet owns, its own change address included, is one payment of the amount typed like any
+    // other, so what leaves is its fee and Review can name the address, the amount and the fee.
+    #[test]
+    fn a_draft_to_the_wallets_own_address_names_it_as_the_payment() {
+        use crate::script::tests::{WithMulti, at, one_key, two_of_three};
+        for wallet in [one_key(AddressType::NativeSegwit), two_of_three()] {
+            let fake = crate::spend::tests::funded(&wallet);
+            for (chain, index) in [
+                (Chain::External, 0),
+                (Chain::External, 2),
+                (Chain::Internal, 0),
+            ] {
+                let own = at(&wallet, chain, index).to_string();
+                for amount in [SendAmount::Exact(5_000), SendAmount::All] {
+                    let review = crate::spend::draft(
+                        &EsploraSource(&WithMulti(&fake)),
+                        &wallet,
+                        KeyNetwork::Test,
+                        Payment {
+                            destination: &own,
+                            amount,
+                            rate_sat_vb: 2,
+                        },
+                        &|| fake.now(),
+                        &fake.store,
+                    )
+                    .unwrap();
+                    let [paid] = &review.payments[..] else {
+                        panic!("{:?}", review.payments)
+                    };
+                    assert_eq!(paid.address, own);
+                    let spent = paid.sats + review.change_sats + review.fee_sats;
+                    match amount {
+                        SendAmount::All => assert_eq!((spent, review.change_sats), (70_000, 0)),
+                        SendAmount::Exact(sats) => assert_eq!((spent, paid.sats), (50_000, sats)),
+                    }
+                    assert!(owned(&wallet, &paid.address, &fake.store));
+                }
+            }
+        }
+    }
+
     // A several-key wallet nobody paid costs GAP reads per chain, as a one-key wallet does, and its balance, spendable
     // figure and history then ask nothing more: no coin list, no page and no tip.
     #[test]
