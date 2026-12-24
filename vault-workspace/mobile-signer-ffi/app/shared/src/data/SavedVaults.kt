@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.mebit.app.Place
+import com.mebit.app.VaultsProbe
 import com.mebit.app.VaultsStorage
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.KeyNetwork
@@ -120,8 +121,14 @@ class SavedVaults internal constructor(
      */
     private var storedEmpty: Boolean? by mutableStateOf(null)
 
-    /** Reads the stored book once per owner this run sees and writes what is owed. Never prompts, never throws, and safe to run any number of times. */
+    /**
+     * Reads the stored book once per owner this run sees and writes what is owed. A book this run has read is owed whole again once the
+     * store holds no copy that opens, because removing the phone's screen lock kills the key that copy is sealed to. Never prompts, never
+     * throws, and safe to run any number of times.
+     */
     fun sync() {
+        // Asked before the lock: iOS answers on the main thread, which may itself be waiting for that lock.
+        val stored = storage?.probe()
         synchronized(vaultsLock) {
             val me = me()
             if (me == null) {
@@ -136,10 +143,14 @@ class SavedVaults internal constructor(
                 return@synchronized
             }
             if (!readFor(me)) return@synchronized
+            if ((stored == VaultsProbe.KeyGone || stored == VaultsProbe.Empty) && current != VaultBook()) owed = true
             if (owed) save()
         }
         afterSync()
     }
+
+    /** Whether the last save failed and is still owed, so the gate tries again shortly. */
+    internal val savePending: Boolean get() = synchronized(vaultsLock) { owed && health == VaultsHealth.SaveFailed }
 
     /**
      * Changes what is saved. [change] runs on the newest state, the result shows at once and is saved before this returns, or by a later

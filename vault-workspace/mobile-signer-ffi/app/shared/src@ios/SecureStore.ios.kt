@@ -320,10 +320,26 @@ private fun list(service: String): Pair<Int, List<String>> = memScoped {
 private fun accountOf(item: COpaquePointer?): String =
     CFDictionaryGetValue(item?.reinterpret<__CFDictionary>(), kSecAttrAccount)?.let { CFBridgingRelease(CFRetain(it)) as? String } ?: ""
 
-/** What the silent [list] says the store holds. [unlocked] comes from [protectedDataAvailable]. Never prompts. */
+/**
+ * What the silent [list] says the store holds. [unlocked] comes from [protectedDataAvailable]. Never prompts. The listing answers
+ * errSecNotAvailable while any item can never be decrypted again, also beside items that still open, so each account is then asked by name.
+ */
 private fun silentProbe(service: String, unlocked: Boolean): StoreProbe {
     val (status, accounts) = list(service)
-    return probeOutcome(status, accounts, passcodeSet(), unlocked)
+    if (status != errSecNotAvailable) return probeOutcome(status, accounts, passcodeSet(), unlocked)
+    return namedProbeOutcome(Place.all.flatMap { place -> Slot.entries.map { silentStatus(service, place.account(it)) } }, passcodeSet(), unlocked)
+}
+
+/** The status of a silent attributes-only query of [account] alone. Never prompts. */
+private fun silentStatus(service: String, account: String): Int = memScoped {
+    val out = alloc<CFTypeRefVar>()
+    val silent = LAContext().apply { interactionNotAllowed = true }
+    val status = SecItemCopyMatching(
+        query(service, account, kSecReturnAttributes to kCFBooleanTrue, kSecMatchLimit to kSecMatchLimitOne, kSecUseAuthenticationContext to owned(CFBridgingRetain(silent))),
+        out.ptr,
+    )
+    owned(out.value)
+    status
 }
 
 /**
@@ -432,13 +448,30 @@ internal fun probeOutcome(status: Int, accounts: List<String>, passcodeSet: Bool
     else -> StoreProbe.Unavailable(Why.Other)
 }
 
-/** What a read's status means. [data] is the copy of the item's bytes, present only on success, and [version] the copy it came from. */
+/**
+ * What the probe makes of every account's own [silentStatus]. Turning the passcode off kills the class key of these items: they stay until the
+ * phone restarts and answer errSecNotAvailable, while one that still opens answers errSecInteractionNotAllowed (iPhone 15, iOS 27.0.1,
+ * 24 Dec 2026). So KeyGone means dead items and nothing else, read on an unlocked phone with a passcode. Anything less sure is TryLater.
+ */
+internal fun namedProbeOutcome(statuses: List<Int>, passcodeSet: Boolean, unlocked: Boolean): StoreProbe = when {
+    !passcodeSet || !unlocked -> StoreProbe.Unavailable(Why.TryLater)
+    statuses.any { it == errSecSuccess || it == errSecInteractionNotAllowed } -> StoreProbe.Present
+    statuses.any { it != errSecNotAvailable && it != errSecItemNotFound } -> StoreProbe.Unavailable(Why.TryLater)
+    statuses.any { it == errSecNotAvailable } -> StoreProbe.KeyGone
+    else -> StoreProbe.Empty
+}
+
+/**
+ * What a read's status means. [data] is the copy of the item's bytes, present only on success, and [version] the copy it came from. The owner
+ * has passed by then, so errSecNotAvailable is an item whose class key went with the passcode ([namedProbeOutcome]), which no retry opens.
+ */
 internal fun readOutcome(status: Int, data: ByteArray?, version: StoreVersion): ReadResult = when (status) {
     errSecSuccess -> data?.let { ReadResult.Bytes(it, version) } ?: ReadResult.NotFound
     errSecItemNotFound -> ReadResult.NotFound
     errSecUserCanceled -> ReadResult.Cancelled
     errSecAuthFailed -> ReadResult.Denied
     errSecInteractionNotAllowed -> ReadResult.Unavailable(Why.TryLater)
+    errSecNotAvailable -> ReadResult.KeyGone
     else -> ReadResult.Unavailable(Why.Other)
 }
 
@@ -536,7 +569,8 @@ internal fun leftAlone(slot: Slot, note: (Slot?) -> Boolean, delete: (Slot) -> I
 internal fun settledOn(slot: Slot, note: (Slot?) -> Boolean, delete: (Slot) -> Int): Boolean = leftAlone(slot, note, delete) || note(slot)
 
 /**
- * A Replace: [add]s to the slot [slotToAdd] names, moving on while an add answers duplicate, and returns the last add's status, then
+ * A Replace: [add]s to the slot [slotToAdd] names, moving on while an add answers duplicate, or errSecNotAvailable, which is what an add over an
+ * item that can never be decrypted again answers ([namedProbeOutcome]), and returns the last add's status, then
  * [delete]s the other slot, which held the copy this one replaces ([settledOn]). Both slots are taken when an earlier delete failed. Then
  * the older copy, the one beside [newest], goes first, so one failed delete does not refuse every later Replace. [added] hears the slot of
  * an add that worked, even if the Replace then answers a failure. Never SecItemUpdate, which may prompt for an item with this access control.
@@ -553,13 +587,13 @@ internal tailrec fun replaceInFreeSlot(
     val slot = free ?: newest?.other ?: return errSecDuplicateItem
     if (free == null) delete(slot)
     val status = add(slot)
-    if (status == errSecDuplicateItem && free != null) return replaceInFreeSlot(newest, add, delete, added, note, taken + slot)
+    if ((status == errSecDuplicateItem || status == errSecNotAvailable) && free != null) return replaceInFreeSlot(newest, add, delete, added, note, taken + slot)
     if (status != errSecSuccess) return status
     added(slot)
     return if (settledOn(slot, note, delete)) errSecSuccess else errSecNotAvailable
 }
 
-/** The slot a Replace adds to, given the slots whose add answered duplicate: the first not taken, or null when there is none. */
+/** The slot a Replace adds to, given the slots whose add found an item there: the first not taken, or null when there is none. */
 internal fun slotToAdd(taken: Set<Slot>): Slot? = Slot.entries.firstOrNull { it !in taken }
 
 /**

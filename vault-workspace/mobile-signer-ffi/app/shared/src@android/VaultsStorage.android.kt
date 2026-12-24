@@ -48,7 +48,7 @@ private class KeystoreVaults(path: File, private val alias: String) : VaultsStor
 
     override fun write(text: String): Boolean = synchronized(vaultsFileLock) {
         val sealed = try {
-            val aes = Cipher.getInstance(AES_GCM).apply { init(Cipher.ENCRYPT_MODE, keyStore().getKey(alias, null) as? SecretKey ?: newKey(alias)) }
+            val aes = Cipher.getInstance(AES_GCM).apply { init(Cipher.ENCRYPT_MODE, workingKey(alias) ?: remadeKey(alias)) }
             check(aes.iv.size == IV_SIZE) { "unexpected GCM IV size" }
             aes.iv + aes.doFinal(text.encodeToByteArray())
         } catch (e: Exception) {
@@ -82,7 +82,12 @@ private class KeystoreVaults(path: File, private val alias: String) : VaultsStor
     }
 
     override fun probe(): VaultsProbe = synchronized(vaultsFileLock) {
-        if (fileExists()) VaultsProbe.Present else VaultsProbe.Empty
+        if (!fileExists()) return@synchronized VaultsProbe.Empty
+        try {
+            if (workingKey(alias) == null) VaultsProbe.KeyGone else VaultsProbe.Present
+        } catch (e: Exception) {
+            VaultsProbe.Present // the Keystore cannot answer now, which proves nothing about the key
+        }
     }
 
     private fun fileExists(): Boolean = file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()
@@ -95,6 +100,19 @@ internal actual fun rememberVaultsStorage(network: KeyNetwork): VaultsStorage {
 }
 
 private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+/** The key under [alias], or null when it is gone or invalidated for good, as after the screen lock was removed. Throws when the Keystore cannot answer now. */
+private fun workingKey(alias: String): SecretKey? = try {
+    (keyStore().getKey(alias, null) as? SecretKey)?.also { Cipher.getInstance(AES_GCM).init(Cipher.ENCRYPT_MODE, it) }
+} catch (e: Exception) {
+    if (androidKeyInvalidated(e)) null else throw e
+}
+
+/** A fresh key under [alias]. The dead one goes first, because the Keystore would keep answering with it. */
+private fun remadeKey(alias: String): SecretKey {
+    keyStore().deleteEntry(alias)
+    return newKey(alias)
+}
 
 private fun newKey(alias: String): SecretKey {
     val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

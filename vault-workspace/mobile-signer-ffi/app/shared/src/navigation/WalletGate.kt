@@ -43,7 +43,9 @@ import com.mebit.app.ui.components.LocalCovered
 import com.mebit.app.ui.components.coversScreen
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.hotUseStateDir
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
 
 /** What the gate does about the phone's own screen lock. */
@@ -169,7 +171,7 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
     DisposableEffect(wallets) { onDispose { wallets.all.forEach { it.session.clear() } } }
 
     // A failed save is tried again when the app comes back, for example once the user has set a passcode, and when the lock comes
-    // back after Covered marked every saved wallet ([Wallets.lockRead]). Keyed on the lock this composition read, never on one read
+    // back after Covered marked every saved wallet ([Wallets.lockRead]). The book is saved again with them ([SavedVaults.sync]). Keyed on the lock this composition read, never on one read
     // in the ON_START callback, which may run before the gate's own read. While a save is still owed, as while a new Keystore key is
     // being made, it tries again a few times with growing waits. Not while Locked or Broken: a session with nothing in it has
     // nothing to flush there, and if the iOS store ever falls back to the Keychain's own sheet, a read holds the store's lock while
@@ -184,7 +186,12 @@ private fun NetworkGate(network: KeyNetwork, lock: LockGate, appDir: String?, un
         for (wait in SAVE_RETRY_WAITS) {
             delay(wait)
             if (gate.boot !is Boot.Open && gate.boot != Boot.Onboarding) return@LaunchedEffect
-            if (!wallets.lockRead(lockPresent = true)) return@LaunchedEffect
+            val keysOwed = wallets.lockRead(lockPresent = true)
+            val bookOwed = withContext(Dispatchers.Default) {
+                vaults.sync()
+                vaults.savePending
+            }
+            if (!keysOwed && !bookOwed) return@LaunchedEffect
         }
     }
 

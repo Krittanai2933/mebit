@@ -48,6 +48,7 @@ import platform.Security.SecItemDelete
 import platform.Security.errSecDuplicateItem
 import platform.Security.errSecInteractionNotAllowed
 import platform.Security.errSecItemNotFound
+import platform.Security.errSecNotAvailable
 import platform.Security.errSecParam
 import platform.Security.errSecSuccess
 import platform.Security.kSecAccessControlUserPresence
@@ -111,7 +112,7 @@ internal class KeychainVaults(private val service: String, private val newest: N
         val slot = current?.other ?: Slot.A
         val bytes = text.encodeToByteArray()
         var added = add(service, slot, bytes)
-        if (added == errSecDuplicateItem) {
+        if (added == errSecDuplicateItem || added == errSecNotAvailable) { // a copy is there, one that opens or one that never will
             delete(service, slot)
             added = add(service, slot, bytes)
         }
@@ -234,5 +235,7 @@ internal fun vaultsProbeOutcome(statuses: List<Int>, passcodeSet: Boolean, unloc
     statuses.any { it == errSecSuccess } -> VaultsProbe.Present
     statuses.any { it == errSecInteractionNotAllowed } -> if (unlocked) VaultsProbe.Present else VaultsProbe.Unavailable(Why.TryLater)
     statuses.isNotEmpty() && statuses.all { it == errSecItemNotFound } -> VaultsProbe.Empty
+    // Copies whose class key went with the passcode, for the reasons in [namedProbeOutcome].
+    unlocked && statuses.isNotEmpty() && statuses.all { it == errSecItemNotFound || it == errSecNotAvailable } -> VaultsProbe.KeyGone
     else -> VaultsProbe.Unavailable(Why.TryLater)
 }

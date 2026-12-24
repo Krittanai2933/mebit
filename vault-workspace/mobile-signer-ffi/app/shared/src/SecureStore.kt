@@ -72,7 +72,7 @@ sealed interface StoreProbe {
 
     data object Present : StoreProbe
 
-    /** Ciphertext without its OS key (Android). */
+    /** Ciphertext without its OS key, as after the phone's screen lock was removed. Nothing will ever open it. */
     data object KeyGone : StoreProbe
 
     class Unavailable(val why: Why) : StoreProbe
