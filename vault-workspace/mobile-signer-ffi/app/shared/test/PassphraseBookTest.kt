@@ -2,6 +2,7 @@ package com.mebit.app.data
 
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.app.Place
+import com.mebit.app.VaultsProbe
 import com.mebit.app.VaultsStorage
 import com.mebit.app.Why
 import com.mebit.app.WriteResult
@@ -29,7 +30,7 @@ private val BOOK = VaultBook(listOf(JADE, TREZOR), listOf(TWO_OF_TWO))
 /**
  * A book store whose [text] outlives the process. With [anyTime] it reads as Android's KeystoreVaults does. Otherwise it follows
  * KeychainVaults' read rule (src@ios/VaultsStorage.ios.kt): a read answers once after an owner check passed ([ownerPassed]), else ""
- * after a delete this process made, else null. [relaunch] is a new process. The next [failWrites] writes answer false and change nothing.
+ * after a delete this process made, else null. Its probe asks without a read, so it uses up no owner check. [relaunch] is a new process. The next [failWrites] writes answer false and change nothing.
  */
 private class BookStore(private val anyTime: Boolean) : VaultsStorage {
     val name = if (anyTime) "Android" else "iOS"
@@ -49,6 +50,8 @@ private class BookStore(private val anyTime: Boolean) : VaultsStorage {
 
     /** The owner field of the stored text. */
     fun owner(): String = text.lines()[1].substringAfter(' ')
+
+    override fun probe(): VaultsProbe = if (text.isEmpty()) VaultsProbe.Empty.also { emptied = true } else VaultsProbe.Present
 
     override fun read(): String? {
         if (anyTime) return text
