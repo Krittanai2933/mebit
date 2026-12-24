@@ -335,7 +335,7 @@ class PhoneSingleSigChainPayTest {
         hot.key = sessionWithWords(WORDS, PASSPHRASE)
         val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertFalse(returned, "a wallet never read")
-        assertEquals(Seen(false, "", NOT_LIVE, 0L, "tb1qreceivezero"), hot.wallet.seen(returned), "no balance is read before the first read")
+        assertEquals(Seen(false, "", NOT_LIVE, 0L, ""), hot.wallet.seen(returned), "no balance or address is known before the first read")
         assertEquals(0L, hot.wallet.lastSentAtSeconds)
         assertEquals(emptyList<PrepareCall>(), hot.prepares)
     }

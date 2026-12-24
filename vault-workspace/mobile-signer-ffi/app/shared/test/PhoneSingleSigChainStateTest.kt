@@ -122,7 +122,8 @@ class PhoneSingleSigChainStateTest {
             Shown(WalletMode.Unavailable, 0L, OFFLINE_ADDRESS, emptyList(), UNREACHABLE_SHOWN, balanceKnown = false, addressIsReal = true),
             chain.wallet.shown(),
         )
-        assertEquals(listOf(Derivation(phoneWallet().descriptor, KeyNetwork.TEST)), chain.derivations, "the offline address of this wallet, from the scan the phone keeps")
+        val asked = Derivation(phoneWallet().descriptor, KeyNetwork.TEST)
+        assertEquals(listOf(asked, asked), chain.derivations, "the offline address of this wallet, from the scan the phone keeps, before the read and again after it failed")
     }
 
     // The wallet's first address comes from its own descriptor and was saved with it, so it is this wallet's even when nothing can be read.
