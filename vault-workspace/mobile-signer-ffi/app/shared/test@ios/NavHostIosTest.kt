@@ -34,13 +34,17 @@ import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.SavedWallet
 import com.mebit.app.data.SendDraft
+import com.mebit.app.data.SelfPaymentRig
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallet
 import com.mebit.app.data.SingleSigWallets
 import com.mebit.app.data.Wallets
 import com.mebit.app.feature.onboarding.AddressTypeScreen
+import com.mebit.app.feature.send.HardwareReviewScreen
 import com.mebit.app.feature.send.S4SendScreen
+import com.mebit.app.feature.send.S5ReviewSignScreen
+import com.mebit.app.feature.send.VaultReviewScreen
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotWalletSnapshot
@@ -958,6 +962,104 @@ class NavHostIosTest {
                 settle()
                 assertEquals(opened, takesATap("cta_s4_review"), id)
                 assertEquals(!opened, "missing_key_banner" in tags(), id)
+                close()
+            }
+        }
+    }
+
+    /** Draws frames until Review has its fee, or the reason it has none, for at most ten seconds. */
+    private suspend fun Screen.untilQuoted() {
+        val began = TimeSource.Monotonic.markNow()
+        do {
+            assertTrue(began.elapsedNow() < 10.seconds, "no fee, only ${texts()}")
+            settle()
+        } while ("กำลังคำนวณ…" in texts())
+    }
+
+    /** What Review shows beside [label], in its rows. */
+    private fun Screen.row(label: String): String = texts().let { it[it.indexOf(label) + 1] }
+
+    /**
+     * Review of a payment of 1,000 sats, or of everything when [all], from each kind of wallet in turn to its own address or, when not
+     * [self], to someone else, as [check] reads it. The several-key wallet's comes after its two signatures. A fresh [rig] each.
+     */
+    private suspend fun eachReview(self: Boolean, all: Boolean = false, balanceKnown: Boolean = true, rig: () -> SelfPaymentRig = { SelfPaymentRig() }, check: suspend Screen.(String) -> Unit) {
+        val prices = QuoteCache({ null }, { 0L })
+        fun SendDraft.fill(own: String) {
+            destination = if (self) own else SelfPaymentRig.SOMEONE
+            if (all) setSendAll(20_000) else setAmountInSats(1_000)
+        }
+        suspend fun Screen.read(kind: String) {
+            untilQuoted()
+            check(kind)
+            close()
+        }
+        rig().run {
+            if (balanceKnown) phone.refresh()
+            val draft = SendDraft().apply { fill(ownOneKey) }
+            Screen { S5ReviewSignScreen(phone, false, draft, prices, { false }, { false }, { false }, {}, {}, {}) }.read("phone")
+        }
+        rig().run {
+            if (balanceKnown) jade.refresh()
+            val draft = SendDraft().apply { fill(ownOneKey) }
+            Screen { HardwareReviewScreen(jade, draft, prices, {}, {}, {}) }.read("Jade")
+        }
+        rig().run {
+            several.draft.fill(ownSeveral)
+            assertTrue(several.prepare() && several.sign(signer(0)) { true } && several.sign(signer(1)) { true })
+            Screen { VaultReviewScreen(several, 20_000L.takeIf { balanceKnown }, prices, {}, {}, {}, {}) }.read("several keys")
+        }
+    }
+
+    private fun Screen.shows(kind: String, amount: String, leaving: String, kept: String) {
+        assertTrue(amount in texts(), "$kind: the amount, in ${texts()}")
+        assertEquals("141 sat", row("ค่าธรรมเนียม"), kind)
+        assertEquals(leaving, row("หักจากกระเป๋ารวม"), kind)
+        assertEquals(kept, row("คงเหลือ"), kind)
+    }
+
+    @Test
+    fun reviewOfAPaymentToTheWalletItselfTakesOnlyTheFeeOffTheBalance(): Unit = runBlocking {
+        eachReview(self = true) { shows(it, "0.00001", leaving = "0.00000141 BTC", kept = "0.00019859 BTC") }
+        eachReview(self = true, all = true) { shows(it, "0.00019859", leaving = "0.00000141 BTC", kept = "0.00019859 BTC") }
+    }
+
+    @Test
+    fun reviewOfAPaymentToSomeoneElseTakesTheAmountAndTheFeeOffTheBalance(): Unit = runBlocking {
+        eachReview(self = false) { shows(it, "0.00001", leaving = "0.00001141 BTC", kept = "0.00018859 BTC") }
+        eachReview(self = false, all = true) { shows(it, "0.00019859", leaving = "0.0002 BTC", kept = "0.0000 BTC") }
+    }
+
+    @Test
+    fun reviewWhoseCoreCannotSayWhoseTheAddressIsCountsTheAmountAndStillPays(): Unit = runBlocking {
+        val known = mutableMapOf<String, List<String>>()
+        eachReview(self = true) { known[it] = texts() }
+        eachReview(self = true, rig = { SelfPaymentRig(owns = { _, _, _ -> error("the core failed") }) }) {
+            shows(it, "0.00001", leaving = "0.00001141 BTC", kept = "0.00018859 BTC")
+            assertTrue(takesATap(tags().first { tag -> tag in listOf("cta_s5_sign", "cta_hw_review_sign", "cta_m8_send") }), it)
+            val changed = texts().zip(known.getValue(it)).filter { (now, before) -> now != before }.map { (now, _) -> now }
+            assertEquals(listOf("0.00001141 BTC", "0.00018859 BTC"), changed, "$it: the two rows, and no address, amount or fee")
+        }
+    }
+
+    @Test
+    fun reviewShowsADashForWhatIsKeptWhileTheBalanceIsUnknown(): Unit = runBlocking {
+        eachReview(self = true, balanceKnown = false) { assertEquals("—", row("คงเหลือ"), it) }
+    }
+
+    // The coins a payment takes stay the amount and the fee, to whoever it goes.
+    @Test
+    fun reviewWarnsOfTooFewSpendableSatsForAPaymentToTheWalletItselfToo(): Unit = runBlocking {
+        for ((balance, short) in listOf(1_141L to false, 1_140L to true)) SelfPaymentRig(balance).run {
+            phone.refresh()
+            val draft = SendDraft().apply {
+                destination = ownOneKey
+                setAmountInSats(1_000)
+            }
+            Screen { S5ReviewSignScreen(phone, false, draft, QuoteCache({ null }, { 0L }), { false }, { false }, { false }, {}, {}, {}) }.run {
+                untilQuoted()
+                assertEquals("0.00000141 BTC", row("หักจากกระเป๋ารวม"))
+                assertEquals(short, "ยอดไม่พอ" in texts(), "$balance sats")
                 close()
             }
         }
