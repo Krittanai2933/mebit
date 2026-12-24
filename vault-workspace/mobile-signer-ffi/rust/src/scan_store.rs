@@ -566,7 +566,9 @@ pub(crate) mod tests {
         assert!(folder.files().is_empty(), "{:?}", folder.files());
         store.save(&ID, &entry, &scan());
         assert!(folder.files().is_empty(), "{:?}", folder.files());
-        assert_eq!(store.asked(&ID), [0, 0], "nor to what the store answers");
+        store.wallet(&ID);
+        store.save(&ID, &entry, &scan());
+        assert_eq!(store.asked(&ID), [0, 0], "nor to the wallet opened again");
         assert_eq!(
             store.wallet(&ID).lock().unwrap().scan,
             WalletScan::default()
