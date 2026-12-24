@@ -310,13 +310,13 @@ mod tests {
             proof: Some(Proof::Stored(30)),
             seen: Vec::new(),
         };
-        assert_eq!((file_only.issued(), file_only.issued_offline()), (0, 31));
+        assert_eq!((file_only.issued(), file_only.issued_unread(None)), (0, 31));
         let claims = ChainScan {
             proof: Some(Proof::Stored(30)),
             seen: vec![used; 80],
         };
-        assert_eq!(claims.issued_offline(), 30 + GAP);
-        assert_eq!(ChainScan::default().issued_offline(), 0);
+        assert_eq!(claims.issued_unread(None), 30 + GAP);
+        assert_eq!(ChainScan::default().issued_unread(None), 0);
     }
 
     /// xorshift64, so every random run is a seed that can be run again.

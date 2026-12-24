@@ -1,0 +1,663 @@
+//! A sync that a host cuts short still answers the snapshot, and the Receive screen shows the address in it. These run
+//! `hot_wallet_snapshot`'s body on such a host.
+
+use super::*;
+
+const LIMITED: &str = "esplora get: HTTP status 429, gave up after 3 attempts";
+const TIMED_OUT: &str = "esplora get: timed out, gave up after 2 attempts";
+
+/// A snapshot from a host whose reads of an address all fail with `why`.
+fn cut_short(fake: &Fake, store: &ScanStore, why: &'static str) -> HotWalletSnapshot {
+    let failing = |url: &str| match url.contains("/address/") {
+        true => Err(MobileSignerError::InvalidPsbtJson(why.into())),
+        false => fake.get(url),
+    };
+    snapshot_from(
+        &EsploraSource(&Reads(&failing)),
+        &abandon_about(),
+        "",
+        KeyNetwork::Test,
+        AddressType::NativeSegwit,
+        &|| fake.now(),
+        store,
+    )
+    .unwrap()
+}
+
+/// A wallet whose first `used` receive addresses were paid and emptied, scanned whole into `folder`.
+fn scanned(used: u32, folder: &Folder) -> Fake {
+    let mut fake = Fake::new();
+    for i in 0..used {
+        fake.touch(&addr(Chain::External, i));
+    }
+    let store = ScanStore::default();
+    store.use_dir(folder.0.clone());
+    let whole = fake.snapshot_in(&store).unwrap();
+    assert_eq!(whole.scan, HotScan::Complete);
+    assert_eq!(receive_index(&whole.receive_address), used);
+    fake
+}
+
+#[test]
+fn a_first_sync_after_a_restart_that_is_cut_short_hands_out_no_used_address() {
+    let mut wrong = Vec::new();
+    for (used, idle) in [(3, 0), (3, 7), (31, 0), (31, 7)] {
+        for why in [LIMITED, TIMED_OUT] {
+            let folder = Folder::new("cut-short-restart");
+            let fake = scanned(used, &folder);
+            fake.tick(Duration::from_secs(idle * 60 * 60));
+            let restarted = ScanStore::default();
+            restarted.use_dir(folder.0.clone());
+            let shown = cut_short(&fake, &restarted, why);
+            assert_eq!(shown.scan, HotScan::Continuing);
+            let (shown, offline) = (
+                receive_index(&shown.receive_address),
+                receive_index(&last_receive(&abandon_account(), &restarted).unwrap()),
+            );
+            assert_eq!(
+                offline, used,
+                "what the app shows when the call fails instead"
+            );
+            if shown < used {
+                wrong.push(format!(
+                    "{used} used, {idle} h later, {why:?}: receive {shown}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "used addresses handed out:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_full_pass_cut_short_keeps_the_address_the_last_sync_handed_out() {
+    let mut fake = Fake::new();
+    fake.fund(&addr(Chain::External, 0), 1_000, '1');
+    fake.fund_unconfirmed(&addr(Chain::External, 1), 2_000, '2');
+    let before = receive_index(&fake.snapshot("").unwrap().receive_address);
+    fake.tick(PUBLIC_FULL_PASS);
+    let shown = cut_short(&fake, &fake.store, LIMITED);
+    assert_eq!(shown.scan, HotScan::Continuing);
+    let offline = last_receive(&abandon_account(), &fake.store).unwrap();
+    assert_eq!(
+        (
+            before,
+            receive_index(&shown.receive_address),
+            receive_index(&offline)
+        ),
+        (2, 2, 2),
+        "handed out before, by the pass cut short, and offline after it"
+    );
+}
+
+#[test]
+fn money_sent_to_the_address_a_cut_short_sync_showed_is_in_the_balance_of_the_next_syncs() {
+    let folder = Folder::new("cut-short-paid");
+    let mut fake = scanned(3, &folder);
+    fake.tick(PUBLIC_FULL_PASS);
+    let restarted = ScanStore::default();
+    restarted.use_dir(folder.0.clone());
+    let shown = cut_short(&fake, &restarted, LIMITED).receive_address;
+    fake.tick(Duration::from_secs(60));
+    assert_eq!(
+        fake.snapshot_in(&restarted).unwrap().scan,
+        HotScan::Complete
+    );
+    fake.fund(&shown, 50_000, '7');
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        fake.tick(Duration::from_secs(60 * 60));
+        let next = fake.snapshot_in(&restarted).unwrap();
+        seen.push((next.scan, next.balance_sats));
+    }
+    assert_eq!(seen, [(HotScan::Complete, 50_000); 5], "one sync an hour");
+}
+
+/// What a host does with a read of a URL: Some is the text it fails with.
+type Fails<'a> = &'a (dyn Fn(&str) -> Option<&'static str> + Sync);
+
+/// The snapshot of the abandon-about wallet in `store`, from a host that is `fake` but for the reads `fails` names.
+fn sync_with(
+    fake: &Fake,
+    store: &ScanStore,
+    fails: Fails,
+) -> Result<HotWalletSnapshot, MobileSignerError> {
+    let host = |url: &str| match fails(url) {
+        Some(why) => Err(MobileSignerError::InvalidPsbtJson(why.into())),
+        None => fake.get(url),
+    };
+    snapshot_from(
+        &EsploraSource(&Reads(&host)),
+        &abandon_about(),
+        "",
+        KeyNetwork::Test,
+        AddressType::NativeSegwit,
+        &|| fake.now(),
+        store,
+    )
+}
+
+/// How far a sync got and the receive index in its snapshot.
+fn shown(snapshot: &HotWalletSnapshot) -> (HotScan, u32) {
+    (snapshot.scan, receive_index(&snapshot.receive_address))
+}
+
+/// The receive index the app shows with no request.
+fn offline(store: &ScanStore) -> u32 {
+    receive_index(&last_receive(&abandon_account(), store).unwrap())
+}
+
+/// The scans the app holds after a restart that reads `folder`.
+fn restarted(folder: &Folder) -> ScanStore {
+    let store = ScanStore::default();
+    store.use_dir(folder.0.clone());
+    store
+}
+
+/// Limits the summary of receive `index`, so a sync keeps the windows of ten below it.
+fn limited_at(index: u32) -> impl Fn(&str) -> Option<&'static str> + Sync {
+    let url = format!("/address/{}", addr(Chain::External, index));
+    move |asked| asked.ends_with(&url).then_some(LIMITED)
+}
+
+/// Limits every read of a change address.
+fn limited_change() -> impl Fn(&str) -> Option<&'static str> + Sync {
+    let change: Vec<String> = (0..2 * GAP).map(|i| addr(Chain::Internal, i)).collect();
+    move |asked| {
+        change
+            .iter()
+            .any(|address| asked.contains(address))
+            .then_some(LIMITED)
+    }
+}
+
+/// Every place one sync can be cut: a host that limits every read from the `k`th on, for every `step`th `k` until the sync
+/// ends whole. The chain does not change after the last whole read, so each cut shows the address that read handed out.
+fn cut_at_every_read(
+    (used, pending, step): (u32, u32, usize),
+    idle: Duration,
+    restart: bool,
+) -> Vec<String> {
+    let expected = addr(Chain::External, used + pending);
+    let mut wrong = Vec::new();
+    for k in (0..).step_by(step) {
+        let folder = Folder::new("cut-every-read");
+        let mut fake = Fake::new();
+        for i in 0..used {
+            fake.touch(&addr(Chain::External, i));
+        }
+        for i in used..used + pending {
+            fake.fund_unconfirmed(&addr(Chain::External, i), 1_000, '1');
+        }
+        let first = restarted(&folder);
+        let whole = fake.snapshot_in(&first).unwrap();
+        assert_eq!(
+            (whole.scan, &whole.receive_address),
+            (HotScan::Complete, &expected)
+        );
+        fake.tick(idle);
+        let store = match restart {
+            true => restarted(&folder),
+            false => first,
+        };
+        let from = fake.requests() + k;
+        let cut = sync_with(&fake, &store, &|_| {
+            (fake.requests() >= from).then_some(LIMITED)
+        })
+        .unwrap();
+        let after = last_receive(&abandon_account(), &store).unwrap();
+        if (&cut.receive_address, &after) != (&expected, &expected) {
+            wrong.push(format!(
+                "cut at read {k}: {:?}, then offline {}",
+                shown(&cut),
+                receive_index(&after)
+            ));
+        }
+        if cut.scan == HotScan::Complete {
+            assert!(k > 3, "no cut was tried");
+            break;
+        }
+    }
+    wrong
+}
+
+#[test]
+fn a_sync_cut_at_any_read_shows_the_address_of_the_last_whole_read() {
+    let mut wrong = Vec::new();
+    for wallet in [(3, 0, 1), (21, 0, 6), (1, 1, 1)] {
+        let (used, pending, _) = wallet;
+        for idle in [Duration::from_secs(60), PUBLIC_FULL_PASS] {
+            for restart in [false, true] {
+                // Not covered: a full pass due at the first sync after a restart drops the file's flags before any host
+                // answers, and only they knew a payment that was in the mempool at the last whole read.
+                if restart && pending > 0 && idle == PUBLIC_FULL_PASS {
+                    continue;
+                }
+                wrong.extend(
+                    cut_at_every_read(wallet, idle, restart)
+                        .into_iter()
+                        .map(|cut| {
+                            format!(
+                                "{used} used, {pending} pending, {idle:?}, restart {restart}, {cut}"
+                            )
+                        }),
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// Receive 5 and 24 were paid and a reorg undid the payment to 5, so a restore asks receive 0 to 19 and stops. Once a
+// sync heard the whole of that gap it shows nothing past it, wherever it is cut after that and whatever was shown before.
+#[test]
+fn a_sync_cut_short_after_a_reorg_shows_nothing_past_the_gap_it_was_told_of() {
+    let reach = last_asked_by_a_restore(&[24]);
+    assert_eq!(reach, 19);
+    for restart in [false, true] {
+        for cut in [Some(20), Some(29), Some(30), Some(40), None] {
+            let folder = Folder::new("cut-reorg");
+            let mut fake = Fake::new();
+            fake.fund(&addr(Chain::External, 5), 7_000, '5');
+            fake.fund(&addr(Chain::External, 24), 9_000, '9');
+            let first = restarted(&folder);
+            assert_eq!(
+                shown(&fake.snapshot_in(&first).unwrap()),
+                (HotScan::Complete, 25)
+            );
+            undo_payment(&mut fake, 5);
+            fake.tick(PUBLIC_FULL_PASS);
+            let store = match restart {
+                true => restarted(&folder),
+                false => first,
+            };
+            let cut_short = match cut {
+                Some(index) => sync_with(&fake, &store, &limited_at(index)),
+                None => sync_with(&fake, &store, &limited_change()),
+            }
+            .unwrap();
+            let case = format!("restart {restart}, cut at {cut:?}");
+            assert_eq!(shown(&cut_short), (HotScan::Continuing, reach), "{case}");
+            assert_eq!(offline(&store), reach, "{case}, offline");
+            fake.tick(SHARE_TTL);
+            let whole = fake.snapshot_in(&store).unwrap();
+            assert_eq!(shown(&whole), (HotScan::Complete, reach), "{case}, whole");
+            // A routine sync keeps what the whole read was told, so cutting it does not climb back to 25.
+            fake.tick(SHARE_TTL);
+            let routine = sync_with(&fake, &store, &limited_at(0)).unwrap();
+            assert_eq!(shown(&routine), (HotScan::Continuing, reach), "{case}");
+        }
+    }
+}
+
+// A payment in the mempool to receive 1 was replaced and never confirms. A sync cut short cannot know that, so the wallet
+// stays at receive 2. A whole read does, and what was shown before holds the wallet at 2 no longer.
+#[test]
+fn a_whole_read_moves_the_address_back_and_a_later_cut_short_sync_leaves_it_there() {
+    let mut fake = Fake::new();
+    fake.fund(&addr(Chain::External, 0), 1_000, '1');
+    fake.fund_unconfirmed(&addr(Chain::External, 1), 2_000, '2');
+    assert_eq!(shown(&fake.snapshot("").unwrap()), (HotScan::Complete, 2));
+    let dropped = addr(Chain::External, 1);
+    fake.stats.remove(&dropped);
+    fake.utxos.remove(&dropped);
+    fake.tick(PUBLIC_FULL_PASS);
+    let cut = |fake: &Fake| shown(&sync_with(fake, &fake.store, &limited_at(0)).unwrap());
+    assert_eq!(cut(&fake), (HotScan::Continuing, 2));
+    fake.tick(SHARE_TTL);
+    assert_eq!(shown(&fake.snapshot("").unwrap()), (HotScan::Complete, 1));
+    assert_eq!(offline(&fake.store), 1);
+    fake.tick(PUBLIC_FULL_PASS);
+    assert_eq!(cut(&fake), (HotScan::Continuing, 1));
+    assert_eq!(offline(&fake.store), 1);
+}
+
+// A host claims confirmed use of receive 2 to 9 and lists no payment there. Its claims go, and so does what the scan knew
+// of the payment in the mempool to receive 1, but neither moves the address.
+#[test]
+fn a_host_caught_lying_moves_the_address_neither_way() {
+    let mut fake = Fake::new();
+    fake.fund(&addr(Chain::External, 0), 1_000, '1');
+    fake.fund_unconfirmed(&addr(Chain::External, 1), 2_000, '2');
+    assert_eq!(shown(&fake.snapshot("").unwrap()), (HotScan::Complete, 2));
+    let claimed: Vec<String> = (2..10).map(|i| addr(Chain::External, i)).collect();
+    let lying = |url: &str| {
+        let of = |address: &String| url.ends_with(&format!("/address/{address}"));
+        match claimed.iter().any(of) {
+            true => Ok(used_stats(0)),
+            false => fake.get(url),
+        }
+    };
+    let limited = |_: &str| Err(MobileSignerError::InvalidPsbtJson(LIMITED.into()));
+    let sync = |hosts: Vec<Host>| {
+        let snapshot = snapshot_from(
+            &EsploraSource(&Hosts {
+                hosts,
+                at: Mutex::new(0),
+            }),
+            &abandon_about(),
+            "",
+            KeyNetwork::Test,
+            AddressType::NativeSegwit,
+            &|| fake.now(),
+            &fake.store,
+        );
+        shown(&snapshot.unwrap())
+    };
+    for (hosts, scan) in [
+        (vec![&lying as Host], HotScan::Unverified),
+        (vec![&lying, &limited], HotScan::Continuing),
+        (vec![&limited], HotScan::Continuing),
+        (vec![&lying], HotScan::Unverified),
+    ] {
+        fake.tick(PUBLIC_FULL_PASS);
+        assert_eq!(sync(hosts), (scan, 2));
+        assert_eq!(offline(&fake.store), 2, "offline after {scan:?}");
+    }
+    fake.tick(SHARE_TTL);
+    let honest = |url: &str| fake.get(url);
+    assert_eq!(sync(vec![&honest]), (HotScan::Complete, 2));
+}
+
+#[test]
+fn a_sync_that_fails_after_one_cut_short_and_one_cut_short_after_that_keep_the_address() {
+    for (used, pending, restart) in [(3, 0, true), (31, 0, true), (31, 0, false), (1, 1, false)] {
+        let folder = Folder::new("cut-then-failed");
+        let mut fake = Fake::new();
+        for i in 0..used {
+            fake.touch(&addr(Chain::External, i));
+        }
+        for i in used..used + pending {
+            fake.fund_unconfirmed(&addr(Chain::External, i), 1_000, '1');
+        }
+        let first = restarted(&folder);
+        fake.snapshot_in(&first).unwrap();
+        fake.tick(PUBLIC_FULL_PASS);
+        let store = match restart {
+            true => restarted(&folder),
+            false => first,
+        };
+        let expected = used + pending;
+        let case = format!("{used} used, {pending} pending, restart {restart}");
+        let cut = shown(&sync_with(&fake, &store, &limited_at(0)).unwrap());
+        assert_eq!(cut, (HotScan::Continuing, expected), "{case}");
+        for _ in 0..2 {
+            fake.tick(SHARE_TTL);
+            // A summary that times out fails the sync, where one refused by a request limit cuts it short.
+            let first = format!("/address/{}", addr(Chain::External, 0));
+            let failed = sync_with(&fake, &store, &|url| {
+                url.ends_with(&first).then_some(TIMED_OUT)
+            });
+            assert!(failed.is_err(), "{case}: {failed:?}");
+            assert_eq!(offline(&store), expected, "{case}, after the failure");
+            fake.tick(SHARE_TTL);
+            let cut = shown(&sync_with(&fake, &store, &limited_at(0)).unwrap());
+            assert_eq!(cut, (HotScan::Continuing, expected), "{case}, cut again");
+        }
+        fake.tick(SHARE_TTL);
+        assert_eq!(
+            shown(&fake.snapshot_in(&store).unwrap()),
+            (HotScan::Complete, expected),
+            "{case}"
+        );
+    }
+}
+
+// The receive chain is read whole and the change chain is not, so a payment that landed since is known.
+#[test]
+fn a_sync_cut_short_on_the_change_chain_moves_on_past_a_new_payment() {
+    for restart in [false, true] {
+        for idle in [Duration::from_secs(60), PUBLIC_FULL_PASS] {
+            for confirmed in [false, true] {
+                let folder = Folder::new("cut-change");
+                let mut fake = scanned(3, &folder);
+                let store = restarted(&folder);
+                if !restart {
+                    fake.snapshot_in(&store).unwrap();
+                }
+                match confirmed {
+                    true => fake.fund(&addr(Chain::External, 3), 5_000, '3'),
+                    false => fake.fund_unconfirmed(&addr(Chain::External, 3), 5_000, '3'),
+                }
+                fake.tick(idle);
+                let cut = sync_with(&fake, &store, &limited_change()).unwrap();
+                let case = format!("restart {restart}, {idle:?}, confirmed {confirmed}");
+                assert_eq!(shown(&cut), (HotScan::Continuing, 4), "{case}");
+                assert_eq!(offline(&store), 4, "{case}, offline");
+                // The next full pass forgets what that sync was told, and not what it showed.
+                fake.tick(PUBLIC_FULL_PASS);
+                let next = cut_short(&fake, &store, LIMITED);
+                assert_eq!(shown(&next), (HotScan::Continuing, 4), "{case}, next");
+            }
+        }
+    }
+}
+
+// The app reads a snapshot and then the history, and a call this soon after another shares its sync.
+#[test]
+fn a_call_that_shares_a_cut_short_sync_shows_the_same_address_and_asks_nothing() {
+    let folder = Folder::new("cut-shared");
+    let fake = scanned(31, &folder);
+    fake.tick(PUBLIC_FULL_PASS);
+    let store = restarted(&folder);
+    let cut = cut_short(&fake, &store, LIMITED);
+    assert_eq!(shown(&cut), (HotScan::Continuing, 31));
+    let before = fake.requests();
+    fake.tick(SHARE_TTL - Duration::from_secs(1));
+    assert_eq!(fake.snapshot_in(&store).unwrap(), cut);
+    assert_eq!(fake.requests(), before, "shared");
+    fake.tick(Duration::from_secs(1));
+    assert_eq!(
+        shown(&fake.snapshot_in(&store).unwrap()),
+        (HotScan::Complete, 31)
+    );
+    assert!(fake.requests() > before, "past the share window");
+}
+
+/// A wallet's addresses, counting how many are derived.
+struct Counted(Account, Cell<usize>);
+
+impl AddressSource for Counted {
+    fn address(&self, chain: Chain, index: u32) -> Result<Address, MobileSignerError> {
+        self.1.set(self.1.get() + 1);
+        self.0.address(chain, index)
+    }
+    fn id(&self) -> WalletId {
+        self.0.id()
+    }
+}
+
+// A damaged file names the last index a scan file can hold. The gap its own flags show still caps the address. Without that
+// gap, as when a full pass is due or the flags are damaged too, the cut-short sync shows the address after the index, as
+// docs/04-open-items.md item 116 accepts, but derives that one key and no way there. The first whole read ends the claim.
+#[test]
+fn a_damaged_files_huge_index_derives_one_key_and_ends_at_the_next_whole_read() {
+    let huge = (1u32 << 31) - 1 - GAP;
+    for (all_used, idle, capped) in [
+        (false, Duration::from_secs(60), Some(2 + GAP)),
+        (false, PUBLIC_FULL_PASS, None),
+        (true, Duration::from_secs(60), None),
+    ] {
+        let case = format!("all used {all_used}, {idle:?}");
+        let expected = capped.unwrap_or(huge + 1);
+        let folder = Folder::new("cut-damaged");
+        let fake = scanned(3, &folder);
+        let file = folder.0.join(&folder.files()[0]);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut damaged = text.replacen("\"proof\":2", &format!("\"proof\":{huge}"), 1);
+        assert_ne!(damaged, text);
+        if all_used {
+            let unused = damaged.clone();
+            damaged = damaged.replacen(",0", ",15", 23);
+            assert_ne!(damaged, unused);
+        }
+        std::fs::write(&file, damaged).unwrap();
+        fake.tick(idle);
+
+        let store = restarted(&folder);
+        let wallet = Counted(abandon_account(), Cell::new(0));
+        let keys = Cell::new(0);
+        let limited = |_: &str| -> Result<String, _> {
+            Err(MobileSignerError::InvalidPsbtJson(LIMITED.into()))
+        };
+        let synced = synced_by(
+            &EsploraSource(&Reads(&limited)),
+            &wallet,
+            KeyNetwork::Test,
+            &|| fake.now(),
+            &store,
+            |chain, index| {
+                keys.set(keys.get() + 1);
+                wallet.0.key(chain, index)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            synced.next_unused(Chain::External).address.to_string(),
+            addr(Chain::External, expected),
+            "{case}"
+        );
+        assert!(
+            keys.get() + wallet.1.get() <= 2 * GAP as usize + 5,
+            "{case}: {} keys and {} addresses derived",
+            keys.get(),
+            wallet.1.get()
+        );
+        assert_eq!(
+            last_receive(&abandon_account(), &store).unwrap(),
+            addr(Chain::External, expected)
+        );
+        fake.tick(SHARE_TTL);
+        assert_eq!(
+            shown(&fake.snapshot_in(&store).unwrap()),
+            (HotScan::Complete, 3),
+            "{case}"
+        );
+        assert_eq!(offline(&store), 3, "{case}");
+    }
+}
+
+// A Jade or Safe 7 one-key wallet reads its snapshot by descriptor, and a several-key wallet reads its balance and then
+// asks for the receive address.
+#[test]
+fn described_wallets_keep_the_address_when_a_sync_is_cut_short() {
+    use crate::script::tests::{WithMulti, at, fund_multi, one_key, two_of_three};
+    for (descriptor, several) in [
+        (one_key(AddressType::NativeSegwit), false),
+        (one_key(AddressType::Taproot), false),
+        (two_of_three(), true),
+    ] {
+        for (restart, pending) in [(true, false), (false, false), (false, true)] {
+            let case = format!("{descriptor}, restart {restart}, pending {pending}");
+            let folder = Folder::new("cut-described");
+            let mut fake = Fake::new();
+            for index in 0..2 {
+                let to = at(&descriptor, Chain::External, index);
+                match several {
+                    true => {
+                        fund_multi(&mut fake, &to, 1_000, ['1', '2'][index as usize]);
+                    }
+                    false => fake.touch(&to.to_string()),
+                }
+            }
+            let next = 2 + u32::from(pending);
+            if pending {
+                let to = at(&descriptor, Chain::External, 2).to_string();
+                fake.fund_unconfirmed(&to, 2_000, '3');
+            }
+            let expected = at(&descriptor, Chain::External, next).to_string();
+            let wallet = Described::parse_on(&descriptor, KeyNetwork::Test).unwrap();
+            let read = |store: &ScanStore, limited: bool| {
+                let host = |url: &str| match limited && url.contains("/address/") {
+                    true => Err(MobileSignerError::InvalidPsbtJson(LIMITED.into())),
+                    false => WithMulti(&fake).get(url),
+                };
+                let (reads, clock) = (Reads(&host), || fake.now());
+                let source = EsploraSource(&reads);
+                match several {
+                    true => {
+                        let read = described_balance(
+                            &source,
+                            &descriptor,
+                            KeyNetwork::Test,
+                            &clock,
+                            store,
+                        )
+                        .unwrap();
+                        (read.scan, last_receive(&wallet, store).unwrap())
+                    }
+                    false => {
+                        let read = described_snapshot(
+                            &source,
+                            &descriptor,
+                            KeyNetwork::Test,
+                            &clock,
+                            store,
+                        )
+                        .unwrap();
+                        assert_eq!(read.receive_address, last_receive(&wallet, store).unwrap());
+                        (read.scan, read.receive_address)
+                    }
+                }
+            };
+            let first = restarted(&folder);
+            assert_eq!(
+                read(&first, false),
+                (HotScan::Complete, expected.clone()),
+                "{case}"
+            );
+            fake.tick(PUBLIC_FULL_PASS);
+            let store = match restart {
+                true => restarted(&folder),
+                false => first,
+            };
+            assert_eq!(
+                read(&store, true),
+                (HotScan::Continuing, expected.clone()),
+                "{case}, cut short"
+            );
+            fake.tick(SHARE_TTL);
+            assert_eq!(
+                read(&store, false),
+                (HotScan::Complete, expected),
+                "{case}, whole again"
+            );
+        }
+    }
+}
+
+// Wherever the sync was cut, a payment to what it showed is counted, by the sync that ends the pass when that asks the address,
+// and by the one after it when the pass had asked the address before the payment landed.
+#[test]
+fn money_sent_to_what_a_sync_cut_anywhere_showed_is_counted_within_two_syncs() {
+    for restart in [false, true] {
+        for cut in [0, 10, 30, 40, 50] {
+            let folder = Folder::new("cut-paid-anywhere");
+            let mut fake = scanned(31, &folder);
+            let store = restarted(&folder);
+            if !restart {
+                fake.snapshot_in(&store).unwrap();
+            }
+            fake.tick(PUBLIC_FULL_PASS);
+            let shown_to_payer = sync_with(&fake, &store, &limited_at(cut)).unwrap();
+            let case = format!("restart {restart}, cut at {cut}");
+            assert_eq!(shown_to_payer.scan, HotScan::Continuing, "{case}");
+            fake.fund(&shown_to_payer.receive_address, 50_000, '7');
+            for hour in 0..3 {
+                fake.tick(Duration::from_secs(60 * 60));
+                let next = fake.snapshot_in(&store).unwrap();
+                assert_eq!(next.scan, HotScan::Complete, "{case}, hour {hour}");
+                if hour > 0 || cut <= 31 {
+                    assert_eq!(
+                        (shown(&next), next.balance_sats),
+                        ((HotScan::Complete, 32), 50_000),
+                        "{case}, hour {hour}"
+                    );
+                }
+            }
+        }
+    }
+}
