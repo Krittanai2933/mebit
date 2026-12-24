@@ -1324,7 +1324,7 @@ internal object IntegrityCheckingUniffiLib : Library {
         if (uniffi_mobile_signer_ffi_checksum_func_wallet_last_receive_address() != 26566.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
-        if (uniffi_mobile_signer_ffi_checksum_func_wallet_owns_address() != 63076.toShort()) {
+        if (uniffi_mobile_signer_ffi_checksum_func_wallet_owns_address() != 43031.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_wallet_qr_parts() != 36703.toShort()) {
@@ -5909,8 +5909,9 @@ public actual fun `walletLastReceiveAddress`(`descriptor`: kotlin.String, `netwo
 }
 
 /**
- * True when `address` is one of the wallet `descriptor` describes, as far as `own_addresses` reaches, with no request. A
- * payment to such an address leaves only its fee. False for text that is no address of `network`.
+ * True when `address` is one of the wallet `descriptor` describes, among the first `GAP` of each chain and those a
+ * scan has asked, with no request and no wait for a sync in progress. A payment to such an address leaves only its fee.
+ * False for text that is no address of `network`.
  */
 @Throws(MobileSignerException::class)
 public actual fun `walletOwnsAddress`(`descriptor`: kotlin.String, `network`: KeyNetwork, `address`: kotlin.String): kotlin.Boolean {

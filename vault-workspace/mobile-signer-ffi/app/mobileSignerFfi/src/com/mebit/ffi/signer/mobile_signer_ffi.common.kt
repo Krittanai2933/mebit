@@ -1953,8 +1953,9 @@ public expect fun `walletHistory`(`descriptor`: kotlin.String, `network`: KeyNet
 public expect fun `walletLastReceiveAddress`(`descriptor`: kotlin.String, `network`: KeyNetwork): kotlin.String
 
 /**
- * True when `address` is one of the wallet `descriptor` describes, as far as `own_addresses` reaches, with no request. A
- * payment to such an address leaves only its fee. False for text that is no address of `network`.
+ * True when `address` is one of the wallet `descriptor` describes, among the first `GAP` of each chain and those a
+ * scan has asked, with no request and no wait for a sync in progress. A payment to such an address leaves only its fee.
+ * False for text that is no address of `network`.
  */
 @Throws(MobileSignerException::class)
 public expect fun `walletOwnsAddress`(`descriptor`: kotlin.String, `network`: KeyNetwork, `address`: kotlin.String): kotlin.Boolean

@@ -1543,8 +1543,9 @@ pub fn is_valid_address(address: String, network: KeyNetwork) -> bool {
     Address::from_str(&address).is_ok_and(|a| a.require_network(network_of(network)).is_ok())
 }
 
-/// True when `address` is one of the wallet `descriptor` describes, as far as `own_addresses` reaches, with no request. A
-/// payment to such an address leaves only its fee. False for text that is no address of `network`.
+/// True when `address` is one of the wallet `descriptor` describes, among the first `GAP` of each chain and those a
+/// scan has asked, with no request and no wait for a sync in progress. A payment to such an address leaves only its fee.
+/// False for text that is no address of `network`.
 #[uniffi::export]
 pub fn wallet_owns_address(
     descriptor: String,
@@ -1562,11 +1563,21 @@ fn owns(
     address: &str,
     store: &ScanStore,
 ) -> Result<bool, MobileSignerError> {
-    let parsed = Address::from_str(address).and_then(|a| a.require_network(network_of(network)));
-    match parsed {
-        Ok(address) => Ok(own_addresses(wallet, store)?.contains_key(&address.to_string())),
-        Err(_) => Ok(false),
+    let Ok(address) =
+        Address::from_str(address).and_then(|a| a.require_network(network_of(network)))
+    else {
+        return Ok(false);
+    };
+    let paid = address.script_pubkey();
+    let asked = store.asked(&wallet.id());
+    for chain in [Chain::External, Chain::Internal] {
+        for index in 0..asked[chain as usize].max(GAP) {
+            if wallet.address(chain, index)?.script_pubkey() == paid {
+                return Ok(true);
+            }
+        }
     }
+    Ok(false)
 }
 
 /// A signed payment that has not been posted anywhere.
