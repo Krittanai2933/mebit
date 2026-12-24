@@ -108,7 +108,7 @@ private fun workingKey(alias: String): SecretKey? = try {
     if (androidKeyInvalidated(e)) null else throw e
 }
 
-/** A fresh key under [alias]. The dead one goes first, because the Keystore would keep answering with it. */
+/** A fresh key under [alias], in place of the dead one. */
 private fun remadeKey(alias: String): SecretKey {
     keyStore().deleteEntry(alias)
     return newKey(alias)
