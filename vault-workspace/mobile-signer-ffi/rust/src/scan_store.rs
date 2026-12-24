@@ -504,6 +504,7 @@ pub(crate) mod tests {
                 ChainScan::default(),
             ],
             full: Some(FullPass::Ended(1_762_300_000)),
+            handed_out: Some(4),
         }
     }
 

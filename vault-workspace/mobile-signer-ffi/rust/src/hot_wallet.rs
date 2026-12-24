@@ -7722,14 +7722,15 @@ pub(crate) mod tests {
             58 + AGREEING + 2 * PROOF_READS + 14 + AGREEING + 4,
             "each chain's proven index proven again, a routine sync, the read that agrees and the coin lists"
         );
-        // The file holds flags and each chain's proven index. No address, amount, key or txid.
+        // The file holds flags, each chain's proven index and the receive index shown last. No address, amount, key or txid.
         let [file] = folder.files().try_into().unwrap();
         let text = fs::read_to_string(folder.0.join(file)).unwrap();
         assert!(!text.contains("tb1"), "{text}");
         let json: Value = serde_json::from_str(&text).unwrap();
         let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["chains", "full", "version", "wallet"]);
+        assert_eq!(keys, ["chains", "full", "handedOut", "version", "wallet"]);
+        assert_eq!(json["handedOut"], 3, "an index and nothing else");
         for chain in json["chains"].as_array().unwrap() {
             let mut keys: Vec<&String> = chain.as_object().unwrap().keys().collect();
             keys.sort();
