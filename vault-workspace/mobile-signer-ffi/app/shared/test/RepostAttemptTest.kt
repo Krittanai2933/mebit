@@ -372,6 +372,19 @@ class RepostAttemptTest {
         }
     }
 
+    /** A second bump the phone cannot save is never posted, and the guard stays on the first, which may still go out. */
+    @Test
+    fun aBumpThatWasNeverPostedDoesNotHideTheOneThatWentOut() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val first = held(Replacement.FeeBump)
+        val second = first.copy(prepared = first.prepared.copy(txid = "d".repeat(64), feeSats = 4_000uL))
+        val attempt = RepostAttempt()
+        attempt.postReplacement(scope, first, SendDraft()) { Repost.Refused }.join()
+        attempt.postReplacement(scope, second, SendDraft()) { Repost.Failed }.join()
+        attempt.start(scope, BUMP_TXID, { true }, SendDraft()) { Repost.Out }.join()
+        assertEquals(first.prepared.feeSats, attempt.sentBump?.feeSats, "the fee Review shows for the first bump")
+    }
+
     // C3 and A4. Back, รับ and cancel wait while a replacement signs or posts, as they do while a repost runs.
     @Test
     fun leavingWaitsWhileAReplacementSignsOrPosts() = runBlocking {
