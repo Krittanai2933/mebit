@@ -251,10 +251,14 @@ class SavedVaultsTest {
         val storage = FakeVaultsStorage()
         create(opened(storage), (1..3).map(::numbered))
 
-        storage.unreadable = true // this run's first read could not finish, so its create is queued
+        storage.unreadable = true // this run's first read could not finish, so its edit is queued
         val vaults = opened(storage)
         val vaultDraft = VaultDraft(vaults)
-        val made = create(vaults, (4..6).map(::numbered))
+        val made = create(opened(FakeVaultsStorage()), (4..6).map(::numbered))
+        vaults.edit { b ->
+            val number = nextNumber(b.lastVaultNumber, b.vaults.map { it.id }, "vault_")
+            b.copy(vaults = b.vaults + made.copy(id = "vault_$number"), lastVaultNumber = number)
+        }
         vaultDraft.noteCreated(made)
         assertEquals(made.address, vaultDraft.selectedVault()?.address)
 

@@ -74,12 +74,10 @@ import com.mebit.app.data.ImportPending
 import com.mebit.app.data.ImportProblem
 import com.mebit.app.data.ImportSaved
 import com.mebit.app.data.UNREADABLE_FILE
-import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.alreadyInAppLine
 import com.mebit.app.data.importReview
 import com.mebit.app.data.networkRefusal
 import com.mebit.app.data.problemOf
-import com.mebit.app.data.vaultsNoticeText
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.ScanBlocked
@@ -95,6 +93,7 @@ import com.mebit.app.data.addRefusalLine
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.keyLine
 import com.mebit.app.data.unopenedNotice
+import com.mebit.app.data.walletNotSavedText
 import com.mebit.app.data.ffiImportSeedDraft
 import com.mebit.app.data.liveQuoteCache
 import com.mebit.app.feature.keys.AddKeyScreen
@@ -918,6 +917,7 @@ internal fun MebitNavHost(
                                     null
                                 }
                                 is VaultCreate.KeyNotSaved -> keyNotKeptText(made.key.session)
+                                VaultCreate.NotSaved -> walletNotSavedText(vaults)
                                 VaultCreate.Refused -> {
                                     navigate(MovieRoute.T18BackendError)
                                     null
@@ -1067,7 +1067,7 @@ internal fun MebitNavHost(
                                         land(stackAfterCreate(backStack))
                                     }
                                     is ImportSaved.Duplicate -> importLine = alreadyInAppLine(saved.name)
-                                    ImportSaved.NotSaved -> importLine = vaultsNoticeText(VaultsHealth.SaveFailed)
+                                    ImportSaved.NotSaved -> importLine = walletNotSavedText(vaults)
                                 }
                             },
                             onBack = onBack,
