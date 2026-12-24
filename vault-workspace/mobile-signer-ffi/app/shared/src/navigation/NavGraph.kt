@@ -82,6 +82,7 @@ import com.mebit.app.data.problemOf
 import com.mebit.app.data.vaultsNoticeText
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.SaveState
+import com.mebit.app.data.ScanBlocked
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.StartNotice
 import com.mebit.app.data.VaultCreate
@@ -179,6 +180,7 @@ import com.mebit.app.feature.send.VaultReviewScreen
 import com.mebit.app.feature.send.VaultSendScreen
 import com.mebit.app.feature.send.VaultSentScreen
 import com.mebit.app.rememberBiometrics
+import com.mebit.app.rememberBluetoothAccess
 import com.mebit.app.rememberFakeDeviceScript
 import com.mebit.app.rememberFakeDeviceSwitch
 import com.mebit.app.rememberIsDebugBuild
@@ -244,7 +246,12 @@ internal fun MebitNavHost(
     val fakeSwitch = rememberFakeDeviceSwitch()
     val scriptText = rememberFakeDeviceScript()
     val fake = remember(fakeSwitch, scriptText) { if (fakeDeviceAllowed() && fakeSwitch) FakeDevice(fakeScript(scriptText)) else null }
-    val scan: suspend (WalletKind) -> List<FoundWallet> = fake?.let { it::scan } ?: { kind -> scanWallets(kind) }
+    val bluetoothAccess = rememberBluetoothAccess()
+    // Every search for a device goes through here, adding a key and signing alike, so none starts before the phone allows it.
+    val scan: suspend (WalletKind) -> List<FoundWallet> = fake?.let { it::scan } ?: { kind ->
+        bluetoothAccess()?.let { throw ScanBlocked(it) }
+        scanWallets(kind)
+    }
     val openLink: (FoundWallet) -> DeviceLink = fake?.let { it::open } ?: ::bleLink
     val names = remember(vaults, wallets) { Names(vaults, wallets) }
     val keyring = remember(vaults, wallets, pairings, fake) {

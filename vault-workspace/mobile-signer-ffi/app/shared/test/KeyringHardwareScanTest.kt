@@ -65,7 +65,72 @@ class KeyringHardwareScanTest {
 
         val denied = KeyringStore(scan = { throw BleException.PermissionDenied("open Settings") })
         denied.scanHardware()
-        assertEquals(HardwareScan.Done(emptyList(), ScanProblem.PermissionDenied("open Settings")), denied.hardwareScan)
+        assertEquals(HardwareScan.Done(emptyList(), ScanProblem.Blocked(ScanBlock.BluetoothDenied)), denied.hardwareScan)
+    }
+
+    // The app asks the user before each kind's search, so a second search after a refusal would ask twice.
+    @Test
+    fun aBlockedSearchAsksOnceAndEndsTheScanWithWhatBlocksIt(): Unit = runBlocking {
+        for (block in ScanBlock.entries) {
+            val asked = mutableListOf<WalletKind>()
+            val store = KeyringStore(scan = { kind ->
+                asked += kind
+                throw ScanBlocked(block)
+            })
+            store.scanHardware()
+            assertEquals(HardwareScan.Done(emptyList(), ScanProblem.Blocked(block)), store.hardwareScan)
+            assertEquals(listOf(WalletKind.JADE), asked, "$block")
+        }
+    }
+
+    @Test
+    fun aBlockAfterTheFirstKindKeepsItsRowsAndIsSaidOverAnEarlierFailure(): Unit = runBlocking {
+        val blocked = HardwareScan.Done(listOf(jade), ScanProblem.Blocked(ScanBlock.LocationOff))
+        val store = KeyringStore(scan = { kind -> if (kind == WalletKind.JADE) listOf(jade) else throw ScanBlocked(ScanBlock.LocationOff) })
+        store.scanHardware()
+        assertEquals(blocked, store.hardwareScan)
+
+        val afterFailure = KeyringStore(scan = { kind -> throw if (kind == WalletKind.JADE) BleException.Link("gatt 133") else ScanBlocked(ScanBlock.LocationOff) })
+        afterFailure.scanHardware()
+        assertEquals(blocked.copy(found = emptyList()), afterFailure.hardwareScan)
+    }
+
+    @Test
+    fun aScanAfterTheGrantFindsTheDevicesAndForgetsTheBlock(): Unit = runBlocking {
+        var granted = false
+        val store = KeyringStore(scan = { kind ->
+            if (!granted) throw ScanBlocked(ScanBlock.BluetoothDenied)
+            if (kind == WalletKind.JADE) listOf(jade) else listOf(safe7)
+        })
+        store.scanHardware()
+        assertIs<ScanProblem.Blocked>(assertIs<HardwareScan.Done>(store.hardwareScan).problem)
+        granted = true
+        store.scanHardware()
+        assertEquals(HardwareScan.Done(listOf(jade, safe7), null), store.hardwareScan)
+    }
+
+    @Test
+    fun aScanLeftWhileTheUserIsAskedEndsWithNoProblemAndTheNextOneAsksAgain(): Unit = runBlocking {
+        val answers = mutableListOf<CompletableDeferred<ScanBlock?>>()
+        val store = KeyringStore(scan = {
+            val answer = CompletableDeferred<ScanBlock?>().also(answers::add)
+            answer.await()?.let { throw ScanBlocked(it) }
+            listOf(jade)
+        })
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { store.scanHardware(listOf(WalletKind.JADE)) }
+        // A second tap on the search while the user is asked asks nothing more. One that did would wait for its answer.
+        withTimeout(1_000) { store.scanHardware(listOf(WalletKind.JADE)) }
+        assertEquals(1, answers.size)
+        first.cancelAndJoin()
+        assertEquals(HardwareScan.Done(emptyList(), null), store.hardwareScan)
+
+        val second = launch(start = CoroutineStart.UNDISPATCHED) { store.scanHardware(listOf(WalletKind.JADE)) }
+        assertEquals(2, answers.size)
+        answers.first().complete(ScanBlock.BluetoothDenied) // the late answer to the search the user left
+        assertEquals(HardwareScan.Scanning(emptyList()), store.hardwareScan)
+        answers.last().complete(null)
+        second.join()
+        assertEquals(HardwareScan.Done(listOf(jade), null), store.hardwareScan)
     }
 
     @Test

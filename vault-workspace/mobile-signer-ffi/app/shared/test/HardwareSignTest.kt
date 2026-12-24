@@ -2,6 +2,8 @@ package com.mebit.app.feature.send
 
 import com.mebit.app.data.AnswerRefused
 import com.mebit.app.data.NOT_READY_NOTE
+import com.mebit.app.data.ScanBlock
+import com.mebit.app.data.ScanBlocked
 import com.mebit.app.data.jadeOtherNetworkLine
 import com.mebit.app.data.SeveralDevices
 import com.mebit.ffi.signer.BleException
@@ -10,10 +12,19 @@ import com.mebit.ffi.signer.MobileSignerException
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
 import com.mebit.ffi.signer.WalletKind
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+
+/** What each block of the search is on a sign page. */
+private val BLOCKED = mapOf(
+    ScanBlock.BluetoothDenied to DeviceFailure.BluetoothDenied,
+    ScanBlock.LocationDenied to DeviceFailure.LocationDenied,
+    ScanBlock.LocationOff to DeviceFailure.LocationOff,
+)
 
 class HardwareSignTest {
     @Test
@@ -87,6 +98,9 @@ class HardwareSignTest {
             assertEquals(DeviceFailure.WrongKey, deviceFailure(BleException.WrongDevice("a Safe 3"), step))
             assertEquals(DeviceFailure.NotFound, deviceFailure(BleException.NotFound("none in range"), step))
             assertEquals(DeviceFailure.BluetoothOff, deviceFailure(BleException.BluetoothOff("off"), step))
+            assertEquals(DeviceFailure.BluetoothOff, deviceFailure(BleException.Unsupported("no adapter"), step))
+            assertEquals(DeviceFailure.BluetoothDenied, deviceFailure(BleException.PermissionDenied("scan"), step), "Bluetooth is on, mebit may not use it")
+            for ((block, failure) in BLOCKED) assertEquals(failure, deviceFailure(ScanBlocked(block), step), "$block at $step")
             for (lost in listOf(BleException.Disconnected("down"), BleException.Timeout("slow"), BleException.Link("gatt"), BleException.PairingFailed("code"), IllegalStateException())) {
                 assertEquals(DeviceFailure.Lost, deviceFailure(lost, step), "$lost at $step")
             }
@@ -144,6 +158,40 @@ class HardwareSignTest {
         assertEquals("Fingerprint ไม่ตรง", wrong.title, "a device that holds another key")
         assertNull(wrong.subtitle)
         assertEquals("ไม่มีลายเซ็นถูกบันทึก เงินยังไม่ถูกส่ง", wrong.line)
+    }
+
+    @Test
+    fun aBlockedSearchSaysItsBlockAndThatNothingWasSigned() {
+        assertEquals(ScanBlock.entries.toSet(), BLOCKED.keys)
+        for ((block, failure) in BLOCKED) {
+            val text = deviceFailureText(failure, "Jade")
+            assertEquals(
+                listOf(block.title, block.message, "ไม่ได้", null, "ไม่มีลายเซ็นถูกบันทึก · เงินยังไม่ถูกส่ง"),
+                listOf(text.title, text.subtitle, text.pill, text.kicker, text.line),
+            )
+            assertEquals(block, failure.block, "the button opens the settings of this block")
+        }
+        assertEquals(BLOCKED.values.toSet(), DeviceFailure.entries.filter { it.block != null }.toSet(), "no other failure offers the settings")
+    }
+
+    @Test
+    fun bluetoothOffKeepsItsOwnWords() {
+        val off = deviceFailureText(DeviceFailure.BluetoothOff, "Jade")
+        assertEquals(listOf("เชื่อมต่ออุปกรณ์หลุด", null, "หลุด", "BLUETOOTH OFF"), listOf(off.title, off.subtitle, off.pill, off.kicker))
+        assertEquals("มือถือยังมองไม่เห็นอุปกรณ์ เปิด Bluetooth ในตั้งค่า แล้วกลับมาลองใหม่ ไม่มีข้อมูลถูกส่งออก", off.line)
+    }
+
+    @Test
+    fun aRunBlockedAtTheSearchSignsOnItsRetryAfterTheGrant(): Unit = runBlocking {
+        var blocked: ScanBlock? = ScanBlock.BluetoothDenied
+        val run = DeviceSignRun(this, WalletKind.JADE) { _, _ -> blocked?.let { throw ScanBlocked(it) } ?: true }
+        run.start()
+        yield()
+        assertEquals(SignStage.Failed(DeviceFailure.BluetoothDenied, SignStep.Connecting), run.stage)
+        blocked = null
+        run.start()
+        yield()
+        assertEquals(SignStage.Signed, run.stage)
     }
 
     @Test
