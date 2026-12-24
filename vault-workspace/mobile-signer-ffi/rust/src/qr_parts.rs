@@ -7,6 +7,12 @@ use std::sync::Mutex;
 /// Longest fragment in a part. 140 bytes keeps a part at about QR version 10 in alphanumeric mode.
 const MAX_FRAGMENT: usize = 140;
 
+/// Most parts a scanned UR may state. The largest file the app opens, 64 KiB (`MAX_PICKED_BYTES`), fits at 64 bytes a
+/// part, and the 4 KiB descriptor `script` reads fits at 4. The `ur` crate believes the stated count, and its work on
+/// one mixed part grows with the square of it, so one QR that states a million parts would hold the scan screen for
+/// over a minute.
+const MAX_PARTS: usize = 1024;
+
 /// The text as `ur:bytes` parts, uppercased so a QR uses its alphanumeric mode. Only the plain
 /// fragments `1..=N` come back, so a screen that cycles them shows an exact "x / N". A text that
 /// fits one fragment is one single-part UR.
@@ -70,6 +76,14 @@ impl QrPartsReader {
                 Err(e) => return refused(&e.to_string()),
             }
         } else {
+            let stated = rest
+                .split('/')
+                .nth(1)
+                .and_then(|indices| indices.split_once('-'))
+                .and_then(|(_, count)| count.parse().ok());
+            if !stated.is_some_and(|count: usize| count <= MAX_PARTS) {
+                return refused("no part count, or more parts than a wallet file has");
+            }
             let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = decoder.receive(&lower) {
                 return refused(&e.to_string());
