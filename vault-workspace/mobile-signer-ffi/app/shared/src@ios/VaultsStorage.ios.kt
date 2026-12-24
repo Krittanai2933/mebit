@@ -76,6 +76,9 @@ internal fun vaultsService(network: KeyNetwork): String = network.alias(SERVICE)
 /** The account of this slot's copy of the book. */
 private val Slot.book: String get() = if (this == Slot.A) "book.a" else "book.b"
 
+/** An account nothing is ever saved under. While the Keychain answers, it answers errSecItemNotFound, so two dead copies are told from a Keychain that is out. */
+private const val NEVER_SAVED = "book.none"
+
 /** The saved vaults in the Keychain, kept as the wallet is: add then delete across two named accounts, never SecItemUpdate and never a listing, for the reasons in `KeychainShelf`. */
 internal class KeychainVaults(private val service: String, private val newest: NewestCopy) : VaultsStorage {
     private val lock = NSLock()
@@ -137,7 +140,7 @@ internal class KeychainVaults(private val service: String, private val newest: N
     override fun probe(): VaultsProbe {
         val unlocked = protectedDataAvailable()
         return locked {
-            val statuses = Slot.entries.map { slotStatus(service, it) }
+            val statuses = (Slot.entries.map { it.book } + NEVER_SAVED).map { silentStatus(service, it) }
             vaultsProbeOutcome(statuses, passcodeSet(), unlocked).also {
                 if (it == VaultsProbe.Empty) emptied = true
             }
@@ -200,23 +203,6 @@ private fun add(service: String, slot: Slot, bytes: ByteArray): Int {
 
 private fun delete(service: String, slot: Slot): Int = memScoped { SecItemDelete(query(service, slot.book)) }
 
-private fun slotStatus(service: String, slot: Slot): Int = memScoped {
-    val out = alloc<CFTypeRefVar>()
-    val silent = LAContext().apply { interactionNotAllowed = true }
-    val status = SecItemCopyMatching(
-        query(
-            service,
-            slot.book,
-            kSecReturnAttributes to kCFBooleanTrue,
-            kSecMatchLimit to kSecMatchLimitOne,
-            kSecUseAuthenticationContext to owned(CFBridgingRetain(silent)),
-        ),
-        out.ptr,
-    )
-    owned(out.value)
-    status
-}
-
 /** A query with what every query carries (generic password, the service, never synchronizable), [account], and [extra]. */
 private fun MemScope.query(service: String, account: String, vararg extra: Pair<CFStringRef?, CFTypeRef?>): CFDictionaryRef? {
     val query = owned(CFDictionaryCreateMutable(null, 0, kCFTypeDictionaryKeyCallBacks.ptr, kCFTypeDictionaryValueCallBacks.ptr))
@@ -237,7 +223,7 @@ internal fun vaultsProbeOutcome(statuses: List<Int>, passcodeSet: Boolean, unloc
     statuses.any { it == errSecSuccess } -> VaultsProbe.Present
     statuses.any { it == errSecInteractionNotAllowed } -> if (unlocked) VaultsProbe.Present else VaultsProbe.Unavailable(Why.TryLater)
     statuses.isNotEmpty() && statuses.all { it == errSecItemNotFound } -> VaultsProbe.Empty
-    // Copies whose class key went with the passcode, for the reasons in [namedProbeOutcome].
+    // Copies whose class key went with the passcode, for the reasons in [namedProbeOutcome]. [NEVER_SAVED] is the account that must answer it is empty.
     unlocked && errSecItemNotFound in statuses && statuses.all { it == errSecItemNotFound || it == errSecNotAvailable } -> VaultsProbe.KeyGone
     else -> VaultsProbe.Unavailable(Why.TryLater)
 }

@@ -233,8 +233,9 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
                 leftAlone(it, newest.getValue(place)::note) { older -> delete(service, place.account(older)) }
             }
         }
-        // A copy beside a dead item is the only one that opens, so a Replace knows which slot it may free.
-        if (ReadResult.KeyGone in reads.values) reads.entries.singleOrNull { it.value is ReadResult.Bytes }?.let { lastKnown[place] = it.key }
+        // A copy beside an empty slot or a dead item is the only one that opens, so a Replace that finds both slots taken knows which it may free.
+        val (opening, others) = reads.entries.partition { it.value is ReadResult.Bytes }
+        if (opening.size == 1 && others.all { it.value == ReadResult.NotFound || it.value == ReadResult.KeyGone }) lastKnown[place] = opening.single().key
         reads.values.forEach { if (it !== result) (it as? ReadResult.Bytes)?.bytes?.fill(0) }
         return result
     }
@@ -333,7 +334,7 @@ private fun silentProbe(service: String, unlocked: Boolean): StoreProbe {
 }
 
 /** The status of a silent attributes-only query of [account] alone. Never prompts. */
-private fun silentStatus(service: String, account: String): Int = memScoped {
+internal fun silentStatus(service: String, account: String): Int = memScoped {
     val out = alloc<CFTypeRefVar>()
     val silent = LAContext().apply { interactionNotAllowed = true }
     val status = SecItemCopyMatching(
