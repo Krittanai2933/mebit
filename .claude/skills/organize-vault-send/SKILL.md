@@ -33,7 +33,7 @@ Run this check when a change touches any of these:
 - `vault-workspace/mobile-signer-ffi/app/shared/src/feature/send/VaultDeviceSign.kt`: the device signing run that calls `signOnDevice`.
 - `vault-workspace/mobile-signer-ffi/app/shared/src/feature/send/VaultPhoneSign.kt`: Sign on iPhone, which calls `sign` with the owner check when it opens and on ลองอีกครั้ง.
 - `vault-workspace/mobile-signer-ffi/app/shared/src/navigation/NavGraph.kt`: the `confirmSign` the Sign on iPhone route passes, and every way that makes a `VaultSend`.
-- `vault-workspace/mobile-signer-ffi/app/shared/test/OrganizeVaultSendSpec.kt`.
+- `vault-workspace/mobile-signer-ffi/app/shared/test/OrganizeVaultSendSpecTest.kt`.
 - A new call of `sign`, `signOnDevice` or `broadcast` anywhere.
 
 Leave the check alone when the diff does not touch those.
@@ -43,10 +43,10 @@ Leave the check alone when the diff does not touch those.
 From `vault-workspace/mobile-signer-ffi/app`:
 
 ```bash
-./kotlin test -m shared -p android --include-classes com.mebit.app.data.OrganizeVaultSendSpec
+./kotlin test -m shared -p android --include-classes com.mebit.app.data.OrganizeVaultSendSpecTest
 ```
 
-On Windows the launcher is `.\kotlin.bat` with the same arguments. One command. Every Rust call is a fake `DescribedCore` and every device a `FakeDeviceLink` behind the send's `HardwareLink`, so it does not need the Rust library. The class walks every sequence itself. There is no separate model file.
+On Windows the launcher is `.\kotlin.bat` with the same arguments. One command. Every Rust call is a fake `DescribedCore` and every device a `FakeDeviceLink` behind the send's `HardwareLink`, so it does not need the Rust library. The class walks every sequence itself, and it also runs in the full Android and iOS suites. Its name must end in `Test`, because the Android suite skips any other class. There is no separate model file.
 
 ## Bounds
 
@@ -90,8 +90,8 @@ Move the sync commit below only after you have read the covered functions at the
 
 | | |
 |---|---|
-| Sync commit | the commit that put device signatures through the gate (the first line of `git log --reverse --format=%h -S PrepareWhileDeviceSigns -- vault-workspace/mobile-signer-ffi/app/shared/test/OrganizeVaultSendSpec.kt`) |
-| Spec | `vault-workspace/mobile-signer-ffi/app/shared/test/OrganizeVaultSendSpec.kt`, `broadcastRequiresDistinctVaultFingerprints` |
+| Sync commit | the commit that put device signatures through the gate (the first line of `git log --reverse --format=%h -S PrepareWhileDeviceSigns -- vault-workspace/mobile-signer-ffi/app/shared/test`) |
+| Spec | `vault-workspace/mobile-signer-ffi/app/shared/test/OrganizeVaultSendSpecTest.kt`, `broadcastRequiresDistinctVaultFingerprints` |
 | Draft | `VaultSend.kt`: `prepare`, `sign`, `signOnDevice`, `collect`, `begin`, `keep`, `broadcast`, `signedFingerprints`, `readyToBroadcast`, `needsKey` |
 | Call sites | `VaultSendScreens.kt`: 5.1 `cta_m1_review`, 5.2 `cta_m2_sign_<i>` per key the payment still needs (a phone key's opens Sign on iPhone), the review's `cta_m8_send`. `VaultPhoneSign.kt`: `SignOnPhoneScreen`, which runs `sign` when it opens and on ลองอีกครั้ง. `NavGraph.kt`: the Sign on iPhone route's `confirmSign` |
 | Rust gate | `rust/src/spend.rs`: `finished` and `review`'s `signers`, with their tests. `rust/src/ble.rs`: `sign_wallet` and `ensure_registered`, with their tests |

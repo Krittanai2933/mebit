@@ -23,7 +23,7 @@ import kotlin.test.fail
  * [VaultSend], replayed on a fresh one, with fake Rust answers and fake devices, two of the answers lies a bindings bug could tell. The
  * fakes keep the model: which keys truly signed the payment the last prepare made.
  */
-class OrganizeVaultSendSpec {
+class OrganizeVaultSendSpecTest {
     @Test
     fun broadcastRequiresDistinctVaultFingerprints() = runBlocking {
         val violations = mutableListOf<Violation>()
