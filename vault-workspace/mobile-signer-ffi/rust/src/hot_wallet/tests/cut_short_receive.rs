@@ -12,7 +12,7 @@ fn cut_short(fake: &Fake, store: &ScanStore, why: &'static str) -> HotWalletSnap
         true => Err(MobileSignerError::InvalidPsbtJson(why.into())),
         false => fake.get(url),
     };
-    snapshot_from(
+    let snapshot = snapshot_from(
         &EsploraSource(&Reads(&failing)),
         &abandon_about(),
         "",
@@ -20,8 +20,20 @@ fn cut_short(fake: &Fake, store: &ScanStore, why: &'static str) -> HotWalletSnap
         AddressType::NativeSegwit,
         &|| fake.now(),
         store,
-    )
-    .unwrap()
+    );
+    kept(store, &abandon_account());
+    snapshot.unwrap()
+}
+
+/// The receive index `store` gives for `wallet` without waiting for a sync, once it is also what the wallet's scan gives.
+/// Only for a wallet no sync runs on, because the scan is behind the lock a sync holds.
+fn kept(store: &ScanStore, wallet: &dyn AddressSource) -> u32 {
+    let id = wallet.id();
+    let given = store.receive(&id);
+    let entry = store.wallet(&id);
+    let scan = &entry.try_lock().expect("no sync runs").scan;
+    assert_eq!(given, scan.receive_unread(), "the index beside the scan");
+    given
 }
 
 /// A wallet whose first `used` receive addresses were paid and emptied, scanned whole into `folder`.
@@ -129,7 +141,7 @@ fn sync_with(
         Some(why) => Err(MobileSignerError::InvalidPsbtJson(why.into())),
         None => fake.get(url),
     };
-    snapshot_from(
+    let snapshot = snapshot_from(
         &EsploraSource(&Reads(&host)),
         &abandon_about(),
         "",
@@ -137,7 +149,9 @@ fn sync_with(
         AddressType::NativeSegwit,
         &|| fake.now(),
         store,
-    )
+    );
+    kept(store, &abandon_account());
+    snapshot
 }
 
 /// How far a sync got and the receive index in its snapshot.
@@ -147,7 +161,10 @@ fn shown(snapshot: &HotWalletSnapshot) -> (HotScan, u32) {
 
 /// The receive index the app shows with no request.
 fn offline(store: &ScanStore) -> u32 {
-    receive_index(&last_receive(&abandon_account(), store).unwrap())
+    let account = abandon_account();
+    let shown = receive_index(&last_receive(&account, store).unwrap());
+    assert_eq!(shown, kept(store, &account));
+    shown
 }
 
 /// The scans the app holds after a restart that reads `folder`.
@@ -958,4 +975,260 @@ fn a_whole_read_that_moves_the_address_back_holds_after_a_restart() {
         shown(&cut_short(&fake, &again, LIMITED)),
         (HotScan::Continuing, 1)
     );
+}
+
+/// Runs `sync` on a host that hangs at its first read of an address, and `meanwhile` once it hangs there. The host then
+/// answers what `answer` gives, and the sync ends.
+fn while_a_sync_hangs<T: Send>(
+    answer: Host,
+    sync: impl FnOnce(Host) + Send,
+    meanwhile: impl FnOnce() -> T + Send,
+) -> T {
+    let (hangs, hanging) = std::sync::mpsc::channel();
+    let (ends, ended) = std::sync::mpsc::channel::<()>();
+    let (hangs, ended) = (Mutex::new(hangs), Mutex::new(ended));
+    let host = move |url: &str| {
+        if url.contains("/address/") {
+            let _ = hangs.lock().unwrap().send(());
+            // Err once the test dropped `ends`, which frees every read.
+            let _ = ended.lock().unwrap().recv();
+        }
+        answer(url)
+    };
+    std::thread::scope(|threads| {
+        threads.spawn(move || sync(&host));
+        hanging
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the sync asks for an address");
+        let (tell, told) = std::sync::mpsc::channel();
+        threads.spawn(move || tell.send(meanwhile()));
+        let told = told.recv_timeout(Duration::from_secs(5));
+        drop(ends);
+        told.expect("an answer before the host's")
+    })
+}
+
+// Receive asks for the address a wallet showed last while an earlier read of that wallet still waits for its host, as when
+// the app's page was closed and opened again. The page is blank until the core answers, so the answer waits for no host.
+#[test]
+fn the_kept_address_is_there_while_a_sync_of_the_wallet_hangs() {
+    let folder = Folder::new("kept-hang-words");
+    let mut fake = scanned(4, &folder);
+    fake.touch(&addr(Chain::External, 4));
+    fake.tick(Duration::from_secs(60 * 60));
+    let store = restarted(&folder);
+    let shown = while_a_sync_hangs(
+        &|url: &str| fake.get(url),
+        |host| {
+            snapshot_from(
+                &EsploraSource(&Reads(host)),
+                &abandon_about(),
+                "",
+                KeyNetwork::Test,
+                AddressType::NativeSegwit,
+                &|| fake.now(),
+                &store,
+            )
+            .unwrap();
+        },
+        || last_receive(&abandon_account(), &store).unwrap(),
+    );
+    assert_eq!(receive_index(&shown), 4, "while the host hangs");
+    assert_eq!(offline(&store), 5, "past the payment that the sync found");
+}
+
+#[test]
+fn the_kept_address_of_a_described_wallet_is_there_while_a_sync_of_it_hangs() {
+    use crate::script::tests::{WithMulti, at, fund_multi, one_key, two_of_three};
+    for (descriptor, several) in [
+        (one_key(AddressType::NativeSegwit), false),
+        (one_key(AddressType::Taproot), false),
+        (two_of_three(), true),
+    ] {
+        let folder = Folder::new("kept-hang-described");
+        let mut fake = Fake::new();
+        for (index, txid) in [(0, '1'), (1, '2')] {
+            let to = at(&descriptor, Chain::External, index);
+            match several {
+                true => {
+                    fund_multi(&mut fake, &to, 1_000, txid);
+                }
+                false => fake.touch(&to.to_string()),
+            }
+        }
+        let wallet = Described::parse_on(&descriptor, KeyNetwork::Test).unwrap();
+        let sync = |host: Host, store: &ScanStore| {
+            let (reads, clock) = (Reads(host), || fake.now());
+            let source = EsploraSource(&reads);
+            let read = described_balance(&source, &descriptor, KeyNetwork::Test, &clock, store);
+            assert_eq!(read.unwrap().scan, HotScan::Complete, "{descriptor}");
+        };
+        let answer = |url: &str| WithMulti(&fake).get(url);
+        sync(&answer, &restarted(&folder));
+        fake.tick(Duration::from_secs(60 * 60));
+        let store = restarted(&folder);
+        let shown = while_a_sync_hangs(
+            &answer,
+            |host| sync(host, &store),
+            || last_receive(&wallet, &store).unwrap(),
+        );
+        assert_eq!(
+            shown,
+            at(&descriptor, Chain::External, 2).to_string(),
+            "{descriptor}"
+        );
+        assert_eq!(kept(&store, &wallet), 2, "{descriptor}, after it");
+    }
+}
+
+// One wallet through every way a sync ends, each of which leaves the scan another address to show. A restart after each
+// reads the same one from the file.
+#[test]
+fn the_kept_address_follows_the_scan_through_every_way_a_sync_ends() {
+    let folder = Folder::new("kept-every-end");
+    let mut fake = scanned_with_a_pending_payment(&folder);
+    let store = restarted(&folder);
+    let both = |store: &ScanStore| (offline(store), offline(&restarted(&folder)));
+    assert_eq!(both(&store), (2, 2), "read from the file");
+
+    fake.fund(&addr(Chain::External, 2), 3_000, '3');
+    fake.tick(SHARE_TTL);
+    let cut = sync_with(&fake, &store, &limited_change()).unwrap();
+    assert_eq!(cut.scan, HotScan::Continuing);
+    assert_eq!(both(&store), (3, 3), "cut short past a new payment");
+
+    // The round ends whole first, because a sync that goes on with it does not ask receive 3 again.
+    fake.tick(SHARE_TTL);
+    assert_eq!(fake.snapshot_in(&store).unwrap().scan, HotScan::Complete);
+    fake.fund_unconfirmed(&addr(Chain::External, 3), 4_000, '4');
+    fake.tick(SHARE_TTL);
+    let limited = limited_change();
+    let failed = sync_with(&fake, &store, &|url| limited(url).map(|_| TIMED_OUT));
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(both(&store), (4, 4), "failed past a new payment");
+
+    let no_host = snapshot_from(
+        &EsploraSource(&Refusing(TIMED_OUT)),
+        &abandon_about(),
+        "",
+        KeyNetwork::Test,
+        AddressType::NativeSegwit,
+        &|| fake.now(),
+        &store,
+    );
+    assert!(no_host.is_err(), "{no_host:?}");
+    assert_eq!(both(&store), (4, 4), "no host to ask");
+
+    let replaced = addr(Chain::External, 3);
+    fake.stats.remove(&replaced);
+    fake.utxos.remove(&replaced);
+    fake.tick(PUBLIC_FULL_PASS);
+    let whole = fake.snapshot_in(&store).unwrap();
+    assert_eq!(shown(&whole), (HotScan::Complete, 3));
+    assert_eq!(both(&store), (3, 3), "a whole read moved it back");
+
+    let claimed = format!("/address/{}", addr(Chain::External, 5));
+    let lying = |url: &str| match url.ends_with(&claimed) {
+        true => Ok(used_stats(0)),
+        false => fake.get(url),
+    };
+    fake.tick(PUBLIC_FULL_PASS);
+    let caught = snapshot_from(
+        &EsploraSource(&Reads(&lying)),
+        &abandon_about(),
+        "",
+        KeyNetwork::Test,
+        AddressType::NativeSegwit,
+        &|| fake.now(),
+        &store,
+    );
+    assert_eq!(shown(&caught.unwrap()), (HotScan::Unverified, 3));
+    assert_eq!(both(&store), (3, 3), "a host caught lying");
+
+    store.forget();
+    assert_eq!(both(&store), (0, 0), "forgotten");
+    fake.tick(SHARE_TTL);
+    let again = fake.snapshot_in(&store).unwrap();
+    assert_eq!(shown(&again), (HotScan::Complete, 3));
+    assert_eq!(both(&store), (3, 3), "read again after it");
+}
+
+// A reorg undoes the payment to receive 5, so a restore stops at 19 and the whole read goes back there from 25.
+#[test]
+fn the_kept_address_goes_back_with_a_whole_read_after_a_reorg() {
+    let mut fake = Fake::new();
+    fake.fund(&addr(Chain::External, 5), 7_000, '5');
+    fake.fund(&addr(Chain::External, 24), 9_000, '9');
+    fake.snapshot("").unwrap();
+    assert_eq!(offline(&fake.store), 25);
+    undo_payment(&mut fake, 5);
+    fake.tick(PUBLIC_FULL_PASS);
+    fake.snapshot("").unwrap();
+    assert_eq!(offline(&fake.store), 19);
+}
+
+#[test]
+fn a_sync_that_ends_after_a_forget_brings_no_kept_address_back() {
+    let folder = Folder::new("kept-forget");
+    let fake = scanned(4, &folder);
+    fake.tick(Duration::from_secs(60 * 60));
+    let store = restarted(&folder);
+    let during = while_a_sync_hangs(
+        &|url: &str| fake.get(url),
+        |host| {
+            snapshot_from(
+                &EsploraSource(&Reads(host)),
+                &abandon_about(),
+                "",
+                KeyNetwork::Test,
+                AddressType::NativeSegwit,
+                &|| fake.now(),
+                &store,
+            )
+            .unwrap();
+        },
+        || {
+            store.forget();
+            offline(&store)
+        },
+    );
+    assert_eq!(during, 0, "forgotten while the sync hangs");
+    assert_eq!(offline(&store), 0, "after that sync ended");
+    assert_eq!(offline(&restarted(&folder)), 0, "nor from a file");
+}
+
+// As when the user switches network and back: each wallet keeps the folder it was opened from, and its own address.
+#[test]
+fn each_wallet_keeps_its_address_when_a_second_folder_is_named() {
+    use crate::script::tests::{at, one_key};
+    let (first, second) = (Folder::new("kept-first"), Folder::new("kept-second"));
+    let mut fake = scanned(3, &first);
+    let descriptor = one_key(AddressType::Taproot);
+    let other = Described::parse_on(&descriptor, KeyNetwork::Test).unwrap();
+    for index in 0..2 {
+        fake.touch(&at(&descriptor, Chain::External, index).to_string());
+    }
+    let answer = |url: &str| fake.get(url);
+    let (reads, clock) = (Reads(&answer), || fake.now());
+    let source = EsploraSource(&reads);
+    let read = |store: &ScanStore| {
+        described_snapshot(&source, &descriptor, KeyNetwork::Test, &clock, store).unwrap()
+    };
+    assert_eq!(read(&restarted(&second)).scan, HotScan::Complete);
+
+    let store = restarted(&first);
+    assert_eq!(offline(&store), 3);
+    store.use_dir(second.0.clone());
+    assert_eq!(kept(&store, &other), 2, "opened from the second folder");
+    assert_eq!(offline(&store), 3, "still open from the first");
+    store.use_dir(first.0.clone());
+    assert_eq!((offline(&store), kept(&store, &other)), (3, 2));
+
+    fake.touch(&addr(Chain::External, 3));
+    store.use_dir(second.0.clone());
+    fake.tick(SHARE_TTL);
+    fake.snapshot_in(&store).unwrap();
+    assert_eq!((offline(&store), kept(&store, &other)), (4, 2));
+    assert_eq!(offline(&restarted(&first)), 4, "saved where it was opened");
+    assert_eq!(offline(&restarted(&second)), 0, "and not in the other");
 }
