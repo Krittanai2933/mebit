@@ -6,8 +6,9 @@
 
 use std::collections::HashSet;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitcoin::block::Header;
 use bitcoin::consensus::encode::deserialize_hex;
@@ -864,7 +865,7 @@ impl Http {
 impl Transport for Http {
     fn get(&self, url: &str) -> Result<String, MobileSignerError> {
         let base = self.base()?;
-        let url = on_host_from(canonical_base(self.network), url, base);
+        let url = past_caches(on_host_from(canonical_base(self.network), url, base));
         let net = net_of(self.network);
         get_forgetting(
             &|| {
@@ -1697,6 +1698,22 @@ pub(crate) fn on_host_from(canonical: &str, url: &str, base: &str) -> String {
     }
 }
 
+/// `url` with a query no earlier read used when it asks about an address, so the answer is the host's and not a
+/// cache's. blockstream.info keeps such an answer for 10 seconds in several caches that expire apart, so just after a
+/// payment one address could answer from before it and the next from after it. Measured on 2026-12-23: a request header
+/// `Cache-Control: no-cache` still got cached answers, and a new query got none in 12 reads.
+fn past_caches(url: String) -> String {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    if !url.contains("/address/") {
+        return url;
+    }
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    let read = READS.fetch_add(1, Ordering::Relaxed);
+    format!("{url}?read={since}-{read}")
+}
+
 // The connect and each read get the host's whole-probe limit too: a host that cannot say its block 0
 // hash in time is skipped for the next one instead of holding the scan. The answer goes through
 // `classify`, so a probe's 429 arrives as `Throttled` with its Retry-After.
@@ -2393,8 +2410,95 @@ mod node_choice_tests {
         );
     }
 
+    /// Held by each test that changes the mainnet hosts, which every test of this process shares.
+    static MAINNET_IN_USE: Mutex<()> = Mutex::new(());
+
+    /// What `Http` asked a host for each of `paths`, read at the same time, as the host saw them.
+    fn asked_of_a_host(paths: &[&str]) -> Vec<String> {
+        use std::io::{BufRead, BufReader, Write};
+        let _in_use = MAINNET_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base: &'static str = format!("http://{}/api", listener.local_addr().unwrap()).leak();
+        let net = net_of(KeyNetwork::Main);
+        {
+            let mut state = net.chosen.state();
+            state.hosts = vec![HostSpec {
+                base,
+                operator: Operator::Blockstream,
+            }]
+            .leak();
+            state.verdict = Some(HostVerdict::Chosen(base, Instant::now()));
+        }
+        let http = Http::new(KeyNetwork::Main, || {});
+        let asked = std::thread::scope(|scope| {
+            for path in paths {
+                let http = &http;
+                scope.spawn(move || http.get(&format!("{ESPLORA_MAINNET}{path}")).unwrap());
+            }
+            let answer = |_| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
+                let line = lines.next().unwrap().unwrap();
+                for header in lines {
+                    if header.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                socket.write_all(ok.as_bytes()).unwrap();
+                let path = line.split(' ').nth(1).unwrap();
+                path.strip_prefix("/api").unwrap().to_string()
+            };
+            paths.iter().map(answer).collect()
+        });
+        chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
+        asked
+    }
+
+    // blockstream.info answered an address from a cache up to 10 seconds old, and a query it had not seen from its index
+    // (issue #139). A path of its own, the same for a wallet's balance, coins and history.
+    #[test]
+    fn every_read_about_an_address_asks_for_a_url_no_read_asked_before() {
+        let paths = [
+            "/address/bc1qa",
+            "/address/bc1qa/utxo",
+            "/address/bc1qa/txs",
+        ];
+        let reads: Vec<&str> = paths.iter().copied().cycle().take(24).collect();
+        let asked = asked_of_a_host(&reads);
+        let urls: HashSet<&String> = asked.iter().collect();
+        assert_eq!(urls.len(), asked.len(), "{asked:?}");
+        for path in paths {
+            let same = asked
+                .iter()
+                .filter(|url| url.split_once('?').is_some_and(|(asked, _)| asked == path));
+            assert_eq!(same.count(), 8, "{path} with a query, in {asked:?}");
+        }
+    }
+
+    // What a block or a txid names does not change with a payment, and `answered_404` finds these paths in the error text.
+    #[test]
+    fn a_read_about_anything_but_an_address_asks_for_the_url_as_it_is() {
+        let paths = [
+            "/tx/ab",
+            "/tx/ab/hex",
+            "/tx/ab/merkle-proof",
+            "/block/cd/header",
+            "/block-height/0",
+            "/blocks/tip/height",
+            "/fee-estimates",
+            "/v1/fees/recommended",
+        ];
+        let mut asked = asked_of_a_host(&paths);
+        asked.sort();
+        let mut expected = paths.map(str::to_string);
+        expected.sort();
+        assert_eq!(asked, expected);
+    }
+
     #[test]
     fn a_switch_on_one_network_leaves_the_other_hosts_trust_and_limits_alone() {
+        let _in_use = MAINNET_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
         let main = net_of(KeyNetwork::Main);
         let test = net_of(KeyNetwork::Test);
         assert!(!std::ptr::eq(main, test));
