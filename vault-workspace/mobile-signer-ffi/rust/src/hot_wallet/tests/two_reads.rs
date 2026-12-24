@@ -257,13 +257,13 @@ impl ChainSource for World {
     fn best_blocks(&self, heights: &[u64]) -> Result<Vec<Option<BlockHash>>, MobileSignerError> {
         EsploraSource(&WithMulti(&self.fake)).best_blocks(heights)
     }
-    /// `answer` is one of `SENT`, `UNCLEAR` and `REFUSED`. The payment itself lands by `lands`.
+    /// `answer` is `UNCLEAR`, `REFUSED`, or a payment the host takes: `SENT`, or a transaction's hex, whose coins the app
+    /// then knows as spent. The payment itself lands by `lands`.
     fn broadcast(&self, answer: &str, txid: &str) -> Result<String, MobileSignerError> {
         match answer {
-            SENT => Ok(txid.into()),
             UNCLEAR => Err(MobileSignerError::BroadcastUnknown("no answer".into())),
             REFUSED => Err(MobileSignerError::InvalidPsbtJson("refused".into())),
-            _ => unreachable!("{answer}"),
+            _ => Ok(txid.into()),
         }
     }
     fn fee_tiers(&self) -> Option<FeeTiers> {
@@ -985,6 +985,71 @@ fn the_spendable_figure_never_counts_a_payments_money_twice() {
                 seen.spendable_sats <= most,
                 "{payment:?} at {offset}: spendable {} of {most}",
                 seen.spendable_sats
+            );
+        }
+    }
+}
+
+// This app's own payment, sent to a host that shows it only at some later answer: during the next sync, after it, or after a
+// restart (issues #139 and #143 at once). The balance is one the wallet held, and the coin just spent is never on offer.
+#[test]
+fn a_payment_sent_from_here_shows_a_true_balance_and_never_offers_its_coin_while_the_host_catches_up()
+ {
+    let (rest, kept) = (7_000 + 30_000, 24_987);
+    for restarted in [false, true] {
+        for offset in 0..60 {
+            let case = format!("restarted {restarted}, lands at answer {offset}");
+            let folder = Folder::new("two-reads-own-payment");
+            let mut world = wallet_of_three(Start::Cold);
+            world.fake.store.use_dir(folder.0.clone());
+            assert_eq!(world.snapshot().unwrap().spendable_sats, 87_000, "{case}");
+            world.later();
+            let spent = world.after[0][receive(0)].coins[0].0;
+            let payment = Transaction {
+                version: bitcoin::transaction::Version::TWO,
+                lock_time: bitcoin::absolute::LockTime::ZERO,
+                input: vec![bitcoin::TxIn {
+                    previous_output: OutPoint::new(spent, 0),
+                    ..Default::default()
+                }],
+                output: Vec::new(),
+            };
+            let hex = serialize_hex(&payment);
+            broadcast_via(
+                &world,
+                &hex,
+                "txid",
+                &|| world.fake.now(),
+                &world.fake.store,
+            )
+            .unwrap();
+            if restarted {
+                world.fake.store = ScanStore::default();
+                world.fake.store.use_dir(folder.0.clone());
+            }
+            let start = world.answers.get();
+            world.pay(&[receive(0)], &[(change(1), kept)], start + offset);
+
+            let seen = world.snapshot().unwrap();
+            assert_eq!(seen.scan, HotScan::Complete, "{case}");
+            assert!(
+                world.held_between(seen.balance_sats, start, world.answers.get() - 1),
+                "{case}: shows {}",
+                seen.balance_sats
+            );
+            assert!(
+                [rest, rest + kept].contains(&seen.spendable_sats),
+                "{case}: offers {}",
+                seen.spendable_sats
+            );
+
+            world.later();
+            world.lands[0] = 0;
+            let seen = world.snapshot().unwrap();
+            assert_eq!(
+                (seen.balance_sats, seen.spendable_sats),
+                (rest + kept, rest + kept),
+                "{case}: once the host caught up"
             );
         }
     }

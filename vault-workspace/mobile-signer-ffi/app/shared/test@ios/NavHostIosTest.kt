@@ -2,7 +2,9 @@ package com.mebit.app.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -1498,6 +1500,51 @@ class NavHostIosTest {
         }
     }
 
+    /** GitHub issues #119, #122 and #125 on one screen: the payment that may be out and the key that did not open, each with its own way on. */
+    @Test
+    fun sendSaysBothThatAPaymentMayBeOutAndThatTheKeyDidNotOpen(): Unit = runBlocking {
+        for (answer in listOf(ReadResult.KeyGone, ReadResult.Unavailable(Why.TryLater))) for (damaged in listOf(false, true)) {
+            val story = "$answer, damaged=$damaged"
+            val panel = if (damaged) "PAYMENT RECORD DAMAGED" else "PAYMENT UNCONFIRMED"
+            val phone = phoneWithAKeyThatDidNotOpen(answer)
+            val wallet = phone.book.current.singleSigs.single { it.id == "sig_2" }
+            val file = FakePlainFile().apply { text = if (damaged) "garbage\n" else "${wallet.fingerprint} $SIGNED_TXID 900 $SIGNED_HEX\n" }
+            val singleSigs = SingleSigWallets(
+                phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, unopened = { phone.wallets.unopened },
+                payments = PendingPayments(file),
+                core = DescribedCore(
+                    snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
+                    history = { _, _ -> emptyList() },
+                    detail = { _, _, _ -> null },
+                    postHex = { _, _, _ -> error("nothing is posted") },
+                    feeTiers = { error("no network") },
+                ),
+            )
+            val chain = singleSigs.chain(wallet).apply { refresh() }
+            val draft = SendDraft().apply {
+                destination = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
+                setAmountInSats(10_000L)
+            }
+            Screen { S4SendScreen(chain, draft, QuoteCache({ null }, { 0L }), { false }, { false }, {}, {}, null, {}) }.run {
+                until("unconfirmed_clear")
+                settle()
+                assertTrue("missing_key_banner" in tags() && panel in texts(), "$story: ${texts()}")
+                neverCallsTheKeyGone(story)
+                assertFalse(takesATap("cta_s4_review"), story)
+                assertEquals(!damaged, "unconfirmed_repost" in tags(), "$story: only kept bytes can go again")
+                for (tag in listOf("unconfirmed_bump", "unconfirmed_cancel")) assertFalse(tag in tags(), "$story: $tag needs the key")
+
+                tap("unconfirmed_clear")
+                tap("unconfirmed_clear_confirm")
+                settle()
+                assertFalse("send_issue" in tags() || "unconfirmed_clear_failed" in tags(), "$story: one clear is enough, ${texts()}")
+                assertTrue("missing_key_banner" in tags(), "$story: the key is what is left")
+                assertFalse(takesATap("cta_s4_review"), "$story: and it still stops the payment")
+                close()
+            }
+        }
+    }
+
     @Test
     fun appLockAfterAFirstImportOffersNoWayBack(): Unit = runBlocking {
         val phone = Phone()
@@ -1785,6 +1832,106 @@ class NavHostIosTest {
     @Test
     fun aSeveralKeyWalletsSignPageSaysWhatBlocksTheSearchAndReachesTheDeviceOnceItIsLifted(): Unit = runBlocking {
         signPageSaysEachBlock("on a several-key wallet's sign page", retry = "cta_m3_retry", ::severalKeySignPage)
+    }
+
+    /** A device wallet whose guard file is damaged, with the [pages] from Send to its sign page, where [review] and [toSign] lead and [retry] asks again. */
+    private class DamagedDeviceWallet(
+        val name: String,
+        val guards: FakePlainFile,
+        val review: String,
+        val toSign: List<String>,
+        val retry: String,
+        val pages: List<@Composable (onNext: () -> Unit) -> Unit>,
+    )
+
+    private fun damagedDeviceWallets(search: Search): List<DamagedDeviceWallet> {
+        val keys = listOf(PUBLIC_FINGERPRINT.uppercase(), "BBBB0000")
+        val saved = CreatedVault("vault_1", "Wallet 1", m = 2, n = 2, CustodyPolicy.PersonalCustody, "tb1qvaultreceive0", bsms = "", keyFingerprints = keys)
+        fun core(needed: UByte) = DescribedCore(
+            snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
+            history = { _, _ -> emptyList() },
+            detail = { _, _, _ -> null },
+            feeTiers = { error("no network") },
+            draft = { _, _, to, _, _ -> reviewed.copy(payments = listOf(SpendOutput(to, 10_000uL)), needed = needed) },
+            describe = { _, _ -> WalletShape(2u, keys.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, saved.address, 201uL) },
+        )
+        val quotes = QuoteCache({ null }, { 0L })
+        fun SendDraft.typed() = apply {
+            destination = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
+            setAmountInSats(10_000L)
+        }
+        val jadeGuards = FakePlainFile().apply { text = "not a guard file" }
+        val jade = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(jadeGuards), search.link, core(1u)) { NOW }
+        val jadeDraft = SendDraft().typed()
+        val vaultGuards = FakePlainFile().apply { text = "not a guard file" }
+        val vault = VaultSend(saved, PendingPayments(vaultGuards), KeyNetwork.TEST, { NOW }, core = core(2u), link = search.link).apply { draft.typed() }
+        return listOf(
+            DamagedDeviceWallet(
+                "a Jade's wallet", jadeGuards, "cta_s4_review", listOf("cta_s4_review", "cta_hw_review_sign"), "cta_hw_sign_retry",
+                listOf(
+                    { next ->
+                        LaunchedEffect(Unit) { jade.refresh() }
+                        HardwareSendScreen(jade, jadeDraft, quotes, { false }, next, {}, null, {})
+                    },
+                    { next -> HardwareReviewScreen(jade, jadeDraft, quotes, next, null, {}) },
+                    { HardwareSignScreen(jade, "Jade ของฉัน", { search.hardware.nearest(WalletKind.JADE) }, false, jadeDraft, { false }, {}, {}, {}) },
+                ),
+            ),
+            DamagedDeviceWallet(
+                "a several-key wallet", vaultGuards, "cta_m1_review", listOf("cta_m1_review"), "cta_m3_retry",
+                listOf(
+                    { next -> VaultSendScreen(vault, quotes, { false }, next, {}, null, {}) },
+                    { SignOnDeviceScreen(vault, KeySigner.Device(0, WalletKind.TREZOR_SAFE7), emptyList(), search.hardware::nearest, { false }, sample = null, {}, {}, {}) },
+                ),
+            ),
+        )
+    }
+
+    @Composable
+    private fun OneAfterAnother(pages: List<@Composable (onNext: () -> Unit) -> Unit>) {
+        var at by remember { mutableStateOf(0) }
+        key(at) { pages[at] { at++ } }
+    }
+
+    // A damaged payment record and then a search the phone blocks, on the way of one payment. Each says its own words, and neither brings the other back.
+    @Test
+    fun aDamagedRecordAndABlockedSearchOnOneWalletEachKeepTheirOwnWayOn(): Unit = runBlocking {
+        for (block in ScanBlock.entries) for (n in 0..1) {
+            val search = Search(block)
+            val case = damagedDeviceWallets(search)[n]
+            val where = "$block, ${case.name}"
+            val screen = Screen { OneAfterAnother(case.pages) }
+            screen.until("unconfirmed_clear")
+            screen.settle()
+            assertTrue("PAYMENT RECORD DAMAGED" in screen.texts(), "$where: ${screen.texts()}")
+            assertFalse("cta_scan_settings" in screen.tags(), "$where: Send does not search")
+            screen.tap("unconfirmed_clear")
+            screen.tap("unconfirmed_clear_confirm")
+            screen.settle()
+            val cleared = case.guards.text
+            for (tag in case.toSign) {
+                screen.until(tag)
+                screen.settle()
+                screen.tap(tag)
+            }
+            screen.saysTheBlock(block, "on the sign page of ${case.name}")
+            screen.speaksOfNoEarlierPayment(where)
+            assertFalse(screen.tags().any { it.startsWith("unconfirmed_") }, "$where: ${screen.tags()}")
+            assertEquals(cleared, case.guards.text, "$where: a search that never started holds no payment")
+
+            search.block = null
+            screen.tap(case.retry)
+            screen.until("hw_sign_details")
+            assertTrue(search.reached, "$where: the retry reaches the device")
+            screen.close()
+
+            val again = Screen { OneAfterAnother(case.pages) }
+            again.until(case.review)
+            again.settle()
+            assertFalse("send_issue" in again.tags(), "$where, Send again: ${again.texts()}")
+            assertTrue(again.takesATap(case.review), "$where, Send again: ตรวจสอบ takes a tap")
+            again.close()
+        }
     }
 
     /** What is left of a 360 x 640 dp phone's screen between a 24 dp status bar and a 48 dp navigation bar, with [content] at [fontScale]. */
