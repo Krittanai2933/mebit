@@ -265,13 +265,52 @@ class BookAfterLockCycleTest {
             val text = iphone.book.text
             iphone.keys.cannotAnswer = why
             iphone.book.cannotAnswer = why
-            app.gateReturns()
-            assertFalse(app.book.savePending, "$case: no save is owed on a guess")
-            assertFalse(app.wallets.savesPending, case)
+            repeat(2) { assertEquals(6, app.gateReturns(), "$case: a return asks six times and stops") }
+            assertFalse(app.wallets.savesPending, "$case: no save is owed on a guess")
+            assertEquals(VaultsHealth.Ok, app.book.health, "$case: and no notice says that one failed")
             iphone.keys.cannotAnswer = null
             iphone.book.cannotAnswer = null
-            app.gateReturns()
+            assertEquals(1, app.gateReturns(), "$case: the first answer ends the tries")
+            assertFalse(app.book.savePending, case)
             assertEquals(writes, iphone.keys.writes() to iphone.book.writes, "$case: a healthy copy was written")
+            assertEquals(text, iphone.book.text, case)
+        }
+    }
+
+    @Test
+    fun aListTheStoreCouldNotAnswerForIsAskedAgainInTheSameReturn(): Unit = runBlocking {
+        for (copies in Copies.entries) for (phoneKeys in listOf(0, 2)) for (why in Why.entries) for (answersAt in 2..6) {
+            val case = "copies=$copies, phoneKeys=$phoneKeys, $why, answers at try $answersAt"
+            val iphone = Iphone()
+            val app = iphone.filled(phoneKeys)
+            val before = app.book.current
+            val keys = app.fingerprints()
+            iphone.passcodeCycled(copies)
+            iphone.book.cannotAnswer = why
+            val writes = iphone.book.writes
+            val tries = app.gateReturns(before = { if (it == answersAt) iphone.book.cannotAnswer = null })
+            assertEquals(answersAt, tries, case)
+            assertEquals(writes + 1, iphone.book.writes, "$case: one write")
+            assertFalse(app.book.savePending, case)
+            assertEverythingOpensLater(iphone, app, before, keys, case)
+        }
+    }
+
+    @Test
+    fun aSilentStoreNeverWritesABookThatIsEmptyDamagedOrNewer(): Unit = runBlocking {
+        val spoils = listOf<Pair<String, (String) -> String>>("damaged" to { it.dropLast(8) }, "newer" to { it.replaceFirst(Regex("^MV\\d+"), "MV99") }, "empty" to { "" })
+        for ((case, spoil) in spoils) {
+            val iphone = Iphone()
+            if (case == "empty") iphone.phone.open() else iphone.filled(0)
+            iphone.book.text = spoil(iphone.book.text)
+            val text = iphone.book.text
+            val writes = iphone.book.writes
+            val app = iphone.phone.open()
+            iphone.book.cannotAnswer = Why.TryLater
+            assertEquals(6, app.gateReturns(), case)
+            iphone.book.cannotAnswer = null
+            assertEquals(1, app.gateReturns(), case)
+            assertEquals(writes, iphone.book.writes, case)
             assertEquals(text, iphone.book.text, case)
         }
     }

@@ -172,6 +172,16 @@ class KeychainMappingTest {
         }
     }
 
+    // A real dead item sits beside a slot that answers it is empty. When no account says so, the Keychain itself may be out.
+    @Test
+    fun aKeychainWhereNoAccountAnswersIsTryLaterAndNeverOffersToErase() {
+        for (accounts in 1..20) {
+            assertEquals("Unavailable(TryLater)", name(namedProbeOutcome(List(accounts) { errSecNotAvailable }, passcodeSet = true, unlocked = true)), "$accounts accounts")
+        }
+        assertEquals("Unavailable(TryLater)", name(slotsOutcome(mapOf(Slot.A to ReadResult.KeyGone, Slot.B to ReadResult.KeyGone), ::noDateRead)))
+        assertEquals(VaultsProbe.Unavailable(Why.TryLater), vaultsProbeOutcome(listOf(errSecNotAvailable, errSecNotAvailable), passcodeSet = true, unlocked = true))
+    }
+
     @Test
     fun aPhoneThatIsLockedOrHasNoPasscodeProvesNothingAboutItsAccounts() {
         val all = listOf(errSecSuccess, errSecInteractionNotAllowed, errSecNotAvailable, errSecItemNotFound, errSecParam)
@@ -416,6 +426,16 @@ class KeychainMappingTest {
         }
     }
 
+    // The read of the place tells the Replace which copy is the newest. Without that it refuses, whichever copies are dead.
+    @Test
+    fun aReplaceThatDoesNotKnowTheNewestCopyDeletesNothing() {
+        for (start in listOf(mapOf(Slot.A to Copy.Dead, Slot.B to Copy.Old), mapOf(Slot.A to Copy.Old, Slot.B to Copy.Dead), mapOf(Slot.A to Copy.Dead, Slot.B to Copy.Dead))) {
+            val place = CycledSlots(start)
+            assertEquals(errSecDuplicateItem, place.replace(newest = null), "$start")
+            assertEquals(start, place.held, "$start")
+        }
+    }
+
     /** Every phone a Replace can meet: each slot empty, dead or good, whatever this run knows, with each add and delete that can fail failing. */
     @Test
     fun noReplaceEverLosesTheOnlyCopyThatOpens() {
@@ -592,7 +612,6 @@ class KeychainMappingTest {
     @Test
     fun vaultsProbeWithOnlyDeadCopiesIsKeyGoneOnAnUnlockedPhoneAndTryLaterOnALockedOne() {
         listOf(
-            listOf(errSecNotAvailable, errSecNotAvailable),
             listOf(errSecItemNotFound, errSecNotAvailable),
             listOf(errSecNotAvailable, errSecItemNotFound),
         ).forEach { statuses ->

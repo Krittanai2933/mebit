@@ -76,6 +76,21 @@ class SavedVaultsTest {
     }
 
     @Test
+    fun noTryIsOwedOnceTheLastOwnerIsGone() {
+        var owner: String? = TEST_CHECK
+        val storage = FakeVaultsStorage()
+        val vaults = SavedVaults(storage, KeyNetwork.TEST, owners = one { owner }, deriveAddress = FAKE_DERIVE)
+        vaults.sync()
+        vaults.edit(added(JADE))
+        storage.cannotAnswer = Why.TryLater
+        vaults.sync()
+        assertTrue(vaults.savePending)
+        owner = null
+        vaults.sync()
+        assertFalse(vaults.savePending)
+    }
+
+    @Test
     fun theBookNeverReadsWritesOrErasesTheWalletStore() {
         val store = FakeSecureStore()
         val session = session(SavedWallet(store))
