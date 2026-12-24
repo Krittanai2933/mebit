@@ -233,6 +233,8 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
                 leftAlone(it, newest.getValue(place)::note) { older -> delete(service, place.account(older)) }
             }
         }
+        // A copy beside a dead item is the only one that opens, so a Replace knows which slot it may free.
+        if (ReadResult.KeyGone in reads.values) reads.entries.singleOrNull { it.value is ReadResult.Bytes }?.let { lastKnown[place] = it.key }
         reads.values.forEach { if (it !== result) (it as? ReadResult.Bytes)?.bytes?.fill(0) }
         return result
     }
@@ -451,14 +453,17 @@ internal fun probeOutcome(status: Int, accounts: List<String>, passcodeSet: Bool
 /**
  * What the probe makes of every account's own [silentStatus]. Turning the passcode off kills the class key of these items: they stay until the
  * phone restarts and answer errSecNotAvailable, while one that still opens answers errSecInteractionNotAllowed (iPhone 15, iOS 27.0.1,
- * 24 Dec 2026). So KeyGone means dead items and nothing else, read on an unlocked phone with a passcode. Anything less sure is TryLater.
+ * 24 Dec 2026). So KeyGone means dead items and nothing else, read on an unlocked phone with a passcode. At least one account must answer
+ * that it is empty, as a wallet's other slot does, because a Keychain that is out may answer errSecNotAvailable for every one. Anything less
+ * sure is TryLater.
  */
 internal fun namedProbeOutcome(statuses: List<Int>, passcodeSet: Boolean, unlocked: Boolean): StoreProbe = when {
     !passcodeSet || !unlocked -> StoreProbe.Unavailable(Why.TryLater)
     statuses.any { it == errSecSuccess || it == errSecInteractionNotAllowed } -> StoreProbe.Present
     statuses.any { it != errSecNotAvailable && it != errSecItemNotFound } -> StoreProbe.Unavailable(Why.TryLater)
-    statuses.any { it == errSecNotAvailable } -> StoreProbe.KeyGone
-    else -> StoreProbe.Empty
+    statuses.none { it == errSecNotAvailable } -> StoreProbe.Empty
+    statuses.any { it == errSecItemNotFound } -> StoreProbe.KeyGone
+    else -> StoreProbe.Unavailable(Why.TryLater)
 }
 
 /**
@@ -599,13 +604,18 @@ internal fun slotToAdd(taken: Set<Slot>): Slot? = Slot.entries.firstOrNull { it 
 /**
  * What a read of both slots answers. One slot with bytes holds the wallet. Two (a write's add whose delete did not happen) go
  * to [newest], which may read the creation dates, so that read happens on this rare path only. With none it is NotFound when
- * both slots found nothing, else the first slot's other answer, so a refusal is never taken for a missing wallet.
+ * both slots found nothing, else the first slot's other answer, so a refusal is never taken for a missing wallet. Both slots KeyGone is
+ * TryLater, because a Keychain that is out may answer that for every account ([namedProbeOutcome]).
  */
 internal fun slotsOutcome(reads: Map<Slot, ReadResult>, newest: () -> Slot): ReadResult {
     val inOrder = Slot.entries.mapNotNull { reads[it] }
     val copies = inOrder.filterIsInstance<ReadResult.Bytes>()
     return when (copies.size) {
-        0 -> inOrder.firstOrNull { it != ReadResult.NotFound } ?: ReadResult.NotFound
+        0 -> if (inOrder.isNotEmpty() && inOrder.all { it == ReadResult.KeyGone }) {
+            ReadResult.Unavailable(Why.TryLater)
+        } else {
+            inOrder.firstOrNull { it != ReadResult.NotFound } ?: ReadResult.NotFound
+        }
         1 -> copies.single()
         else -> reads.getValue(newest())
     }

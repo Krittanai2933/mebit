@@ -96,7 +96,9 @@ internal class KeychainVaults(private val service: String, private val newest: N
     override fun read(): String? = locked {
         val context = passed ?: return@locked if (emptied) "" else null
         val answers = Slot.entries.associateWith { readData(service, it, context) }
-        if (answers.values.any { (status, _) -> status != errSecSuccess && status != errSecItemNotFound }) return@locked null
+        // A dead copy beside one that opens is what a crash between a write's add and its delete leaves, and the next write replaces it.
+        val opens = answers.values.any { (status, _) -> status == errSecSuccess }
+        if (answers.values.any { (status, _) -> status != errSecSuccess && status != errSecItemNotFound && !(opens && status == errSecNotAvailable) }) return@locked null
         passed = null
         val held = answers.entries.mapNotNull { (slot, answer) -> answer.second?.let { slot to it } }.toMap()
         // Two copies mean a crash between a write's add and its delete, so the newer one is the book.
@@ -236,6 +238,6 @@ internal fun vaultsProbeOutcome(statuses: List<Int>, passcodeSet: Boolean, unloc
     statuses.any { it == errSecInteractionNotAllowed } -> if (unlocked) VaultsProbe.Present else VaultsProbe.Unavailable(Why.TryLater)
     statuses.isNotEmpty() && statuses.all { it == errSecItemNotFound } -> VaultsProbe.Empty
     // Copies whose class key went with the passcode, for the reasons in [namedProbeOutcome].
-    unlocked && statuses.isNotEmpty() && statuses.all { it == errSecItemNotFound || it == errSecNotAvailable } -> VaultsProbe.KeyGone
+    unlocked && errSecItemNotFound in statuses && statuses.all { it == errSecItemNotFound || it == errSecNotAvailable } -> VaultsProbe.KeyGone
     else -> VaultsProbe.Unavailable(Why.TryLater)
 }

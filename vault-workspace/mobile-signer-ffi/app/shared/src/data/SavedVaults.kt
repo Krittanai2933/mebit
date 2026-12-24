@@ -112,6 +112,9 @@ class SavedVaults internal constructor(
     /** [current] is ahead of the stored copy. */
     private var owed = false
 
+    /** The store could not say at the last [sync] whether the copy this run read still opens. */
+    private var unanswered = false
+
     /** The edits made while the stored book could not be read, so they can be run again over it once it can. */
     private var unopened = emptyList<(VaultBook) -> VaultBook>()
 
@@ -137,20 +140,22 @@ class SavedVaults internal constructor(
                     health = VaultsHealth.Ok
                     opened = null
                     owed = false
+                    unanswered = false
                     unopened = emptyList()
                 }
                 if (storage != null) storedEmpty = storage.read() == ""
                 return@synchronized
             }
             if (!readFor(me)) return@synchronized
+            unanswered = stored is VaultsProbe.Unavailable
             if ((stored == VaultsProbe.KeyGone || stored == VaultsProbe.Empty) && current != VaultBook()) owed = true
             if (owed) save()
         }
         afterSync()
     }
 
-    /** Whether the last save failed and is still owed, so the gate tries again shortly. */
-    internal val savePending: Boolean get() = synchronized(vaultsLock) { owed && health == VaultsHealth.SaveFailed }
+    /** Whether the last save failed and is still owed, or the last [sync] could not learn if the stored copy still opens, so the gate tries again shortly. */
+    internal val savePending: Boolean get() = synchronized(vaultsLock) { unanswered || owed && health == VaultsHealth.SaveFailed }
 
     /**
      * Changes what is saved. [change] runs on the newest state, the result shows at once and is saved before this returns, or by a later
