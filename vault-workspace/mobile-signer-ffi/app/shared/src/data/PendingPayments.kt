@@ -1,9 +1,6 @@
 package com.mebit.app.data
 
 import com.mebit.app.PlainFile
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
 import com.mebit.app.sha256
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized

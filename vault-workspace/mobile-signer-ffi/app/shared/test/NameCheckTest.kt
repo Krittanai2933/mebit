@@ -17,7 +17,7 @@ private const val JADE_FP = "aaaa0001"
 private const val LONG = "กระเป๋าที่มาจากไฟล์และชื่อยาวกว่าสี่สิบตัวอักษร"
 
 private fun mock(n: Int, label: String) =
-    SavedKey("key_${n}_cccc000$n", label, "cccc000$n", "tpub-mock-$n", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true, isMock = true)
+    SavedKey("key_${n}_cccc000$n", label, "cccc000$n", "tpub-mock-$n", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true, isMock = true)
 
 /** What [Names.check] says, beside the [Names.rename] that follows it. */
 class NameCheckTest {

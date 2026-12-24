@@ -49,30 +49,6 @@ class DeleteMenuLinesTest {
     }
 
     @Test
-    fun aOneKeyWalletIsOfferedOnlyWhenAnotherRemainsItIsSavedTheBookIsReadAndNoVaultUsesItsKey() {
-        assertEquals(DeleteItem.Offered, walletDeleteItem(listedWallets = 2, saved = true, usingVaults = emptyList()))
-        assertEquals(
-            DeleteItem.Blocked("Wallet ครอบครัว ยังใช้กุญแจเดียวกันอยู่\nถ้าจะลบ ให้ลบ Wallet ครอบครัว ออกก่อน"),
-            walletDeleteItem(listedWallets = 2, saved = true, usingVaults = listOf("Wallet ครอบครัว")),
-        )
-        assertEquals(
-            DeleteItem.Blocked("Wallet 1 และ Wallet 2 ยังใช้กุญแจเดียวกันอยู่\nถ้าจะลบ ให้ลบทั้งสอง Wallet ออกก่อน"),
-            walletDeleteItem(listedWallets = 2, saved = true, usingVaults = listOf("Wallet 1", "Wallet 2")),
-        )
-        assertEquals(
-            DeleteItem.Blocked("ลบไม่ได้ · ต้องมีกระเป๋าอย่างน้อย 1 ใบในเครื่อง"),
-            walletDeleteItem(listedWallets = 1, saved = false, usingVaults = listOf("Wallet ครอบครัว")),
-            "the last wallet says so first, whatever else holds",
-        )
-        assertEquals(
-            DeleteItem.Blocked("ลบไม่ได้ · กระเป๋านี้ยังไม่ได้บันทึกในเครื่อง"),
-            walletDeleteItem(listedWallets = 2, saved = false, usingVaults = null),
-            "its words are only in memory",
-        )
-        assertEquals(unreadable, walletDeleteItem(listedWallets = 3, saved = true, usingVaults = null))
-    }
-
-    @Test
     fun aSeveralKeyWalletIsOfferedOnlyWhileItsBookIsSavedAndCanBeJudged() {
         val notSaved = DeleteItem.Blocked("ลบไม่ได้ · Wallet นี้ยังไม่ได้บันทึกในเครื่อง")
         val wallet = { VaultOwners(listOf(TEST_CHECK), everyPlaceOpened = true) }

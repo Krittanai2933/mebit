@@ -4,10 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
-import com.mebit.app.data.SingleSigWallet.WalletMode
 import com.mebit.ffi.signer.FeeTiers
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
@@ -129,7 +125,7 @@ sealed interface DevicePayment {
 }
 
 /**
- * The chain side of a one-key hardware wallet: what [SingleSigWallet] is to a phone wallet, with the device signing in place of the
+ * The chain side of a one-key hardware wallet: what [PhoneSingleSigChain] is to a phone wallet, with the device signing in place of the
  * phone's key, and no fee bump or cancel. Every call that reaches Rust or the network suspends and runs on [io], off the main thread.
  * The pay-twice guard is [OneKeyGuard], as a phone wallet's: this wallet's own, and an older one of a phone key of the same words.
  */
@@ -173,7 +169,7 @@ class DescribedWallet internal constructor(
     override var lastFailure: String? by mutableStateOf(null)
         private set
 
-    /** The payment that may be out, as [SingleSigWallet.unconfirmedSend] is for a phone wallet: set before the post, so no second payment can start. */
+    /** The payment that may be out, as [PhoneSingleSigChain.unconfirmedSend] is for a phone wallet: set before the post, so no second payment can start. */
     override var unconfirmedSend: Unsettled? by mutableStateOf(null)
         private set
     override var lastTxid: String by mutableStateOf("")
@@ -189,7 +185,7 @@ class DescribedWallet internal constructor(
     var payment: DevicePayment? by mutableStateOf(null)
         private set
 
-    override val balanceKnown: Boolean get() = mode == WalletMode.Live && scan == HotScan.COMPLETE
+    override val balanceKnown: Boolean get() = figuresKnown(mode, scan)
 
     /** Every address comes from the key, so money sent to it arrives. */
     override val addressIsReal: Boolean get() = receiveAddress.isNotEmpty()
@@ -207,7 +203,7 @@ class DescribedWallet internal constructor(
     override fun unconfirmedClearOffered(): Boolean = clearOffered(unconfirmedSend, nowSeconds())
 
     /**
-     * Snapshot, then history, as [SingleSigWallet.bindSession] reads a phone wallet. A wallet with no guard takes the one the phone keeps
+     * Snapshot, then history, as [PhoneSingleSigChain.refresh] reads a phone wallet. A wallet with no guard takes the one the phone keeps
      * for it ([OneKeyGuard.held]), and [OneKeyGuard.settledBy] settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
      */
     suspend fun refresh(): Unit = refreshLock.withLock {
@@ -376,7 +372,7 @@ class DescribedWallet internal constructor(
         true
     }
 
-    /** Posts the guarded payment's own bytes again, as [SingleSigWallet.repost] does: the same transaction, so it can never pay twice. Only [Repost.Out] drops the guard. */
+    /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice. Only [Repost.Out] drops the guard. */
     override suspend fun repost(): Repost = withContext(io) {
         val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
         val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed

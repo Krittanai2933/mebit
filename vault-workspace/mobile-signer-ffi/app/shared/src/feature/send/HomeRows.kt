@@ -3,7 +3,7 @@ package com.mebit.app.feature.send
 import com.mebit.app.data.amountBare
 import com.mebit.app.data.amountText
 import com.mebit.app.data.BtcUnit
-import com.mebit.app.data.SingleSigWallet.WalletMode
+import com.mebit.app.data.WalletMode
 import com.mebit.app.formatThaiDateTimeShort
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotTx

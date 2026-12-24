@@ -4,7 +4,6 @@ import com.mebit.app.Marker
 import com.mebit.app.Place
 import com.mebit.app.Why
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.WalletMode
 import com.mebit.app.navigation.Boot
 import com.mebit.app.navigation.MovieRoute
 import com.mebit.app.navigation.WalletGateState
@@ -38,7 +37,7 @@ private const val DELETED_KEY_LINE = "ไม่พบกุญแจนี้ใ
 class SingleSigWalletsTest {
     private val bip48Xpub = "tpubDFH9dgzveyD8zTbPUFuLrGmCydNvxehyNdUXKJAQN8x4aZ4j6UZqGfnqFrD4NqyaTVGKbvEW54tsvPTK2UoSbCC1PJY8iCNiwTL3RWZEheQ"
     private val jadeFp = "11223344"
-    private val jadeKey = SavedKey("key_1_$jadeFp", "Jade ของฉัน", jadeFp, "tpub-jade", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
+    private val jadeKey = SavedKey("key_1_$jadeFp", "Jade ของฉัน", jadeFp, "tpub-jade", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
 
     private fun accountKey(type: AddressType, fingerprint: String = PUBLIC_FINGERPRINT): HwAccountKey =
         HwAccountKey(PUBLIC_ACCOUNTS.getValue(type).xpub, fingerprint, oneKeyPath(type, KeyNetwork.TEST))
@@ -61,8 +60,8 @@ class SingleSigWalletsTest {
                 pairings.deleteAll()
             },
             forgetScans = {},
-            newKey = { p, _, _ -> SoftwareAccountKey(PUBLIC_WORDS_12, keyOf(p), bip48Xpub, TESTNET_MULTISIG_ACCOUNT) },
-            restoreKey = { w, p, _, _ -> SoftwareAccountKey(w, keyOf(p), bip48Xpub, TESTNET_MULTISIG_ACCOUNT) },
+            newKey = { p, _, _ -> SoftwareAccountKey(PUBLIC_WORDS_12, keyOf(p), bip48Xpub, multisigAccount(KeyNetwork.TEST)) },
+            restoreKey = { w, p, _, _ -> SoftwareAccountKey(w, keyOf(p), bip48Xpub, multisigAccount(KeyNetwork.TEST)) },
             bookHardware = { book.current.hardware },
             bookAnswersAppLock = { book.answersAppLock() },
             probeBook = storage::probe,
@@ -397,7 +396,7 @@ class SingleSigWalletsTest {
     fun deletingExternalOrHardwareKeyUsedByVaultOrHardwareWalletKeepsWalletsAndPreservesSafe7Pairing(): Unit = runBlocking {
         val rig = phoneRig()
         rig.book.sync()
-        val safe7Key = SavedKey("key_1_$PUBLIC_FINGERPRINT", "Safe 7", PUBLIC_FINGERPRINT, "tpub-s7", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.TrezorSafe7, verified = true)
+        val safe7Key = SavedKey("key_1_$PUBLIC_FINGERPRINT", "Safe 7", PUBLIC_FINGERPRINT, "tpub-s7", multisigAccount(KeyNetwork.TEST), KeySourceLabel.TrezorSafe7, verified = true)
         val vault = CreatedVault(
             "vault_1", "Wallet 1", 1, 1, CustodyPolicy.PersonalCustody, "addr-1",
             "BSMS 1.0\nwsh(sortedmulti(1,[$PUBLIC_FINGERPRINT/48'/1'/0'/2']tpub-s7))\n/0/*,/1/*",
@@ -432,9 +431,9 @@ class SingleSigWalletsTest {
         assertNotNull(chain.unconfirmedSend)
 
         assertEquals(KeyRemoval.Removed, rig.wallets.removeKey(phone, rig.book, ownerCheck = { true }))
-        assertFalse(chain.prepareFeeBump(10L), "fee bump refuses without phone key")
+        assertFalse(chain.prepareReplacement(Replacement.FeeBump, 10L), "fee bump refuses without phone key")
         assertEquals(DELETED_KEY_LINE, chain.lastError)
-        assertFalse(chain.prepareCancel(10L), "cancel refuses without phone key")
+        assertFalse(chain.prepareReplacement(Replacement.Cancel, 10L), "cancel refuses without phone key")
         assertEquals(DELETED_KEY_LINE, chain.lastError)
     }
 
@@ -538,15 +537,15 @@ class SingleSigWalletsTest {
 
         guards.text = own + underTheKey
         val chain = rig.singleSigs.chain(wallet).apply { refresh() }
-        assertFalse(chain.prepareFeeBump(10L), "a fee bump")
-        assertFalse(chain.prepareCancel(10L), "a cancel")
+        assertFalse(chain.prepareReplacement(Replacement.FeeBump, 10L), "a fee bump")
+        assertFalse(chain.prepareReplacement(Replacement.Cancel, 10L), "a cancel")
 
         guards.text = own
         val later = phoneRig(storage = rig.storage, shelf = rig.shelf, guards = guards, core = fakeCore(onPost = { posts++ }))
         later.wallets.unlockEvery("test")
         later.book.sync()
         val held = later.singleSigs.chain(later.singleSigs.all.first()).apply { refresh() }
-        assertTrue(held.prepareFeeBump(10L), "alone, the wallet's own payment can be bumped")
+        assertTrue(held.prepareReplacement(Replacement.FeeBump, 10L), "alone, the wallet's own payment can be bumped")
         guards.text = own + underTheKey
         assertEquals(Repost.Failed, held.postReplacement(), "a bump signed before the other payment was known")
         assertEquals(0, posts)
@@ -604,9 +603,9 @@ class SingleSigWalletsTest {
         guards.text = left
         val (native, taproot) = second.singleSigs.all
         val bumped = second.singleSigs.chain(native).apply { refresh() }
-        assertTrue(bumped.prepareFeeBump(10L))
+        assertTrue(bumped.prepareReplacement(Replacement.FeeBump, 10L))
         assertFalse(bumped.postReplacement() == Repost.Out)
-        val kept = assertIs<SingleSigWallet.UnconfirmedSend>(guards.guardOf(PUBLIC_FINGERPRINT), "the bump is kept where the payment was")
+        val kept = assertIs<UnconfirmedSend>(guards.guardOf(PUBLIC_FINGERPRINT), "the bump is kept where the payment was")
         assertEquals(SIGNED_TXID to listOf(OTHER_SIGNED_TXID), kept.txid to kept.replaces)
         assertNull(guards.guardOf(native.guardKey), "one payment, one line")
         assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), second.quoted(taproot), "the bump still stops the key's other wallet")
@@ -629,6 +628,45 @@ class SingleSigWalletsTest {
         later.book.sync()
         assertIs<QuoteLoad.Quoted>(later.quoted(native), "after a restart")
         assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), later.quoted(ofAnotherKey), "one clear speaks for one wallet")
+    }
+
+    // A list on screen, of three wallets of one key: each is read once, one read in the last minute is left alone, and a host that limits one wallet ends the pass.
+    @Test
+    fun aListRefreshReadsEachWalletOnceSkipsARecentOneAndStopsWhenAHostLimits(): Unit = runBlocking {
+        val read = mutableListOf<String>()
+        var scan = HotScan.COMPLETE
+        val rig = phoneRig(core = DescribedCore(
+            snapshot = { descriptor, network ->
+                read += descriptor
+                HotWalletSnapshot("tb1q", 1uL, 1uL, network, scan)
+            },
+            history = { _, _ -> emptyList() },
+        ))
+        rig.book.sync()
+        assertNotNull(rig.wallets.beginAdd()).session.generateThisDevice()
+        val made = listOf(AddressType.NATIVE_SEGWIT, AddressType.TAPROOT, AddressType.NESTED_SEGWIT)
+            .map { assertIs<SingleSigAdd.Added>(rig.singleSigs.add(it, accountKey(it))).wallet }
+        assertTrue(rig.singleSigs.chain(made[0]) === rig.singleSigs.chain(made[0].copy()), "Home, Send and the list share one")
+        assertTrue(rig.singleSigs.chain(made[0]) !== rig.singleSigs.chain(made[1]), "a wallet's state is its own")
+
+        rig.singleSigs.chain(made[1]).refresh()
+        read.clear()
+        rig.singleSigs.refreshBalances()
+        assertEquals(listOf(made[0].descriptor, made[2].descriptor), read, "the second was read in the last minute")
+        rig.singleSigs.refreshBalances()
+        assertEquals(2, read.size, "every one was read in the last minute")
+
+        val limited = SingleSigWallets(rig.book, phoneKeys = { rig.wallets.listed }, notKept = rig.wallets::notKept, payments = rig.wallets.payments, unopened = { rig.wallets.unopened }, core = DescribedCore(
+            snapshot = { descriptor, network ->
+                read += descriptor
+                HotWalletSnapshot("tb1q", 1uL, 1uL, network, scan)
+            },
+            history = { _, _ -> emptyList() },
+        ))
+        read.clear()
+        scan = HotScan.CONTINUING
+        limited.refreshBalances()
+        assertEquals(listOf(made[0].descriptor), read, "a host that limits one wallet would limit the next")
     }
 
     private fun FakeShelf.refuseEveryWrite(refuse: Boolean) =
@@ -786,7 +824,7 @@ class SingleSigWalletsTest {
             assertFalse(chain.prepareReplacement(kind, 10L), "$kind")
             assertEquals(signed, rig.counts(), "$kind: nothing was signed")
             assertEquals(EARLIER_UNSETTLED, chain.lastError, "$kind")
-            assertEquals(SingleSigWallet.DamagedGuard, chain.unconfirmedSend, "$kind: the damaged guard shows, so the user can settle it")
+            assertEquals(DamagedGuard, chain.unconfirmedSend, "$kind: the damaged guard shows, so the user can settle it")
             assertNull(chain.heldReplacement)
             assertEquals(0, posts)
             assertEquals(ownLine + "$PUBLIC_FINGERPRINT damaged\n", guards.text)
@@ -803,17 +841,17 @@ class SingleSigWalletsTest {
             val ownLine = ownLineOf(wallet)
             guards.text = ownLine + line
             val chain = rig.singleSigs.chain(wallet).apply { refresh() }
-            assertFalse(chain.prepareFeeBump(10L), line)
+            assertFalse(chain.prepareReplacement(Replacement.FeeBump, 10L), line)
             val shown = assertNotNull(chain.unconfirmedSend, "the key's guard shows in the payment's place")
-            assertNotEquals((shown as? SingleSigWallet.UnconfirmedSend)?.txid, OTHER_SIGNED_TXID, line)
+            assertNotEquals((shown as? UnconfirmedSend)?.txid, OTHER_SIGNED_TXID, line)
 
             assertTrue(chain.clearUnconfirmedSend(shown), line)
             assertNull(guards.guardOf(PUBLIC_FINGERPRINT), line)
-            val showing = assertIs<SingleSigWallet.UnconfirmedSend>(chain.unconfirmedSend, "the wallet's own payment shows again: $line")
+            val showing = assertIs<UnconfirmedSend>(chain.unconfirmedSend, "the wallet's own payment shows again: $line")
             assertEquals(OTHER_SIGNED_TXID, showing.txid, line)
             assertEquals(ownLine, guards.text, line)
 
-            assertTrue(chain.prepareFeeBump(10L), "after the clear: $line")
+            assertTrue(chain.prepareReplacement(Replacement.FeeBump, 10L), "after the clear: $line")
             assertEquals(Repost.Out, chain.postReplacement(), line)
             assertEquals(1, posts, line)
             assertNull(guards.guardOf(PUBLIC_FINGERPRINT), line)
@@ -834,7 +872,7 @@ class SingleSigWalletsTest {
             val (native, taproot) = rig.singleSigs.all
             guards.text = "$PUBLIC_FINGERPRINT $OTHER_SIGNED_TXID 1000 $OTHER_SIGNED_HEX\n"
             val chain = rig.singleSigs.chain(native).apply { refresh() }
-            assertIs<SingleSigWallet.UnconfirmedSend>(chain.unconfirmedSend, "$kind")
+            assertIs<UnconfirmedSend>(chain.unconfirmedSend, "$kind")
             assertTrue(chain.prepareReplacement(kind, 10L), "$kind: the key's own payment is not stopped by itself")
             val outcome = chain.postReplacement()
             assertEquals(1, posts, "$kind")
@@ -845,7 +883,7 @@ class SingleSigWalletsTest {
                 assertIs<QuoteLoad.Quoted>(rig.quoted(taproot), "the key's other wallet sends again")
             } else {
                 assertEquals(Repost.Out, outcome)
-                assertIs<SingleSigWallet.UnconfirmedSend>(guards.guardOf(PUBLIC_FINGERPRINT), "a cancel waits for its confirmation")
+                assertIs<UnconfirmedSend>(guards.guardOf(PUBLIC_FINGERPRINT), "a cancel waits for its confirmation")
             }
         }
     }

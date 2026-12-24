@@ -1,9 +1,6 @@
 package com.mebit.app.data
 
 import com.mebit.app.Place
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.MobileSignerException
@@ -335,7 +332,7 @@ class DeletedWalletGuardTest {
         run.node = run.unknown
         assertFalse(run.app.pay(wallet))
         run.anotherPayment()
-        assertTrue(chain.prepareFeeBump(10L))
+        assertTrue(chain.prepareReplacement(Replacement.FeeBump, 10L))
         assertEquals(Repost.Unknown, chain.postReplacement())
 
         assertEquals(SingleSigRemoval.Removed, run.app.singleSigs.remove(wallet.id) { true })

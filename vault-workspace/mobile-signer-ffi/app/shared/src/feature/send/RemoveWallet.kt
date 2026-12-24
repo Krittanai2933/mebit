@@ -56,18 +56,6 @@ internal fun singleSigDeleteItem(saving: BookSaving): DeleteItem = when (saving)
     BookSaving.Ready -> DeleteItem.Offered
 }
 
-/**
- * Pure. Penpot 1.8.A1 and A2's item for a one-key wallet. Removing needs another wallet to remain, a [saved] wallet, because an unsaved
- * one's words are only in memory, a book that could be read ([usingVaults] not null), and a key no several-key wallet uses.
- */
-internal fun walletDeleteItem(listedWallets: Int, saved: Boolean, usingVaults: List<String>?): DeleteItem = when {
-    listedWallets < 2 -> DeleteItem.Blocked("ลบไม่ได้ · ต้องมีกระเป๋าอย่างน้อย 1 ใบในเครื่อง")
-    !saved -> DeleteItem.Blocked(WALLET_NOT_SAVED_LINE)
-    usingVaults == null -> DeleteItem.Blocked(BOOK_UNREADABLE_LINE)
-    usingVaults.isNotEmpty() -> DeleteItem.Blocked(inUseLine(usingVaults, "ยังใช้กุญแจเดียวกันอยู่"))
-    else -> DeleteItem.Offered
-}
-
 /** Pure. Penpot 1.8.A3's item. A several-key wallet may be removed only while its book is saved and can be judged, as an unsaved one-key wallet may not be. */
 internal fun vaultDeleteItem(saving: BookSaving): DeleteItem = when (saving) {
     BookSaving.MemoryOnly -> DeleteItem.Blocked("ลบไม่ได้ · Wallet นี้ยังไม่ได้บันทึกในเครื่อง")
@@ -94,20 +82,6 @@ internal const val BACKUP_NOW = "สำรองตอนนี้"
 private const val WALLET_NOT_SAVED_LINE = "ลบไม่ได้ · กระเป๋านี้ยังไม่ได้บันทึกในเครื่อง"
 
 private const val BOOK_UNREADABLE_LINE = "ลบไม่ได้ในตอนนี้ · อ่านรายการ Wallet ไม่ได้"
-
-/**
- * Pure. Penpot 1.8.A2 and 2.1.A2 to A4's in-use lines, shared by a wallet's removal and the Keyring's delete: the [names] and the [verb],
- * then what to remove first. Penpot draws one and two names. Three or more extend its pattern.
- */
-private fun inUseLine(names: List<String>, verb: String): String {
-    val joined = if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " และ " + names.last()
-    val next = when (names.size) {
-        1 -> "ให้${deleteWords(names[0])} ออกก่อน"
-        2 -> "ให้ลบทั้งสอง Wallet ออกก่อน"
-        else -> "ให้ลบทั้ง ${names.size} Wallet ออกก่อน"
-    }
-    return "$joined $verb\nถ้าจะลบ $next"
-}
 
 internal const val REMOVE_FAILED_LINE = "ลบกระเป๋าไม่สำเร็จ ลองอีกครั้ง"
 

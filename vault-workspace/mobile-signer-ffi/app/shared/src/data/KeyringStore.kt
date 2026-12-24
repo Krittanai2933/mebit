@@ -353,10 +353,7 @@ class KeyringStore internal constructor(
     }
 }
 
-/** BIP-48 P2WSH account on testnet. Coin type 1, account 0, script type 2. */
-internal const val TESTNET_MULTISIG_ACCOUNT = "m/48'/1'/0'/2'"
-
-/** [TESTNET_MULTISIG_ACCOUNT] under [network]'s coin type. */
+/** BIP-48 P2WSH account under [network]'s coin type: account 0, script type 2. */
 internal fun multisigAccount(network: KeyNetwork): String = "m/48'/${coinType(network)}'/0'/2'"
 
 internal fun hardwareName(source: KeySourceLabel): String = when (source) {

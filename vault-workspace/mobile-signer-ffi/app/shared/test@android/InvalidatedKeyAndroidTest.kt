@@ -16,8 +16,6 @@ import com.mebit.app.navigation.Boot
 import com.mebit.app.navigation.WalletGateState
 import com.mebit.app.sealingCertificate
 import com.mebit.app.walletAlias
-import com.mebit.ffi.signer.HotScan
-import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.SoftwareAccountKey
 import java.io.InputStream
@@ -163,7 +161,6 @@ private fun walletsOver(shelf: SecureShelf) = Wallets(
     forgetBook = {},
     forgetScans = {},
     restoreKey = { w, _, _, _ -> SoftwareAccountKey(w, check(w), "tpub", "m/48'/1'/0'/2'") },
-    newChain = { SingleSigWallet(snapshot = { _, _, n, _ -> HotWalletSnapshot("tb1q", 0uL, 0uL, n, HotScan.COMPLETE) }, fetchHistory = { _, _, _, _ -> emptyList() }) },
 )
 
 /** A phone with wallets 1 and 3 saved at places 1 and 3. */

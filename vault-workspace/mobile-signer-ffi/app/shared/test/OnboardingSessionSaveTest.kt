@@ -6,7 +6,6 @@ import com.mebit.app.StoreProbe
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.feature.onboarding.readBackScan
 import com.mebit.app.feature.onboarding.scanOpens
 import com.mebit.app.navigation.Boot
@@ -111,7 +110,6 @@ class OnboardingSessionSaveTest {
         val session = session(store)
         session.markBackupConfirmed()
         session.markAppLockEnabled()
-        session.recordUnconfirmedSend(TEST_TXID, SENT_AT)
         session.clearUnconfirmedSend(UnconfirmedSend(TEST_TXID, SENT_AT))
         assertTrue(store.writes.isEmpty() && store.markerWrites.isEmpty(), "a session with no words wrote")
         assertEquals(SaveState.NotSaved, session.saved, "a wallet was inferred from a flag")
@@ -210,14 +208,6 @@ class OnboardingSessionSaveTest {
         assertEquals(listOf("Create", "Replace", "Replace"), store.modes(), "the retry")
         assertFalse(session.lastSaveFailed, "cleared by the write that succeeded")
 
-        // The pay-twice guard lives in its own file, so a store that refuses neither stops it nor reports it.
-        val guardStore = FakeSecureStore()
-        val guarded = session(guardStore, guards = FakePlainFile())
-        guarded.generateThisDevice()
-        guardStore.write = WriteResult.Unavailable(Why.TryLater)
-        assertEquals(Claim.Written, guarded.recordUnconfirmedSend(TEST_TXID, SENT_AT), "the guard while the store refuses")
-        assertFalse(guarded.lastSaveFailed, "the guard went through the secure store")
-
         val created = session(FakeSecureStore(write = WriteResult.Unavailable(Why.NoScreenLock)))
         created.generateThisDevice()
         assertFalse(created.lastSaveFailed, "a failed Create already has notSavedBecause")
@@ -303,7 +293,7 @@ class OnboardingSessionSaveTest {
         runBlocking { gate.unlock("test") }
         assertIs<Boot.Open>(gate.boot, "B's unlock")
         b.markAppLockEnabled()
-        assertEquals(Claim.Written, b.recordUnconfirmedSend(TEST_TXID, SENT_AT), "B's guard")
+        assertEquals(Claim.Written, PendingPayments(guards).claim(b.fingerprint, UnconfirmedSend(TEST_TXID, SENT_AT)), "B's guard")
         a.markBackupConfirmed()
         assertEquals(listOf(false, false, true), store.savedCopy().flags(), "B's newer copy was overwritten")
         assertEquals(UnconfirmedSend(TEST_TXID, SENT_AT), a.unconfirmedSend(), "B's payment of unknown outcome, as A reads it")
@@ -418,11 +408,11 @@ class OnboardingSessionSaveTest {
         val guards = FakePlainFile().apply { text = "garbage\n" }
         val session = session(FakeSecureStore(), guards = guards)
         session.generateThisDevice()
-        assertEquals(SingleSigWallet.DamagedGuard, session.unconfirmedSend(), "the damaged file before the forget")
+        assertEquals(DamagedGuard, session.unconfirmedSend(), "the damaged file before the forget")
         assertTrue(session.forgetSavedWallet(), "forget")
         assertEquals("garbage\n", guards.text, "the damaged file after the forget")
         session.generateThisDevice()
-        assertEquals(SingleSigWallet.DamagedGuard, session.unconfirmedSend(), "the next wallet on the phone")
+        assertEquals(DamagedGuard, session.unconfirmedSend(), "the next wallet on the phone")
     }
 
     @Test
@@ -434,28 +424,11 @@ class OnboardingSessionSaveTest {
         assertFalse(session.forgetSavedWallet(), "the first forget")
         assertFalse(session.forgetSavedWallet(), "the second forget")
         session.markBackupConfirmed()
-        assertEquals(Claim.Written, session.recordUnconfirmedSend(TEST_TXID, SENT_AT), "the guard reached the phone")
+        assertEquals(Claim.Written, PendingPayments(guards).claim(session.fingerprint, UnconfirmedSend(TEST_TXID, SENT_AT)), "the guard reached the phone")
         assertEquals(SaveState.Saved, session.saved, "saved after a failed erase and a save")
         assertNull(session.notSavedBecause, "a save after the failed erase was refused")
         assertEquals(UnconfirmedSend(TEST_TXID, SENT_AT), guards.guardOf(), "the guard file after the guard")
         assertEquals(listOf(true, false, false), store.savedCopy().flags(), "the copy after backup")
-    }
-
-    @Test
-    fun recordingAPaymentGuardReportsWhetherThePhoneHoldsIt() {
-        val guards = FakePlainFile()
-        val session = session(FakeSecureStore(), guards = guards)
-        session.generateThisDevice()
-        guards.failWrite = true
-        assertEquals(Claim.NotSaved, session.recordUnconfirmedSend(TEST_TXID, SENT_AT), "a guard the file could not take")
-        assertNull(session.unconfirmedSend(), "a guard that is not on the phone")
-        guards.failWrite = false
-        assertEquals(Claim.Written, session.recordUnconfirmedSend(TEST_TXID, SENT_AT), "a guard the file took")
-        val second = assertIs<Claim.Taken>(session.recordUnconfirmedSend("f".repeat(64), SENT_AT), "a second guard of the same wallet")
-        assertEquals(UnconfirmedSend(TEST_TXID, SENT_AT), second.earlier, "the guard that stays")
-        assertEquals(UnconfirmedSend(TEST_TXID, SENT_AT), guards.guardOf(), "the guard file after the second guard")
-        assertEquals(Claim.NotSaved, OnboardingSession().recordUnconfirmedSend(TEST_TXID, SENT_AT), "a session with no guard file")
-        assertEquals(Claim.NotSaved, session(FakeSecureStore(), guards = FakePlainFile()).recordUnconfirmedSend(TEST_TXID, SENT_AT), "a session with no key")
     }
 
     @Test
@@ -464,7 +437,7 @@ class OnboardingSessionSaveTest {
         val guards = FakePlainFile()
         val session = session(store, guards = guards)
         session.generateThisDevice()
-        session.recordUnconfirmedSend(TEST_TXID, SENT_AT)
+        PendingPayments(guards).claim(session.fingerprint, UnconfirmedSend(TEST_TXID, SENT_AT))
         assertEquals(UnconfirmedSend(TEST_TXID, SENT_AT), session.unconfirmedSend(), "the session after recording")
         assertEquals(UnconfirmedSend(TEST_TXID, SENT_AT), guards.guardOf(), "the guard file after recording")
         assertEquals(listOf("Create"), store.modes(), "the secure store was written for the guard")
@@ -512,8 +485,7 @@ class OnboardingSessionSaveTest {
         val opened = store.opened()
         assertTrue(session.install(opened.record, opened.version, opened.oldGuard), "install")
         assertEquals(pending, session.unconfirmedSend(), "the guard the wallet takes at its bind")
-        val payment = assertIs<Claim.Taken>(session.recordUnconfirmedSend("f".repeat(64), SENT_AT), "a new payment")
-        assertEquals(pending, payment.earlier, "the guard that stops it")
+        assertEquals(pending, stopsANewPayment(session, guards), "a new payment")
         session.markBackupConfirmed()
         assertEquals(listOf("Create"), store.modes(), "the record was saved without its guard before the file held it")
         assertEquals(pending, store.opened().oldGuard, "the record while the file cannot take the guard")
@@ -535,13 +507,13 @@ class OnboardingSessionSaveTest {
         val opened = store.opened()
         assertTrue(session.install(opened.record, opened.version, opened.oldGuard), "install")
         assertEquals(pending, session.unconfirmedSend(), "the guard the wallet takes at its bind")
-        assertEquals(pending, assertIs<Claim.Taken>(session.recordUnconfirmedSend("f".repeat(64), SENT_AT), "a new payment").earlier)
+        assertEquals(DamagedGuard, stopsANewPayment(session, guards), "a new payment, of a wallet whose own line the damage may hide")
         session.markBackupConfirmed()
         session.flushPendingSave()
         assertEquals(listOf("Create"), store.modes(), "the record was saved without its guard while the file was damaged")
         assertEquals(pending, store.opened().oldGuard, "the record while the file is damaged")
         assertEquals("garbage\n", guards.text, "the damaged file")
-        PendingPayments(guards).settle(TEST_CHECK, SingleSigWallet.DamagedGuard) // the user's clear of the damaged file in another instance
+        PendingPayments(guards).settle(TEST_CHECK, DamagedGuard) // the user's clear of the damaged file in another instance
         session.flushPendingSave()
         assertEquals(pending, guards.guardOf(), "the guard file once it reads again")
         assertNull(store.opened().oldGuard, "the record once the file holds its guard")
@@ -559,8 +531,8 @@ class OnboardingSessionSaveTest {
         assertTrue(session.install(opened.record, opened.version, opened.oldGuard), "install")
         assertTrue(session.clearUnconfirmedSend(pending), "the user's clear of the record's payment")
         assertNull(store.opened().oldGuard, "the record after the clear")
-        assertEquals(SingleSigWallet.DamagedGuard, session.unconfirmedSend(), "the damaged file still stops payments")
-        assertEquals(Claim.Damaged, session.recordUnconfirmedSend("f".repeat(64), SENT_AT), "a new payment")
+        assertEquals(DamagedGuard, session.unconfirmedSend(), "the damaged file still stops payments")
+        assertEquals(DamagedGuard, stopsANewPayment(session, guards), "a new payment")
         assertEquals("garbage\n", guards.text, "the damaged file")
     }
 

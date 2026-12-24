@@ -43,7 +43,7 @@ class FakeDeviceTest {
             val key = link.use(jade, oneKeyPath(type, KeyNetwork.TEST), expect = PUBLIC_FINGERPRINT, NO_CODES) { it.key }
             assertEquals(PUBLIC_ACCOUNTS.getValue(type).xpub, key.xpub, "$type")
         }
-        val multisig = link.use(jade, TESTNET_MULTISIG_ACCOUNT, expect = null, NO_CODES) { it.key }
+        val multisig = link.use(jade, multisigAccount(KeyNetwork.TEST), expect = null, NO_CODES) { it.key }
         assertEquals(PUBLIC_FINGERPRINT, multisig.masterFingerprint, "Add Key's key, read through the core from the same phrase")
         assertTrue(multisig.xpub.startsWith("tpub"))
     }
@@ -55,7 +55,7 @@ class FakeDeviceTest {
         val link = HardwareLink(pairings, KeyNetwork.TEST, fake::open)
         val safe7 = fake.scan(WalletKind.TREZOR_SAFE7).single()
         val codes = Codes()
-        link.use(safe7, TESTNET_MULTISIG_ACCOUNT, expect = PUBLIC_FINGERPRINT, codes) { it.key }
+        link.use(safe7, multisigAccount(KeyNetwork.TEST), expect = PUBLIC_FINGERPRINT, codes) { it.key }
         assertEquals(1, codes.asked, "a first pairing asks")
         assertNotNull(pairings.of(PUBLIC_FINGERPRINT), "and this phone keeps the pairing under the key's fingerprint")
         link.use(safe7, oneKeyPath(AddressType.NATIVE_SEGWIT, KeyNetwork.TEST), expect = PUBLIC_FINGERPRINT, codes) { it.key }

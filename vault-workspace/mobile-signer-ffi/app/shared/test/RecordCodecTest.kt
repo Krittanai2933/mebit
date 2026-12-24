@@ -3,7 +3,6 @@ package com.mebit.app.data
 import com.mebit.app.ReadResult
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.KeyNetwork
 import kotlin.test.Test

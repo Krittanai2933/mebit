@@ -49,7 +49,7 @@ import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.Repost
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SendIssue
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
+import com.mebit.app.data.UnconfirmedSend
 import com.mebit.app.data.VaultBusy
 import com.mebit.app.data.VaultPayment
 import com.mebit.app.data.VaultSend

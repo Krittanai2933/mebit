@@ -61,7 +61,7 @@ import com.mebit.app.data.HomeSource
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.QuoteCache
-import com.mebit.app.data.SingleSigWallet
+import com.mebit.app.data.WalletMode
 import com.mebit.app.imageOfCard
 import com.mebit.app.rememberCopier
 import com.mebit.app.rememberSharer
@@ -192,7 +192,7 @@ fun S3ReceiveScreen(
     tag = tag,
     address = wallet.receiveAddress,
     addressIsReal = wallet.addressIsReal,
-    fromLastSync = wallet.mode == SingleSigWallet.WalletMode.Unavailable && wallet.addressIsReal,
+    fromLastSync = wallet.mode == WalletMode.Unavailable && wallet.addressIsReal,
     onSend = onSend,
     onBack = onBack,
     onOpenCatalog = onOpenCatalog,

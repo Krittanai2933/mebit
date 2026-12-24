@@ -93,7 +93,7 @@ class HardwareLinkTest {
 
         val unknown = byteArrayOf(4)
         val link = FakeDeviceLink(fingerprint = "11112222", fresh = unknown)
-        val handed = HardwareLink(pairings, KeyNetwork.TEST) { link }.use(SAFE7, TESTNET_MULTISIG_ACCOUNT, expect = null, NO_CODES) { it.pairing?.copyOf() }
+        val handed = HardwareLink(pairings, KeyNetwork.TEST) { link }.use(SAFE7, multisigAccount(KeyNetwork.TEST), expect = null, NO_CODES) { it.pairing?.copyOf() }
         assertNull(link.offeredAtConnect, "no credential is offered for a key not known yet")
         assertContentEquals(byteArrayOf(4), handed, "a key no one expected is not saved yet, so the job gets its pairing")
         assertNull(pairings.of("11112222"), "and the link keeps it nowhere")
@@ -201,9 +201,9 @@ class HardwareLinkTest {
         assertEquals(EnrollResult.Enrolled, withTimeout(5_000) { store.enrollHardware(SAFE7) })
         typing.join()
         assertEquals("123456", link.code, "the code typed after the Safe 7 asked")
-        assertEquals(listOf("connect", "unlock", "accountXpub $TESTNET_MULTISIG_ACCOUNT", "disconnect", "close"), link.calls)
+        assertEquals(listOf("connect", "unlock", "accountXpub ${multisigAccount(KeyNetwork.TEST)}", "disconnect", "close"), link.calls)
         val staged = assertNotNull(store.pending)
-        assertEquals(listOf(PUBLIC_FINGERPRINT, "tpub-$PUBLIC_FINGERPRINT", TESTNET_MULTISIG_ACCOUNT), listOf(staged.fingerprint, staged.xpub, staged.derivationPath))
+        assertEquals(listOf(PUBLIC_FINGERPRINT, "tpub-$PUBLIC_FINGERPRINT", multisigAccount(KeyNetwork.TEST)), listOf(staged.fingerprint, staged.xpub, staged.derivationPath))
         assertEquals(KeySourceLabel.TrezorSafe7, staged.source)
         assertTrue(store.confirmFingerprint(PUBLIC_FINGERPRINT))
         assertContentEquals(byteArrayOf(5), pairings.of(PUBLIC_FINGERPRINT), "kept with the confirmed key")
@@ -231,7 +231,7 @@ class HardwareLinkTest {
     @Test
     fun aSafe7PairingGoesWithTheLastKeyOrHardwareWalletOfItsFingerprint(): Unit = runBlocking {
         val pairings = FakePairings().apply { write(PUBLIC_FINGERPRINT, byteArrayOf(7)) }
-        val jadeKey = SavedKey("key_1_$PUBLIC_FINGERPRINT", "Jade", PUBLIC_FINGERPRINT, "tpub-j", TESTNET_MULTISIG_ACCOUNT, KeySourceLabel.Jade, verified = true)
+        val jadeKey = SavedKey("key_1_$PUBLIC_FINGERPRINT", "Jade", PUBLIC_FINGERPRINT, "tpub-j", multisigAccount(KeyNetwork.TEST), KeySourceLabel.Jade, verified = true)
         val safe7Key = jadeKey.copy(id = "key_2_$PUBLIC_FINGERPRINT", label = "Safe 7", source = KeySourceLabel.TrezorSafe7)
         val book = SavedVaults.memoryOnly().apply { edit { it.copy(keys = listOf(jadeKey, safe7Key)) } }
         val store = KeyringStore(book = book, pairings = pairings)

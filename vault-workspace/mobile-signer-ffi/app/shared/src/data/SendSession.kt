@@ -3,489 +3,32 @@ package com.mebit.app.data
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.FeeTiers
 import com.mebit.ffi.signer.HotScan
-import com.mebit.ffi.signer.HotSendResult
-import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.HotTxDetail
-import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.QuotedSend
-import com.mebit.ffi.signer.hotBroadcast
-import com.mebit.ffi.signer.hotFeeTiers
-import com.mebit.ffi.signer.hotPrepareCancel
-import com.mebit.ffi.signer.hotPrepareFeeBump
-import com.mebit.ffi.signer.hotPrepareSendAll
-import com.mebit.ffi.signer.hotPrepareSendAtRate
-import com.mebit.ffi.signer.hotQuoteSend
-import com.mebit.ffi.signer.hotLastReceiveAddress
-import com.mebit.ffi.signer.hotTxDetail
 import com.mebit.ffi.signer.hotTypicalVsize
-import com.mebit.ffi.signer.hotWalletHistory
-import com.mebit.ffi.signer.hotWalletSnapshot
-import kotlinx.atomicfu.locks.SynchronizedObject
-import kotlinx.atomicfu.locks.synchronized
-import kotlin.time.Clock
 
-/**
- * Single-sig hot wallet surface for Movie Page S*.
- * Uses the session's address type + Esplora (hot_* UniFFI).
- *
- * [prepareAtRate], [prepareAll], [quoteSend], [postHex], [snapshot], [fetchHistory], [lastReceiveAddressOf], [fetchFeeTiers], [fetchDetail], [bumpAtRate] and [cancelAtRate] are the hot_* calls. Tests pass fakes, so they need no native library or network.
- * [nowSeconds] is the phone clock in Unix seconds, which [lastSentAtSeconds] reads when a payment goes out.
- */
-class SingleSigWallet(
-    private val prepareAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareSendAtRate,
-    private val prepareAll: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareSendAll,
-    private val postHex: (network: KeyNetwork, hex: String, txid: String) -> HotSendResult = ::hotBroadcast,
-    private val snapshot: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType) -> HotWalletSnapshot = ::hotWalletSnapshot,
-    private val fetchHistory: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType) -> List<HotTx> = ::hotWalletHistory,
-    private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
-    private val lastReceiveAddressOf: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType) -> String = ::hotLastReceiveAddress,
-    private val fetchFeeTiers: (network: KeyNetwork) -> FeeTiers = ::hotFeeTiers,
-    private val fetchDetail: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, txid: String) -> HotTxDetail? = ::hotTxDetail,
-    private val bumpAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareFeeBump,
-    private val cancelAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareCancel,
-    private val quoteSend: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, destination: String, amountSats: ULong?, feeRateSatVb: ULong) -> QuotedSend = ::hotQuoteSend,
-) : HomeSource {
-    /** What the wallet is. A real key is only ever [Live] or [Unavailable] once its first read ends. */
-    enum class WalletMode {
-        /** Nothing read yet. Screens show it as loading. */
-        Demo,
+/** What the wallet is. A real key is only ever [Live] or [Unavailable] once its first read ends. */
+enum class WalletMode {
+    /** Nothing read yet. Screens show it as loading. */
+    Demo,
 
-        /** A real key whose snapshot loaded. The balance and the address came from the chain. */
-        Live,
+    /** A real key whose snapshot loaded. The balance and the address came from the chain. */
+    Live,
 
-        /** A real key whose snapshot failed. The balance is unknown and the address is derived from the key offline. */
-        Unavailable,
-    }
-
-    /** A payment that may be out, which stops every new one: [UnconfirmedSend] when the phone's guard names it, [DamagedGuard] when the guard file is damaged. */
-    sealed interface Unsettled
-
-    /**
-     * A signed payment that may be out, because its post began and has not been answered with a refusal or an explorer that lists it.
-     * [txid] is the one hot_prepare_send_at_rate computed. [sinceSeconds] is the phone clock when the post began. [hex] is the signed
-     * transaction the guard file keeps beside it, whose txid is [txid], so [repost] can post the same payment again. Null for a guard
-     * written without it, by a build before it or by the move from an older record.
-     * A replacement ([postReplacement]) spends every coin of the payment it replaces, so one chain of them can pay at most once.
-     * [replaces] names the earlier payments of its chain, oldest first, because any of them may be the one that is out, and
-     * [holdsCancel] is true once the chain holds a cancel. Both only beside [hex].
-     */
-    data class UnconfirmedSend(
-        val txid: String,
-        val sinceSeconds: Long,
-        val hex: String? = null,
-        val replaces: List<String> = emptyList(),
-        val holdsCancel: Boolean = false,
-    ) : Unsettled {
-        /**
-         * Whether [history] shows this chain settled. It must list the txid or one this replaced, and once the chain holds a cancel only
-         * with a block behind it, because until a block holds one transaction of the chain the payment it cancels may still confirm.
-         */
-        fun settledBy(history: List<HotTx>): Boolean =
-            history.any { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }
-    }
-
-    /** The guard file is on the phone but cannot be read or decoded, so a payment may be out whose txid and time are lost. No explorer can settle it, only the user. */
-    data object DamagedGuard : Unsettled
-
-    /** A payment the core signed that nothing has posted: what [prepare] holds until [post] sends it or [dropHeldSend] lets it go. [network] is the one it was signed for, so [post] cannot send it anywhere else. */
-    data class HeldSend(val prepared: PreparedSend, val network: KeyNetwork)
-
-    /** A [kind] replacement of the guard [replaces] that the core signed and nothing has posted. [prepareReplacement] holds it until [postReplacement] sends it or [dropHeldReplacement] lets it go. [network] is the one it was signed for, and [rateSatVb] the rate it was asked for. */
-    data class HeldReplacement(val prepared: PreparedSend, val network: KeyNetwork, val replaces: UnconfirmedSend, val kind: Replacement, val rateSatVb: Long)
-
-    /** The [WalletMode] the last [bindSession] left. [WalletMode.Demo] until the first bind. */
-    override var mode: WalletMode by mutableStateOf(WalletMode.Demo)
-        private set
-
-    /** How far the scan behind the last snapshot got. The figures are the wallet's only once it is [HotScan.COMPLETE], see [figuresKnown]. */
-    override var scan: HotScan by mutableStateOf(HotScan.COMPLETE)
-        private set
-    /** What the wallet holds, confirmed and mempool: Home's figure. */
-    override var balanceSats: Long by mutableStateOf(0L)
-        private set
-
-    /** What a payment could spend now, from the same coin lists the core spends: the Send screen's figure. At most [balanceSats]. */
-    override var spendableSats: Long by mutableStateOf(0L)
-        private set
-    override var receiveAddress: String by mutableStateOf("")
-        private set
-    override var lastTxid: String by mutableStateOf("")
-        private set
-
-    /** The fee the last payment that went out pays, in sats: the signed transaction's, not the Send screen's estimate. 0 until a payment goes out. */
-    override var lastFeeSats: Long by mutableStateOf(0L)
-        private set
-
-    /** What the last payment that went out pays its destination, in sats: the signed transaction's, which for send all is the balance less the real fee. 0 until a payment goes out. */
-    override var lastAmountSats: Long by mutableStateOf(0L)
-        private set
-
-    /** When the last payment went out, in Unix seconds on the phone clock. 0 until a payment goes out. */
-    override var lastSentAtSeconds: Long by mutableStateOf(0L)
-        private set
-    override var lastError: String? by mutableStateOf(null)
-        private set
-
-    /** The Rust text of what the last [bindSession] could not load, after "snapshot: " or "history: ". Only a debug build shows it, so a phone screenshot names the request that failed. Null after a bind that loaded both. */
-    override var lastFailure: String? by mutableStateOf(null)
-        private set
-    val live: Boolean get() = mode == WalletMode.Live
-
-    /** False when the snapshot failed or its scan has not reached the end of the wallet. Screens then show a dash, not [balanceSats], and no payment can start. */
-    override val balanceKnown: Boolean get() = figuresKnown(mode, scan)
-
-    /** True when [receiveAddress] belongs to the key, so money sent to it arrives. */
-    override val addressIsReal: Boolean get() = receiveAddress.isNotEmpty()
-
-    /** Recent transactions of the wallet address in Esplora's order: mempool first, then confirmed newest first. First page only. Empty after a failed history call. */
-    override var history: List<HotTx> by mutableStateOf(emptyList())
-        private set
-
-    /**
-     * The payment that may be out, or null. [post] sets it and saves it before the post, and while it is set [prepare] refuses, because the same payment could go out twice. It clears when the post returns or the node refuses, when a [repost] of its bytes or a fee bump ([postReplacement]) is out, when a [bindSession] loads a [history] that holds its txid or one it replaced, and when the user clears it through [clearUnconfirmedSend] after checking the explorer. Never by the clock. A chain that holds a cancel clears only by the user or by a history that lists one of its txids with a block. Every clear names the guard it settles, so a replacement's guard that took that one's place meanwhile stays. [lastTxid] and [lastSentAtSeconds] stay for payments that went out.
-     * The session keeps it in the guard file ([OnboardingSession.unconfirmedSend]), so a wallet built after a restart, or another live instance of the wallet, takes it at its next bind, and clearing it here clears the file too.
-     * A damaged guard file is [DamagedGuard] here: no history can settle it, so only the user's clear does.
-     */
-    override var unconfirmedSend: Unsettled? by mutableStateOf(null)
-        private set
-
-    /**
-     * The payment [prepare] signed and holds for the Review screen, or null. It has no guard and nothing of it is out.
-     * Invariant: the pay-twice guard is written only in [post], after the user confirmed, and [post] posts only once that write succeeded.
-     * So no guard ever names a payment the user did not confirm, and no payment is ever posted without its guard on the phone first.
-     */
-    var heldSend: HeldSend? by mutableStateOf(null)
-        private set
-
-    /** Counts the drops of a held payment, so a [prepare] that returns after [dropHeldSend] ran holds nothing. */
-    private var heldEpoch: Int by mutableStateOf(0)
-
-    /** The replacement [prepareReplacement] signed and holds for the screen's card, or null. Nothing of it is written or out. */
-    var heldReplacement: HeldReplacement? by mutableStateOf(null)
-        private set
-
-    /** Counts the drops of a held replacement, as [heldEpoch] does for a payment. */
-    private var replacementEpoch: Int by mutableStateOf(0)
-
-    /** Runs Home's bind and a list's bind of this wallet one after the other, so an older one can never end last. */
-    private val bindLock = SynchronizedObject()
-
-    private var lastBoundSeconds: Long? = null
-
-    /** Whether a bind ended within the last [seconds]. A list reads it so a visit does not ask the server about every wallet again. */
-    override fun boundWithin(seconds: Long): Boolean = lastBoundSeconds?.let { nowSeconds() - it in 0..seconds } == true
-
-    fun bindSession(session: OnboardingSession): Unit = synchronized(bindLock) {
-        val network = session.network
-        lastError = null
-        lastFailure = null
-        // A wallet with no guard of its own takes the one the phone keeps for this key, which a run before a restart or another instance wrote.
-        if (unconfirmedSend == null) unconfirmedSend = session.unconfirmedSend()
-        try {
-            val snap = snapshot(session.words, session.passphrase, network, session.addressType)
-            show(snap) {
-                mode = WalletMode.Live
-                lastError = scanErrorThai(snap.scan)
-            }
-            // The history can speak only for the guard held as it begins to load. A replacement posted during the load came after it.
-            val judged = unconfirmedSend as? UnconfirmedSend
-            // A history failure is not the wallet's, so its own try keeps it from changing the mode or reaching lastError.
-            val loaded = try {
-                fetchHistory(session.words, session.passphrase, network, session.addressType)
-            } catch (e: Exception) {
-                lastFailure = "history: ${e.message ?: e}"
-                null
-            }
-            history = loaded ?: emptyList()
-            // Only a list that names the payment can settle it. The empty list of a failed call says nothing, and neither does the clock.
-            if (loaded != null && judged?.settledBy(loaded) == true) clearUnconfirmedSend(session, judged)
-        } catch (e: Exception) {
-            // Mode first, so no frame shows the cleared balance as a known one.
-            mode = WalletMode.Unavailable
-            lastError = readErrorThai(e.message)
-            lastFailure = "snapshot: ${e.message ?: e}"
-            balanceSats = 0L
-            spendableSats = 0L
-            history = emptyList()
-            // The key and the scan this phone keeps give the address, so while the chain is out of reach the wallet shows its own, and not one it already used.
-            receiveAddress = try {
-                lastReceiveAddressOf(session.words, session.passphrase, network, session.addressType)
-            } catch (_: Exception) {
-                ""
-            }
-        }
-        lastBoundSeconds = nowSeconds()
-    }
-
-    /**
-     * Takes [snap]'s figures and status, with [also], in one snapshot of the state, so no frame pairs a new partial sum with the
-     * old status and shows it as the balance, or the old sum with a new complete status.
-     */
-    private fun show(snap: HotWalletSnapshot, also: () -> Unit = {}) = Snapshot.withMutableSnapshot {
-        scan = snap.scan
-        receiveAddress = snap.receiveAddress
-        balanceSats = snap.balanceSats.toLong()
-        spendableSats = snap.spendableSats.toLong()
-        also()
-    }
-
-    /** The fee tiers for the Send screen. Blocks on the network for a few seconds at most, so call it off the main thread. The fixed tiers when the bridge fails, as when Rust cannot be reached. */
-    fun feeTiers(network: KeyNetwork): LiveFeeTiers =
-        try {
-            LiveFeeTiers.of(fetchFeeTiers(network))
-        } catch (e: Exception) {
-            LiveFeeTiers.DEFAULT
-        }
-
-    /**
-     * What the detail screen knows of [txid] beyond its row.
-     * Writes no wallet state, because the screen owns the answer, so a screen left mid-call leaves nothing behind. Blocks, so call it off the main thread.
-     */
-    fun detail(session: OnboardingSession, txid: String): TxDetailLoad.Done {
-        val network = session.network
-        return try {
-            fetchDetail(session.words, session.passphrase, network, session.addressType, txid)?.let { TxDetailLoad.Loaded(it) } ?: TxDetailLoad.NotFound
-        } catch (e: Exception) {
-            TxDetailLoad.Failed(e.message ?: e.toString())
-        }
-    }
-
-    /**
-     * What [prepare] would sign for [request] now, read without signing ([hotQuoteSend]), so Review shows the payment's own fee, amount
-     * and total before the owner check. [prepare]'s preconditions answer [QuoteLoad.Failed] with [prepare]'s line, and so does a refusal
-     * of the core, never an estimate. Writes no wallet state, because Review owns the
-     * answer, so a Review left mid-call leaves nothing behind. Blocks on the network, so call it off the main thread.
-     */
-    fun quote(session: OnboardingSession, request: SendRequest): QuoteLoad.Done {
-        val network = session.network
-        if (unconfirmedSend != null) return QuoteLoad.Failed(EARLIER_UNSETTLED)
-        if (session.words.size < 12 || !(live && balanceKnown)) return QuoteLoad.Failed(BALANCE_UNKNOWN)
-        return try {
-            val amountSats = request.amountSats.toULong().takeUnless { request.sendAll }
-            val quoted = quoteSend(session.words, session.passphrase, network, session.addressType, request.destination, amountSats, request.rateSatVb.toULong())
-            QuoteLoad.Quoted(SendQuote(request, quoted))
-        } catch (e: Exception) {
-            QuoteLoad.Failed(sendErrorThai(e.message))
-        }
-    }
-
-    /**
-     * Signs [amountSats] to [destination] at [feeRateSatVb] and holds the result in [heldSend], with no guard written and nothing posted,
-     * so the Review screen can compare it with its [quote] and ask before [post] when they differ. The chain can move between the two,
-     * so [PreparedSend.feeSats] is what the payment pays.
-     * With [sendAll] the core spends every coin and pays the destination the balance less the real fee, so [amountSats] is only the
-     * estimate the Send screen showed and [PreparedSend.amountSats] is what leaves.
-     * A payment already held is replaced, because nothing of it was posted or guarded.
-     * False, with no error, when [dropHeldSend] ran while the core was signing: the user left, so the payment is let go, not held.
-     */
-    fun prepare(
-        session: OnboardingSession,
-        amountSats: Long,
-        feeRateSatVb: Long,
-        destination: String,
-        sendAll: Boolean = false,
-    ): Boolean {
-        val network = session.network
-        lastError = null
-        heldSend = null
-        val epoch = heldEpoch
-        if (unconfirmedSend != null) {
-            lastError = EARLIER_UNSETTLED
-            return false
-        }
-        // Never pays from a scan that has not found the whole wallet.
-        if (session.words.size < 12 || !(live && balanceKnown)) {
-            lastError = BALANCE_UNKNOWN
-            return false
-        }
-        val prepared = try {
-            if (sendAll) {
-                prepareAll(session.words, session.passphrase, network, session.addressType, destination, feeRateSatVb.toULong())
-            } else {
-                prepareAtRate(session.words, session.passphrase, network, session.addressType, destination, amountSats.toULong(), feeRateSatVb.toULong())
-            }
-        } catch (e: Exception) {
-            lastError = sendErrorThai(e.message)
-            return false
-        }
-        if (epoch != heldEpoch) return false
-        heldSend = HeldSend(prepared, network)
-        return true
-    }
-
-    /** Lets the held payment go without posting it, a [prepare] still running included. Nothing of it was posted or guarded, so the draft stays as it is and the user can change the tier or the amount and [prepare] again. */
-    fun dropHeldSend() {
-        heldEpoch++
-        heldSend = null
-    }
-
-    /**
-     * Posts the payment [prepare] holds, once the user confirmed it. The guard goes to the phone first, then the post, so an app killed
-     * during the post still refuses this payment after the restart. [lastFeeSats] and [lastAmountSats] hold what the transaction pays
-     * once it is out. False with nothing held, and false with nothing posted while another payment's guard is set, which it keeps.
-     */
-    fun post(session: OnboardingSession): Boolean {
-        lastError = null
-        // Another payment may be out: this one must not go, and that payment's guard must not be overwritten.
-        if (unconfirmedSend != null) {
-            lastError = EARLIER_UNSETTLED
-            return false
-        }
-        val (prepared, network) = heldSend ?: return false
-        heldSend = null
-        // It keeps the signed bytes only when they are this txid's transaction. Without them the payment still goes, with no repost.
-        val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val posted = postWithGuard(
-            pending,
-            prepared.hex,
-            network,
-            postHex,
-            claim = { send -> session.recordUnconfirmedSend(send.txid, send.sinceSeconds, send.hex).also { if (it == Claim.Written) unconfirmedSend = send } },
-            clear = { clearUnconfirmedSend(session, it) },
-        )
-        when (posted) {
-            // Another live instance of this wallet, or a run before a restart, guarded a payment that may be out.
-            is Posted.Taken -> unconfirmedSend = posted.earlier
-            // The file can no longer say whose payment may be out, so it may be this wallet's.
-            Posted.Damaged -> unconfirmedSend = DamagedGuard
-            else -> Unit
-        }
-        lastError = postedLine(posted)
-        if (posted != Posted.Out) return false
-        lastTxid = prepared.txid
-        lastFeeSats = prepared.feeSats.toLong()
-        lastAmountSats = prepared.amountSats.toLong()
-        lastSentAtSeconds = nowSeconds()
-        // Its own try: the payment is out once the post returns, and reading it as failed invites a retry that pays twice.
-        try {
-            show(snapshot(session.words, session.passphrase, network, session.addressType))
-        } catch (e: Exception) {
-        }
-        return true
-    }
-
-    /**
-     * The payment of [guard] is out or refused, the explorer lists it, or the user checked and found no such transaction. Clears that
-     * guard on the phone and here, so a new payment can start, and only that guard. One that took its place meanwhile, a fee bump's or
-     * a cancel's, stays here and on the phone, because its payment may be out. False, with the guard kept here and on the phone, when
-     * the phone could not drop every copy of it ([OnboardingSession.clearUnconfirmedSend]).
-     */
-    fun clearUnconfirmedSend(session: OnboardingSession, guard: Unsettled): Boolean {
-        if (!session.clearUnconfirmedSend(guard)) return false
-        if (unconfirmedSend == guard) unconfirmedSend = null
-        return true
-    }
-
-    /**
-     * Posts the guarded payment again, from the signed bytes the guard file keeps with it. The same bytes are the same transaction, so
-     * this can never pay twice and needs no wait. The screen asks the owner first, as it does before signing. [Repost.Out] drops the
-     * guard here while the wallet still holds it, and on the phone unless another instance's repost of it still runs. The balance waits
-     * for Home's next bind. The screen's draft of the payment goes in the same step ([com.mebit.app.feature.send.RepostAttempt.start]).
-     * Every other end keeps the guard, a refusal included, because after a first post a refusal can mean the payment confirmed or that
-     * another transaction spent its coins. [Repost.Failed], with nothing posted, when the phone no longer keeps this guard with its bytes.
-     * A chain that holds a cancel keeps its guard on [Repost.Out] too, because the payment it cancels may still confirm.
-     * Blocks, so call it off the main thread.
-     */
-    fun repost(session: OnboardingSession): Repost {
-        val network = session.network
-        val pending = unconfirmedSend as? UnconfirmedSend ?: return Repost.Failed
-        val outcome = session.repostUnconfirmedSend(pending) { hex -> postAgain(postHex, network, hex, pending.txid) } ?: Repost.Failed
-        if (outcome == Repost.Out && !pending.holdsCancel) {
-            // Out is known, so the wallet lets go even while another instance's repost of these bytes keeps the phone's copy. A claim still
-            // meets that copy until its repost ends out or a bind lists the txid. A replacement's guard that took this one's place stays.
-            session.clearUnconfirmedSend(pending)
-            if (unconfirmedSend == pending) unconfirmedSend = null
-        }
-        return outcome
-    }
-
-    /**
-     * Signs a [kind] replacement of the guarded payment, at [feeRateSatVb] or the lowest rate the network takes for it, and holds it in
-     * [heldReplacement] with nothing written or posted, so the screen can show what it pays and ask before [postReplacement]. It needs
-     * the guard's signed bytes and a real key whose wallet is live with its balance known, as [prepare] does. A chain that holds a cancel
-     * takes no fee bump, because that would pay the destination the cancel took back. False when any is missing, with a Thai [lastError]
-     * when the core refused, and with no error when [dropHeldReplacement] ran while the core was signing. Blocks, so call it off the
-     * main thread.
-     */
-    fun prepareReplacement(session: OnboardingSession, kind: Replacement, feeRateSatVb: Long): Boolean {
-        val network = session.network
-        lastError = null
-        heldReplacement = null
-        val epoch = replacementEpoch
-        val pending = unconfirmedSend as? UnconfirmedSend ?: return false
-        val hex = pending.hex ?: return false
-        if (kind == Replacement.FeeBump && pending.holdsCancel) return false
-        if (session.words.size < 12 || !(live && balanceKnown)) {
-            lastError = BALANCE_UNKNOWN
-            return false
-        }
-        val sign = when (kind) {
-            Replacement.FeeBump -> bumpAtRate
-            Replacement.Cancel -> cancelAtRate
-        }
-        val prepared = try {
-            sign(session.words, session.passphrase, network, session.addressType, hex, feeRateSatVb.toULong())
-        } catch (e: Exception) {
-            lastError = sendErrorThai(e.message)
-            return false
-        }
-        if (epoch != replacementEpoch) return false
-        heldReplacement = HeldReplacement(prepared, network, pending, kind, feeRateSatVb)
-        return true
-    }
-
-    /** Lets the held replacement go without posting it, a [prepareReplacement] still running included. Nothing of it was written or posted. */
-    fun dropHeldReplacement() {
-        replacementEpoch++
-        heldReplacement = null
-    }
-
-    /**
-     * Posts the replacement [prepareReplacement] holds, once the user confirmed it. Its guard goes to the phone first. The file swaps the
-     * guard it replaces for one that names the whole chain and keeps a cancel mark ([PendingPayments.swap]), so whichever payment of the
-     * chain is out, the guard stays until a history settles it. Then the post.
-     * [Repost.Out] of a fee bump drops the guard and records the bump as the last payment, as [post] does. A cancel that is out keeps
-     * the guard, because until a block holds one transaction of the chain the payment it cancels may confirm, and it records nothing,
-     * because nothing was paid to anyone. [Repost.Unknown] and [Repost.Refused] keep the replacement's guard, because an earlier payment
-     * may be out. [Repost.Failed] posts nothing. That covers no held replacement, one that no longer replaces this wallet's guard, a file
-     * that names another payment now, none or a damaged one, which the wallet then takes, and a file that could not take the guard.
-     * Blocks, so call it off the main thread.
-     */
-    fun postReplacement(session: OnboardingSession): Repost {
-        val held = heldReplacement ?: return Repost.Failed
-        heldReplacement = null
-        val earlier = held.replaces
-        if ((unconfirmedSend as? UnconfirmedSend)?.txid != earlier.txid) return Repost.Failed
-        val prepared = held.prepared
-        val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
-        when (val swap = session.replaceUnconfirmedSend(earlier, next)) {
-            Swap.Written -> unconfirmedSend = next
-            is Swap.Changed -> {
-                unconfirmedSend = swap.now
-                return Repost.Failed
-            }
-            Swap.NotSaved -> return Repost.Failed
-        }
-        val outcome = session.repostUnconfirmedSend(next) { hex -> postAgain(postHex, held.network, hex, next.txid) } ?: Repost.Failed
-        if (outcome == Repost.Out && !next.holdsCancel) {
-            clearUnconfirmedSend(session, next)
-            lastTxid = prepared.txid
-            lastFeeSats = prepared.feeSats.toLong()
-            lastAmountSats = prepared.amountSats.toLong()
-            lastSentAtSeconds = nowSeconds()
-        }
-        return outcome
-    }
-
-    /** Whether the screen may offer the clear control now: by [offersUnconfirmedClear] for a payment the guard names, and at once for a damaged guard, which has no post time to wait on. False without a guard. */
-    override fun unconfirmedClearOffered(): Boolean = clearOffered(unconfirmedSend, nowSeconds())
+    /** A real key whose snapshot failed. The balance is unknown and the address is derived from the key offline. */
+    Unavailable,
 }
+
+/** A payment the core signed that nothing has posted: what [PhoneSingleSigChain.prepare] holds until [PhoneSingleSigChain.post] sends it or [PhoneSingleSigChain.dropHeldSend] lets it go. [network] is the one it was signed for, so it cannot go anywhere else. */
+data class HeldSend(val prepared: PreparedSend, val network: KeyNetwork)
+
+/** A [kind] replacement of the guard [replaces] that the core signed and nothing has posted. [PhoneSingleSigChain.prepareReplacement] holds it until [PhoneSingleSigChain.postReplacement] sends it or [PhoneSingleSigChain.dropHeldReplacement] lets it go. [network] is the one it was signed for, and [rateSatVb] the rate it was asked for. */
+data class HeldReplacement(val prepared: PreparedSend, val network: KeyNetwork, val replaces: UnconfirmedSend, val kind: Replacement, val rateSatVb: Long)
 
 /** What replaces a payment of unknown outcome. Each spends every coin of the payment it replaces, so at most one of them can confirm. */
 enum class Replacement {
@@ -496,7 +39,7 @@ enum class Replacement {
     Cancel,
 }
 
-/** How a [SingleSigWallet.repost] or a [SingleSigWallet.postReplacement] ended. Only [Out] drops the guard, and not one whose chain holds a cancel. */
+/** How a [PhoneSingleSigChain.repost] or a [PhoneSingleSigChain.postReplacement] ended. Only [Out] drops the guard, and not one whose chain holds a cancel. */
 enum class Repost {
     /** The node took the bytes, or answered that it already holds or has confirmed them, so the payment is out. */
     Out,
@@ -574,22 +117,22 @@ private const val ABNORMAL_HISTORY = "ประวัติของกระเ
  * Whether screens may show and spend the wallet's figures. Never a live wallet's until its scan reached the end of the wallet,
  * so a sum of part of the wallet never reads as its balance and makes the user think money is missing.
  */
-fun figuresKnown(mode: SingleSigWallet.WalletMode, scan: HotScan): Boolean =
-    mode == SingleSigWallet.WalletMode.Live && scan == HotScan.COMPLETE
+fun figuresKnown(mode: WalletMode, scan: HotScan): Boolean =
+    mode == WalletMode.Live && scan == HotScan.COMPLETE
 
 /** Home's red line for a snapshot whose scan a host lied in, or null. */
 fun scanErrorThai(scan: HotScan): String? = ABNORMAL_HISTORY.takeIf { scan == HotScan.UNVERIFIED }
 
-/** [SingleSigWallet.quote], [SingleSigWallet.prepare] and [SingleSigWallet.post], the same of a [DescribedWallet], and a several-key wallet's [VaultSend] while an earlier payment may be out. */
+/** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.post], the same of a [DescribedWallet], and a several-key wallet's [VaultSend] while an earlier payment may be out. */
 internal const val EARLIER_UNSETTLED = "การส่งครั้งก่อนยังยืนยันไม่ได้ จึงยังส่งใหม่ไม่ได้"
 
-/** [SingleSigWallet.quote], [SingleSigWallet.prepare] and [SingleSigWallet.prepareReplacement], and a [DescribedWallet]'s draft, for a real key whose balance is not known. */
+/** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.prepareReplacement], and a [DescribedWallet]'s draft, for a real key whose balance is not known. */
 internal const val BALANCE_UNKNOWN = "ยังดึงยอดคงเหลือไม่ได้ จึงยังส่งไม่ได้"
 
 /** A post whose outcome is unknown, [Posted.Unknown]: the guard stays. Plain Thai, because Home prints lastError raw until its next bind clears it, and the Rust text is English. */
 internal const val SEND_UNKNOWN = "ยังไม่ทราบว่าการส่งออกไปแล้วหรือยัง อย่าส่งซ้ำ"
 
-/** [SingleSigWallet.post] when the guard file could not take the payment's guard ([Claim.NotSaved]), so nothing was posted. Review shows it too. */
+/** [PhoneSingleSigChain.post] when the guard file could not take the payment's guard ([Claim.NotSaved]), so nothing was posted. Review shows it too. */
 internal const val GUARD_NOT_SAVED = "บันทึกสถานะการส่งไม่ได้ จึงยังไม่ส่ง ลองใหม่ภายหลัง"
 
 /** [sendErrorThai] for a PSBT that is not the payment the user was shown, and [VaultSend.broadcast] for a finish of another txid. Nothing was signed or posted. */
@@ -659,7 +202,7 @@ fun feeQuestion(held: PreparedSend, shown: SendQuote): FeeQuestion? {
 }
 
 /** What the card of a signed fee bump or cancel says about its fee beyond the fee row, or null: a rate above [HIGH_FEE_RATE] and the change it put into the fee. */
-fun replacementQuestion(held: SingleSigWallet.HeldReplacement): FeeQuestion? {
+fun replacementQuestion(held: HeldReplacement): FeeQuestion? {
     val dustSats = held.prepared.dustChangeSats.toLong()
     // shortcut: the line follows the rate asked (the fast tier), so a rate that BIP-125 rule 6 raised past 2,000 shows no line. Upgrade if PreparedSend ever carries the rate paid.
     val reasons = listOfNotNull(FeeReason.HighRate.takeIf { held.rateSatVb > HIGH_FEE_RATE }, FeeReason.ChangeToFee.takeIf { dustSats > 0 })
@@ -670,7 +213,7 @@ fun replacementQuestion(held: SingleSigWallet.HeldReplacement): FeeQuestion? {
  * The line the card of a signed fee bump shows under its amount when the new fee came out of that amount ([PreparedSend.amountCutSats]),
  * or null. Draft copy awaiting design review (open item 86).
  */
-fun amountCutLine(held: SingleSigWallet.HeldReplacement): String? =
+fun amountCutLine(held: HeldReplacement): String? =
     held.prepared.amountCutSats.toLong().takeIf { it > 0 }?.let { "ผู้รับจะได้น้อยกว่ารายการเดิม ${thousands(it)} sat เพราะค่าธรรมเนียมใหม่หักจากจำนวนที่ส่ง" }
 
 /** The three tiers of board 4.4. [satPerVb] is the board's fixed rate, which [LiveFeeTiers.DEFAULT] uses until the live rates arrive or when they cannot be fetched. */
@@ -723,7 +266,7 @@ data class SendQuote(val request: SendRequest, val quoted: QuotedSend, val toSel
         held.feeSats == quoted.feeSats && held.amountSats == quoted.amountSats && held.dustChangeSats == quoted.dustChangeSats
 }
 
-/** Review's quote. [SingleSigWallet.quote] answers only [Done], and [Loading] is the screen's own, as with [TxDetailLoad]. */
+/** Review's quote. [PhoneSingleSigChain.quote] answers only [Done], and [Loading] is the screen's own, as with [TxDetailLoad]. */
 sealed interface QuoteLoad {
     data object Loading : QuoteLoad
 
@@ -731,11 +274,11 @@ sealed interface QuoteLoad {
 
     data class Quoted(val quote: SendQuote) : Done
 
-    /** [line] is Thai: [sendErrorThai] of the core's refusal, or the line [SingleSigWallet.prepare] gives the same precondition. */
+    /** [line] is Thai: [sendErrorThai] of the core's refusal, or the line [PhoneSingleSigChain.prepare] gives the same precondition. */
     data class Failed(val line: String) : Done
 }
 
-/** What the detail screen knows beyond its row. [SingleSigWallet.detail] answers only [Done], and [Loading] is the screen's own. */
+/** What the detail screen knows beyond its row. [PhoneSingleSigChain.detail] answers only [Done], and [Loading] is the screen's own. */
 sealed interface TxDetailLoad {
     data object Loading : TxDetailLoad
 
@@ -776,7 +319,7 @@ sealed interface SendIssue {
     /** The balance could not be fetched, so no payment can be checked against it. */
     data object BalanceUnavailable : SendIssue
 
-    /** An earlier payment may be out ([SingleSigWallet.unconfirmedSend]), so a new one could pay twice. */
+    /** An earlier payment may be out ([PhoneSingleSigChain.unconfirmedSend]), so a new one could pay twice. */
     data object PaymentUnconfirmed : SendIssue
     data class Insufficient(val missingSats: Long) : SendIssue
 }

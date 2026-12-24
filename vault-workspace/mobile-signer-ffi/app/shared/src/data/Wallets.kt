@@ -16,8 +16,6 @@ import com.mebit.app.SecureShelf
 import com.mebit.app.StoreProbe
 import com.mebit.app.VaultsProbe
 import com.mebit.app.keyName
-import com.mebit.app.walletName
-import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.KeyNetwork
@@ -32,22 +30,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
-/** One wallet in memory. Nothing here is shared with another wallet, so one wallet's pay-twice guard, held payment or draft cannot reach another. */
-class OpenWallet internal constructor(val place: Place, val session: OnboardingSession, val chain: SingleSigWallet) {
-    private var draft: SendDraft? = null
-    private var draftType: AddressType? = null
-
-    /** The draft for the wallet's current address type. Made on first use, because a draft asks the core for a size. A new type means a new draft, which loses nothing: the type changes only before any payment. */
-    val sendDraft: SendDraft
-        get() {
-            val type = session.addressType
-            draft?.takeIf { draftType == type }?.let { return it }
-            return SendDraft(type).also {
-                draft = it
-                draftType = type
-            }
-        }
-}
+/** One phone key in memory. The wallets that pay with it are the book's ([SingleSigWallets]). */
+class OpenWallet internal constructor(val place: Place, val session: OnboardingSession)
 
 /** Why a wallet cannot be added now. */
 enum class AddRefusal {
@@ -62,23 +46,6 @@ enum class AddRefusal {
 
     /** A place did not open this run but may at the next launch, and its words are unknown, so they could be added a second time. */
     Unopened,
-}
-
-/** How a [Wallets.remove] ended. Only [Removed] erased anything. */
-sealed interface WalletRemoval {
-    data object Removed : WalletRemoval
-
-    /** A vault uses this key, or may, because the book could not be judged. */
-    data object InVault : WalletRemoval
-
-    /** The owner check did not pass. */
-    class Refused(val result: UnlockResult) : WalletRemoval
-
-    /**
-     * The wallet's words are only in memory, or no other saved wallet past setup could take over the book, or the book could not be handed
-     * over, or the erase failed, or an older guard could not move. Nothing left memory.
-     */
-    data object NotErased : WalletRemoval
 }
 
 /** How [Wallets.removeKey], [Wallets.removeBrokenKey] or [KeyringStore.tryDelete] ended. Only [Removed] erased the key. */
@@ -109,7 +76,7 @@ internal sealed interface Every {
 
 /**
  * Every wallet this phone holds, in memory. The store is the truth about what exists. This list is derived from it at the unlock and
- * kept in step by [beginAdd] and [remove], its only writers. Sessions write their own records and never see this list, except through
+ * kept in step by [beginAdd] and [removeKey], its only writers. Sessions write their own records and never see this list, except through
  * the read-only `onPhone` check, so two wallets never coordinate a write.
  *
  * Holds at least one entry at all times: an empty wallet at place 1 until the unlock or the first create, because the nav host needs a session for Welcome.
@@ -125,7 +92,6 @@ class Wallets internal constructor(
     private val forgetScans: () -> Unit = { hotForgetScanState() },
     private val newKey: (String, KeyNetwork, UInt) -> SoftwareAccountKey = { p, n, a -> generateSoftwareMultisigKey(p, n, a) },
     private val restoreKey: (List<String>, String, KeyNetwork, UInt) -> SoftwareAccountKey = { w, p, n, a -> restoreSoftwareMultisigKey(w, p, n, a) },
-    private val newChain: () -> SingleSigWallet = { SingleSigWallet() },
     /** The several-key wallets' balance and history reads, each named by its BSMS line 2. */
     private val vaultCore: DescribedCore = DescribedCore(),
     private val nowSeconds: () -> Long = { Clock.System.now().epochSeconds },
@@ -165,7 +131,6 @@ class Wallets internal constructor(
             hardwareWith = { fingerprint, type -> bookHardware().firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name },
             givenName = { bookKeyName(place) },
         ),
-        newChain(),
     )
 
     var all: List<OpenWallet> by mutableStateOf(listOf(empty(Place.FIRST)))
@@ -191,7 +156,7 @@ class Wallets internal constructor(
      * owner check, and those of records whose install failed and whose move the file refused. A Forget moves them all to the guard file
      * first, [removeBrokenKey] the one of its place, and [heldBackGuard] those of a key that is coming in or paying.
      */
-    private var oldGuards = emptyMap<Place, Pair<String, SingleSigWallet.UnconfirmedSend>>()
+    private var oldGuards = emptyMap<Place, Pair<String, UnconfirmedSend>>()
 
     /**
      * Every read and write of [oldGuards] holds it, a move into the guard file included, so a guard one thread moved and dropped never
@@ -217,7 +182,7 @@ class Wallets internal constructor(
      * onPhone), and a key of it that is already in stops every payment on it ([OnboardingSession.unconfirmedSend]), so no wallet of it
      * can pay while the guard is only in its record and in memory.
      */
-    private fun heldBackGuard(fingerprint: String): SingleSigWallet.UnconfirmedSend? =
+    private fun heldBackGuard(fingerprint: String): UnconfirmedSend? =
         moveOldGuards { _, f -> f.equals(fingerprint, ignoreCase = true) }.values.firstOrNull()?.second
 
     /**
@@ -227,16 +192,16 @@ class Wallets internal constructor(
     internal val keyGuards = object : KeyGuards {
         private fun session(fingerprint: String) = listed.firstOrNull { it.session.fingerprint.equals(fingerprint, ignoreCase = true) }?.session
 
-        override fun of(fingerprint: String): SingleSigWallet.Unsettled? {
+        override fun of(fingerprint: String): Unsettled? {
             // No answer from the session is not the last word: a key delete that runs now empties it, and the guard stays in the file.
             session(fingerprint)?.unconfirmedSend()?.let { return it }
             val held = heldBackGuard(fingerprint) // first, because it tries the move into the file again
             return payments.of(fingerprint) ?: held
         }
 
-        override fun settle(fingerprint: String, guard: SingleSigWallet.Unsettled): Boolean {
+        override fun settle(fingerprint: String, guard: Unsettled): Boolean {
             session(fingerprint)?.let { return it.clearUnconfirmedSend(guard) }
-            if (guard is SingleSigWallet.UnconfirmedSend && heldBackGuard(fingerprint)?.txid == guard.txid) return false
+            if (guard is UnconfirmedSend && heldBackGuard(fingerprint)?.txid == guard.txid) return false
             return payments.settle(fingerprint, guard)
         }
     }
@@ -245,7 +210,7 @@ class Wallets internal constructor(
     val listed: List<OpenWallet>
         get() = all.filter { it.session.words.size >= 12 && it.session.saved != SaveState.Staged }
 
-    /** The wallet at [place]. Every Stop names a place in this list, because only [remove] drops one and it rewrites the Back stack in the same snapshot. */
+    /** The wallet at [place]. Every Stop names a place in this list, because only [removeKey] drops one and it rewrites the Back stack in the same snapshot. */
     fun at(place: Place): OpenWallet = all.first { it.place == place }
 
     /** A shelf with no record, or none any key opens (KeyGone), is still a phone in use while a book is saved, so its unlock opens the book. */
@@ -326,7 +291,7 @@ class Wallets internal constructor(
     private fun installEvery(found: Map<Place, UnlockResult>, book: VaultsProbe): Every {
         val installed = mutableListOf<OpenWallet>()
         val left = LinkedHashMap<Place, UnlockResult>()
-        val guards = mutableMapOf<Place, Pair<String, SingleSigWallet.UnconfirmedSend>>()
+        val guards = mutableMapOf<Place, Pair<String, UnconfirmedSend>>()
         for ((place, r) in found) {
             if (r !is UnlockResult.Opened) {
                 left[place] = r
@@ -571,36 +536,6 @@ class Wallets internal constructor(
     fun appLockInForce(book: SavedVaults): Boolean = !book.judged || (book.current.appLock ?: listed.any { it.session.appLockEnabled })
 
     /**
-     * From 4.1.1. Only a saved wallet whose own copy opens under the owner check, the same OS check as a Forget, with its fingerprint, because
-     * any other holds its words only in memory. Refused while the key is in a vault or the book cannot be judged. The book is handed over
-     * before the erase, to a saved wallet past setup, whose key can no longer change, so a crash at any point leaves it owned by a wallet that exists.
-     * [onGone] rewrites the Back stack in the snapshot that drops the wallet, so no frame can show a Stop whose wallet is gone.
-     */
-    suspend fun remove(w: OpenWallet, book: SavedVaults, reason: String, onGone: (next: OpenWallet) -> Unit): WalletRemoval {
-        if (w.session.saved != SaveState.Saved) return WalletRemoval.NotErased
-        val fingerprint = w.session.fingerprint
-        withContext(Dispatchers.Default) { book.sync() }
-        if (book.usesKey(fingerprint) != false) return WalletRemoval.InVault
-        val next = listed.firstOrNull { it.place != w.place && it.session.saved == SaveState.Saved && !it.session.inFirstSetup && it.session.addressTypeConfirmed }
-            ?: return WalletRemoval.NotErased
-        val oldGuard = when (val r = savedAt(w.place).open(reason)) {
-            is UnlockResult.Opened -> {
-                if (r.record.fingerprint != fingerprint) return WalletRemoval.NotErased // this place no longer holds the wallet the user named
-                r.oldGuard?.let { r.record.fingerprint to it }
-            }
-            is UnlockResult.Broken -> return WalletRemoval.NotErased // the copy can never open, so the words live only in memory
-            else -> return WalletRemoval.Refused(r)
-        }
-        if (!book.handOver(fingerprint, next.session.vaultsOwner() ?: return WalletRemoval.NotErased)) return WalletRemoval.NotErased
-        if (!w.session.forgetSavedWallet(oldGuard)) return WalletRemoval.NotErased
-        Snapshot.withMutableSnapshot {
-            all = all - w
-            onGone(next)
-        }
-        return WalletRemoval.Removed
-    }
-
-    /**
      * The book's owners. Allows 0 phone keys when [canPersistBook] holds and the shelf was read or probed empty. A key this run cannot name,
      * because its place did not open or it is only in memory, makes [VaultOwners.everyPlaceOpened] false, so no book is deleted as left
      * behind. Null before the unlock, when nothing is known.
@@ -718,7 +653,7 @@ class Wallets internal constructor(
 
     /**
      * For a several-key wallet's detail (Penpot 3.7): its balance and, once that read reached the end of both chains, its transactions, by
-     * [readVault]'s rules. Never part of [refreshBalances], so a list on screen asks no page of any vault's history. [force] reads even
+     * [readVault]'s rules. Never part of [refreshVaultBalances], so a list on screen asks no page of any vault's history. [force] reads even
      * inside the minute a read stays fresh, for a pull (3.7.4).
      */
     suspend fun readVaultDetail(vault: CreatedVault, force: Boolean = false) {
@@ -751,24 +686,10 @@ class Wallets internal constructor(
         detailLoad { vaultCore.detail(descriptorIn(vault.bsms), network, txid) }
 
     /**
-     * For a list on screen. One wallet at a time, never in parallel, the one-key wallets first, then [vaults] in book order. Skips a wallet
-     * read in the last minute, a failed read included, so N wallets cost N routine syncs at most per visit. A public host that limits one
-     * wallet would limit the next, so a scan that came back Continuing ends the pass, whichever kind of wallet it was, and Home's own retry
-     * or the next visit goes on later. The wallet at [first] goes first, so the one in use is bound even when another scan stops the pass.
-     * [vaults] is required, so no screen that shows a vault can forget to read it.
+     * For a list on screen: each of [vaults] in book order, one at a time, by [readVault]'s rules, so N wallets cost N routine syncs at most
+     * per visit. A public host that limits one wallet would limit the next, so a scan that came back Continuing ends the pass, and the next
+     * visit goes on later.
      */
-    suspend fun refreshBalances(vaults: List<CreatedVault>, first: Place? = null) {
-        for (w in listed.sortedBy { it.place != first }) {
-            if (!w.session.addressTypeConfirmed || w.chain.boundWithin(BALANCE_FRESH_SECONDS)) continue // an unfinished wallet has no final address type to scan
-            withContext(Dispatchers.Default) { w.chain.bindSession(w.session) }
-            if (w.chain.scan == HotScan.CONTINUING) return
-        }
-        for (v in vaults) {
-            if (withContext(Dispatchers.Default) { readVault(v) } == HotScan.CONTINUING) return
-        }
-    }
-
-    /** Refreshes only the several-key wallets in [vaults], without scanning phone keys that have no wallet. */
     suspend fun refreshVaultBalances(vaults: List<CreatedVault>) {
         for (v in vaults) {
             if (withContext(Dispatchers.Default) { readVault(v) } == HotScan.CONTINUING) return
@@ -806,7 +727,7 @@ class Wallets internal constructor(
         // Only a history that lists the payment settles its guard, as a one-key bind settles its own. The empty list of a failed read says nothing.
         history?.getOrNull()?.let { listed ->
             val key = vaultGuardKey(vault)
-            (vaultPayments.of(key) as? SingleSigWallet.UnconfirmedSend)?.takeIf { it.settledBy(listed) }?.let { vaultPayments.settle(key, it) }
+            (vaultPayments.of(key) as? UnconfirmedSend)?.takeIf { it.settledBy(listed) }?.let { vaultPayments.settle(key, it) }
         }
         snapshot?.scan
     }

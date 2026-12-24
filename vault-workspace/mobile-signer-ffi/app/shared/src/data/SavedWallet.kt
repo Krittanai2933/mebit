@@ -57,7 +57,7 @@ fun reinstallPolicy(marker: Marker, probe: StoreProbe): ReinstallAction = when (
 /** How an attempt to open the saved wallet ended. */
 sealed interface UnlockResult {
     /** [oldGuard] is the pay-twice guard a build before the guard file saved in the record (flag 8), which [OnboardingSession.install] moves to that file. */
-    class Opened(val record: WalletRecord, val version: StoreVersion, val oldGuard: SingleSigWallet.UnconfirmedSend? = null) : UnlockResult
+    class Opened(val record: WalletRecord, val version: StoreVersion, val oldGuard: UnconfirmedSend? = null) : UnlockResult
 
     /** The Enable step's read-back: the saved copy opened and its fingerprint matches this session. Carries no data. */
     data object Verified : UnlockResult
@@ -272,10 +272,10 @@ private object RecordCodec {
         if (to > from && (to - from) % FINGERPRINT == 0 && (from until to).all { this[it] >= 0 }) decodeToString(from, to).chunked(FINGERPRINT) else null
 
     /** The txid in [from] until [txidEnd] and the 8 bytes of seconds after it, or null when either is something encode never writes. */
-    private fun ByteArray.unconfirmedSendOrNull(from: Int, txidEnd: Int): SingleSigWallet.UnconfirmedSend? {
+    private fun ByteArray.unconfirmedSendOrNull(from: Int, txidEnd: Int): UnconfirmedSend? {
         val txid = decodeToString(from, txidEnd)
         val since = (txidEnd until txidEnd + 8).fold(0L) { acc, i -> (acc shl 8) or (this[i].toLong() and 0xFF) }
-        return if (TXID.matches(txid) && since >= 0) SingleSigWallet.UnconfirmedSend(txid, since) else null
+        return if (TXID.matches(txid) && since >= 0) UnconfirmedSend(txid, since) else null
     }
 
     /** Runs [block] on the UTF-8 bytes of [text] and zeroes them afterwards, whatever happens. */
@@ -314,7 +314,7 @@ private object RecordCodec {
 /** What decode made of the bytes. */
 private sealed interface Decoded {
     /** [oldGuard] is the payment of unknown outcome a record with flag 8 holds, or null. */
-    class Ok(val record: WalletRecord, val oldGuard: SingleSigWallet.UnconfirmedSend?) : Decoded
+    class Ok(val record: WalletRecord, val oldGuard: UnconfirmedSend?) : Decoded
 
     data object Corrupt : Decoded
 

@@ -1,7 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -379,7 +377,7 @@ class PendingPaymentsTest {
     fun noStepOfAPaymentInAFileThatWasDamagedFreesAnotherWallet() {
         val file = FakePlainFile().apply { text = "garbage\n" }
         val payments = PendingPayments(file)
-        fun step(name: String, wallet: SingleSigWallet.Unsettled?) {
+        fun step(name: String, wallet: Unsettled?) {
             assertEquals(wallet, PendingPayments(file).of(TEST_CHECK), name)
             assertEquals(Claim.Damaged, PendingPayments(file).claim(OTHER_CHECK, send), "another wallet, $name")
         }

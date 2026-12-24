@@ -1,7 +1,6 @@
 package com.mebit.app.data
 
 import com.mebit.app.Place
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit

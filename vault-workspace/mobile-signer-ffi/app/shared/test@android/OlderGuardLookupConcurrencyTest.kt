@@ -1,6 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
@@ -112,7 +111,7 @@ class OlderGuardLookupConcurrencyTest {
             p.phoneChain.refresh()
             p.jadeChain.refresh()
             p.app.next = OTHER_SIGNED_TXID to OTHER_SIGNED_HEX
-            assertTrue(p.phoneChain.prepareCancel(9L))
+            assertTrue(p.phoneChain.prepareReplacement(Replacement.Cancel, 9L))
             p.app.next = NEW_TXID to NEW_HEX
             p.confirmations.set(0u)
             p.jadeLists = true
@@ -148,7 +147,7 @@ class OlderGuardLookupConcurrencyTest {
             p.phoneChain.refresh()
             p.jadeChain.refresh()
             p.app.next = OTHER_SIGNED_TXID to OTHER_SIGNED_HEX
-            assertTrue(p.phoneChain.prepareFeeBump(9L))
+            assertTrue(p.phoneChain.prepareReplacement(Replacement.FeeBump, 9L))
             p.app.next = NEW_TXID to NEW_HEX
             p.app.post = {
                 p.posts += it

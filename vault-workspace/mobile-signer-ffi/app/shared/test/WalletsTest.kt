@@ -11,7 +11,6 @@ import com.mebit.app.VaultsStorage
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
 import com.mebit.app.WriteResult
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
 import com.mebit.app.feature.onboarding.readBackScan
 import com.mebit.app.feature.onboarding.scanOpens
 import com.mebit.app.feature.vault.duplicateLine
@@ -26,7 +25,6 @@ import com.mebit.app.walletName
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotTx
-import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.HwAccountKey
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.WalletBalance
@@ -42,7 +40,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
-import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -92,8 +89,6 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
     var derive: (List<String>, String) -> String = { w, p -> check(w, p) }
 
     var nowSeconds = 1_000L
-    val binds = mutableListOf<String>()
-    var scanResult = HotScan.COMPLETE
 
     /** Each vault balance the core was asked for, as the descriptor it named the vault by. */
     val vaultReads = mutableListOf<String>()
@@ -149,16 +144,6 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
         forgetScans = { scansForgotten++ },
         newKey = { _, _, _ -> key(nextWords, "") },
         restoreKey = { w, p, _, _ -> key(w, p) },
-        newChain = {
-            SingleSigWallet(
-                snapshot = { w, _, n, _ ->
-                    binds += check(w)
-                    HotWalletSnapshot("tb1qaddress", 1_000uL, 1_000uL, n, scanResult)
-                },
-                fetchHistory = { _, _, _, _ -> emptyList() },
-                nowSeconds = { nowSeconds },
-            )
-        },
         vaultCore = DescribedCore(
             balance = { descriptor, _ ->
                 vaultReads += descriptor
@@ -327,7 +312,7 @@ class WalletsTest {
         assertEquals(replaced.testnetKeyList(), earlier.text!!.lines())
         val book = book(FakeVaultsStorage(), replaced).apply { sync() }
         book.edit { it.copy(keys = listOf(HARDWARE)) }
-        assertEquals(WalletRemoval.Removed, replaced.remove(replaced.at(P2), book, "test") {})
+        assertEquals(KeyRemoval.Removed, replaced.removeKey(replaced.at(P2), book, ownerCheck = { true }))
         replaced.noteTestnetKeys()
         assertEquals(listOf(check(words(1)), "aaaa1111", check(words(2))), earlier.text!!.lines(), "a removed wallet's fingerprint stays in the file")
         val forgotten = ShelfPhone().launch(testnetKeys = earlier)
@@ -685,7 +670,6 @@ class WalletsTest {
         assertEquals(SaveState.Saved, w.session.saved)
         assertEquals("กระเป๋า 2", w.session.walletName)
         assertTrue(w in wallets.listed)
-        assertNotSame(wallets.at(P1).chain, w.chain, "a wallet's chain state is its own")
     }
 
     @Test
@@ -964,45 +948,12 @@ class WalletsTest {
     }
 
     @Test
-    fun theWalletListReadsAWalletWhoseSetupJustEnded(): Unit = runBlocking {
-        val fresh = ShelfPhone().apply { nextWords = words(5) }
-        val first = fresh.launch()
-        first.at(P1).session.generateThisDevice()
-        first.at(P1).session.confirmAddressType()
-        endSetup(first.at(P1).session)
-        first.refreshBalances(vaults = emptyList())
-        assertEquals(listOf(check(words(5))), fresh.binds, "a first wallet on a fresh phone")
-
-        val phone = ShelfPhone().saved(P1, 1)
-        val wallets = phone.unlocked()
-        wallets.refreshBalances(vaults = emptyList())
-        phone.binds.clear()
-        phone.nextWords = words(6)
-        val w = assertNotNull(wallets.beginAdd())
-        w.session.generateThisDevice()
-        w.session.confirmAddressType()
-        endSetup(w.session)
-        wallets.refreshBalances(vaults = emptyList())
-        assertEquals(listOf(check(words(6))), phone.binds, "a second wallet beside one read a moment ago")
-    }
-
-    @Test
-    fun theWalletInUseIsReadFirstSoAnotherScanThatStopsThePassCannotLeaveItUnbound(): Unit = runBlocking {
+    fun aGuardStaysWithItsKey(): Unit = runBlocking {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
         val wallets = phone.unlocked()
-        phone.scanResult = HotScan.CONTINUING
-        wallets.refreshBalances(vaults = emptyList(), first = P2)
-        assertEquals(listOf(check(words(2))), phone.binds)
-    }
-
-    @Test
-    fun guardsAndChainStateStayWithTheirWallet(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        assertEquals(Claim.Written, wallets.at(P1).session.recordUnconfirmedSend(TEST_TXID, SENT_AT))
+        assertEquals(Claim.Written, PendingPayments(phone.guards).claim(check(words(1)), UnconfirmedSend(TEST_TXID, SENT_AT)))
         assertEquals(UnconfirmedSend(TEST_TXID, SENT_AT), wallets.at(P1).session.unconfirmedSend())
         assertNull(wallets.at(P2).session.unconfirmedSend(), "a payment of one wallet never reaches another")
-        assertNotSame(wallets.at(P1).chain, wallets.at(P2).chain)
     }
 
     @Test
@@ -1010,17 +961,17 @@ class WalletsTest {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
         val wallets = phone.unlocked()
         val a = wallets.at(P1).session
-        assertEquals(Claim.Written, wallets.at(P2).session.recordUnconfirmedSend(TEST_TXID, SENT_AT))
+        assertEquals(Claim.Written, PendingPayments(phone.guards).claim(check(words(2)), UnconfirmedSend(TEST_TXID, SENT_AT)))
         phone.guards.text += "x" // the file no longer decodes
-        assertTrue(a.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 1's clear")
+        assertTrue(a.clearUnconfirmedSend(DamagedGuard), "wallet 1's clear")
         assertNull(a.unconfirmedSend(), "wallet 1 may pay again")
         val b = phone.unlocked().at(P2).session
-        assertEquals(SingleSigWallet.DamagedGuard, b.unconfirmedSend(), "wallet 2's payment may be out, so it must still refuse a new one")
-        assertEquals(Claim.Damaged, b.recordUnconfirmedSend("b".repeat(64), SENT_AT))
-        assertTrue(b.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 2's own clear")
+        assertEquals(DamagedGuard, b.unconfirmedSend(), "wallet 2's payment may be out, so it must still refuse a new one")
+        assertEquals(DamagedGuard, stopsANewPayment(b, phone.guards), "a new payment of wallet 2")
+        assertTrue(b.clearUnconfirmedSend(DamagedGuard), "wallet 2's own clear")
         assertNull(b.unconfirmedSend())
         assertNull(phone.unlocked().at(P1).session.unconfirmedSend(), "after a restart too")
-        assertEquals(SingleSigWallet.DamagedGuard, phone.guards.guardOf(check(words(3))), "the lost guard may be of a wallet that left the phone, so the last clear frees no other")
+        assertEquals(DamagedGuard, phone.guards.guardOf(check(words(3))), "the lost guard may be of a wallet that left the phone, so the last clear frees no other")
     }
 
     @Test
@@ -1029,9 +980,9 @@ class WalletsTest {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
         val wallets = phone.unlocked()
         phone.guards.text = "garbage\n"
-        assertTrue(wallets.at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 1's clear")
-        assertEquals(SingleSigWallet.DamagedGuard, PendingPayments(phone.guards).of(hardware), "the hardware wallet's payment may be out")
-        assertEquals(SingleSigWallet.DamagedGuard, wallets.at(P2).session.unconfirmedSend())
+        assertTrue(wallets.at(P1).session.clearUnconfirmedSend(DamagedGuard), "wallet 1's clear")
+        assertEquals(DamagedGuard, PendingPayments(phone.guards).of(hardware), "the hardware wallet's payment may be out")
+        assertEquals(DamagedGuard, wallets.at(P2).session.unconfirmedSend())
     }
 
     @Test
@@ -1039,37 +990,13 @@ class WalletsTest {
         val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
         phone.guards.text = "garbage\n"
         phone.place(P2).read = ReadResult.Cancelled
-        assertTrue(phone.unlocked().at(P1).session.clearUnconfirmedSend(SingleSigWallet.DamagedGuard), "wallet 1's clear needs no list of the others")
+        assertTrue(phone.unlocked().at(P1).session.clearUnconfirmedSend(DamagedGuard), "wallet 1's clear needs no list of the others")
 
         phone.place(P2).read = null
         val wallets = phone.unlocked()
         assertNull(wallets.at(P1).session.unconfirmedSend(), "wallet 1 pays")
-        assertEquals(SingleSigWallet.DamagedGuard, wallets.at(P2).session.unconfirmedSend())
-        assertEquals(Claim.Damaged, wallets.at(P2).session.recordUnconfirmedSend(TEST_TXID, SENT_AT))
-    }
-
-    @Test
-    fun removingTheFirstWalletKeepsTheOthersAndHandsTheBookToTheNext(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2).saved(P3, 3)
-        val wallets = phone.unlocked()
-        val storage = FakeVaultsStorage()
-        val book = book(storage, wallets).apply { sync() }
-        book.edit { it.copy(keys = listOf(HARDWARE)) } // the book's first save names the wallet at the lowest place
-        assertEquals(check(words(1)), storedOwner(storage), "the book names the first wallet before the removal")
-
-        var shown: OpenWallet? = null
-        val removed = wallets.remove(wallets.at(P1), book, "test") { shown = it }
-        assertEquals(WalletRemoval.Removed, removed)
-        assertEquals(check(words(2)), storedOwner(storage), "the book was handed over before the erase")
-        assertEquals(1, phone.place(P1).erases, "the removed wallet's place is erased")
-        assertEquals(0, phone.place(P2).erases + phone.place(P3).erases, "no other place is touched")
-        assertEquals(Marker.Kept, phone.shelf.marker, "other wallets are still here, so the phone is not marked empty")
-        assertSame(P2, shown?.place, "the next wallet is handed to the Back stack")
-        assertEquals(listOf(P2, P3), wallets.all.map { it.place })
-
-        val w = assertNotNull(wallets.beginAdd())
-        assertSame(P1, w.place, "a removed number comes back")
-        assertEquals("กระเป๋าใช้จ่าย", w.session.walletName)
+        assertEquals(DamagedGuard, wallets.at(P2).session.unconfirmedSend())
+        assertEquals(DamagedGuard, stopsANewPayment(wallets.at(P2).session, phone.guards), "a new payment of wallet 2")
     }
 
     @Test
@@ -1080,96 +1007,9 @@ class WalletsTest {
         val book = book(storage, wallets).apply { sync() }
         book.edit { it.copy(keys = listOf(HARDWARE)) }
         val writes = storage.writes
-        assertEquals(WalletRemoval.Removed, wallets.remove(wallets.at(P2), book, "test") {})
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }))
         assertEquals(writes, storage.writes, "the book already names a wallet that stays")
         assertEquals(check(words(1)), storedOwner(storage))
-    }
-
-    @Test
-    fun aKeyInAVaultCannotBeRemovedAndNoOwnerCheckIsAsked(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        val storage = FakeVaultsStorage()
-        val book = book(storage, wallets).apply { sync() }
-        book.edit { it.copy(vaults = listOf(vaultUsing(check(words(2))))) }
-        val read = phone.place(P2).served.size
-        assertEquals(WalletRemoval.InVault, wallets.remove(wallets.at(P2), book, "test") { error("not gone") })
-        assertEquals(read, phone.place(P2).served.size, "a refused removal asks for no owner check")
-        assertEquals(0, phone.place(P2).erases)
-        assertEquals(listOf(P1, P2), wallets.all.map { it.place })
-    }
-
-    @Test
-    fun aVaultRemovalThatCouldNotBeSavedStillKeepsTheWalletWhoseKeyItUses(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        val storage = FakeVaultsStorage()
-        val book = book(storage, wallets).apply { sync() }
-        val vault = vaultUsing(check(words(2)))
-        book.edit { it.copy(vaults = listOf(vault)) }
-
-        storage.failWrite = true // a full disk, say: the book cannot be written, while a wallet's own record could still be erased
-        assertEquals(VaultRemoval.NotSaved, VaultDraft(book).remove(vault.id) { true })
-        assertEquals(true, book.usesKey(check(words(2))), "the vault still uses wallet 2's key")
-        assertEquals(WalletRemoval.InVault, wallets.remove(wallets.at(P2), book, "test") { error("not gone") })
-        assertEquals(0, phone.place(P2).erases, "wallet 2's words are not erased")
-    }
-
-    @Test
-    fun aBookThatCannotBeJudgedRefusesARemovalWithoutAnOwnerCheck(): Unit = runBlocking {
-        val cases = listOf(
-            "damaged" to FakeVaultsStorage("not a book"),
-            "written by a newer app" to FakeVaultsStorage("MV5\n8 0a1b2c3d\n"),
-            "not readable this moment" to FakeVaultsStorage().apply { unreadable = true },
-        )
-        for ((case, storage) in cases) {
-            val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-            val wallets = phone.unlocked()
-            val before = storage.text
-            val book = book(storage, wallets)
-            val read = phone.place(P2).served.size
-            assertEquals(WalletRemoval.InVault, wallets.remove(wallets.at(P2), book, "test") { error("not gone") }, case)
-            assertEquals(read, phone.place(P2).served.size, "no owner check, $case")
-            assertEquals(0, phone.place(P2).erases, "nothing erased, $case")
-            assertEquals(before, storage.text, "the book is left alone, $case")
-        }
-    }
-
-    @Test
-    fun theOnlyWalletCannotBeRemoved(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1)
-        val wallets = phone.unlocked()
-        val book = book(FakeVaultsStorage(), wallets).apply { sync() }
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P1), book, "test") { error("not gone") })
-        assertEquals(0, phone.place(P1).erases)
-    }
-
-    @Test
-    fun aRefusedOwnerCheckRemovesNothingAndTheBookIsNotHandedOver(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        val storage = FakeVaultsStorage()
-        val book = book(storage, wallets).apply { sync() }
-        book.edit { it.copy(keys = listOf(HARDWARE)) }
-        val writes = storage.writes
-        phone.place(P1).read = ReadResult.Cancelled
-        val removal = wallets.remove(wallets.at(P1), book, "test") { error("not gone") }
-        assertEquals(UnlockResult.Cancelled, assertIs<WalletRemoval.Refused>(removal).result)
-        assertEquals(writes, storage.writes, "the book stays with its owner")
-        assertEquals(0, phone.place(P1).erases)
-    }
-
-    @Test
-    fun aHandOverThatFailsRemovesNothing(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        val storage = FakeVaultsStorage()
-        val book = book(storage, wallets).apply { sync() }
-        book.edit { it.copy(keys = listOf(HARDWARE)) }
-        storage.failWrite = true
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P1), book, "test") { error("not gone") })
-        assertEquals(0, phone.place(P1).erases, "the wallet stays while the book cannot move")
-        assertTrue(wallets.at(P1).session.words == words(1), "nothing left memory")
     }
 
     @Test
@@ -1178,7 +1018,7 @@ class WalletsTest {
         phone.place(P1).erase = failedErase(Why.Other)
         val wallets = phone.unlocked()
         val book = book(FakeVaultsStorage(), wallets).apply { sync() }
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P1), book, "test") { error("not gone") })
+        assertEquals(KeyRemoval.NotErased, wallets.removeKey(wallets.at(P1), book, ownerCheck = { true }) { error("not gone") })
         assertEquals(listOf(P1, P2), wallets.all.map { it.place })
         assertEquals(words(1), wallets.at(P1).session.words)
         wallets.at(P1).session.markBackupConfirmed()
@@ -1195,42 +1035,17 @@ class WalletsTest {
         phone.guards.failWrite = true // at the unlock the guard file cannot take it, so the record keeps it
         val wallets = phone.unlocked()
         val book = book(FakeVaultsStorage(), wallets).apply { sync() }
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P2), book, "test") { error("not gone") }, "while the guard file cannot take it")
+        assertEquals(KeyRemoval.NotErased, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }) { error("not gone") }, "while the guard file cannot take it")
         assertEquals(0, phone.place(P2).erases)
 
         phone.guards.failWrite = false
-        assertEquals(WalletRemoval.Removed, wallets.remove(wallets.at(P2), book, "test") {})
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }))
         assertEquals(pending, phone.guards.guardOf(a.fingerprint), "the guard outlives the wallet, so the same words refuse until it settles")
         assertEquals(1, phone.place(P2).erases)
     }
 
     @Test
-    fun aPlaceThatNoLongerHoldsThisWalletIsNotErased(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        val book = book(FakeVaultsStorage(), wallets).apply { sync() }
-        phone.place(P2).read = ReadResult.Bytes(v1Bytes(), ANY_VERSION) // another wallet's record now sits at this place
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P2), book, "test") { error("not gone") })
-        assertEquals(0, phone.place(P2).erases)
-    }
-
-    @Test
-    fun aWalletThatWasNeverSavedIsNotRemoved(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1)
-        val wallets = phone.unlocked()
-        val w = assertNotNull(wallets.beginAdd())
-        phone.place(P2).write = WriteResult.Unavailable(Why.Other)
-        phone.nextWords = words(2)
-        w.session.generateThisDevice()
-        assertEquals(SaveState.NotSaved, w.session.saved)
-        val removal = wallets.remove(w, book(FakeVaultsStorage(), wallets).apply { sync() }, "test") {}
-        assertEquals(WalletRemoval.NotErased, removal, "a key held only in memory is not dropped by Remove")
-        assertEquals(words(2), w.session.words)
-        assertTrue(w in wallets.listed)
-    }
-
-    @Test
-    fun theBookIsNotHandedToAWalletStillInSetup(): Unit = runBlocking {
+    fun theBookHandedToAKeyStillInSetupSurvivesThatKeysPassphraseChange(): Unit = runBlocking {
         val phone = ShelfPhone().saved(P1, 1)
         val wallets = phone.unlocked()
         val storage = FakeVaultsStorage()
@@ -1239,11 +1054,12 @@ class WalletsTest {
         val w = assertNotNull(wallets.beginAdd())
         phone.nextWords = words(2)
         w.session.generateThisDevice() // saved, and its key may still change in setup
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P1), book, "test") {})
-        assertEquals(0, phone.place(P1).erases)
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P1), book, ownerCheck = { true }))
+        assertEquals(1, phone.place(P1).erases)
         w.session.changeNewKeyPassphrase("pw")
         book.sync()
         assertEquals(1, book.current.vaults.size, "the vault of hardware keys survives")
+        assertEquals(1, book(storage, phone.unlocked()).apply { sync() }.current.vaults.size, "and the next launch still opens it")
         assertEquals(0, storage.deletes, "the stored book is never deleted")
     }
 
@@ -1261,7 +1077,7 @@ class WalletsTest {
         w.session.changeNewKeyPassphrase("pw") // the phone keeps the copy without it
         w.session.confirmAddressType()
         endSetup(w.session) // a later wallet has no App Lock read-back
-        assertEquals(WalletRemoval.Removed, wallets.remove(wallets.at(P1), book, "test") {})
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P1), book, ownerCheck = { true }))
 
         val next = book(storage, phone.unlocked()).apply { sync() }
         assertEquals(listOf(HARDWARE), next.current.keys, "the next launch opens wallet 2 by the key the phone holds, and its book")
@@ -1281,7 +1097,7 @@ class WalletsTest {
         storage.failWrite = true
         w.session.changeNewKeyPassphrase("pw")
         book.sync() // the move to the new key is not saved
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P2), book, "test") { error("not gone") })
+        assertEquals(KeyRemoval.NotErased, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }) { error("not gone") })
         assertEquals(0, phone.place(P2).erases, "wallet 2 stays while the book cannot be saved")
 
         storage.failWrite = false
@@ -1297,23 +1113,12 @@ class WalletsTest {
         val book = book(storage, wallets).apply { sync() }
         storage.failWrite = true
         book.edit { it.copy(keys = listOf(HARDWARE)) }
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P2), book, "test") { error("not gone") })
+        assertEquals(KeyRemoval.NotErased, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }) { error("not gone") })
         assertEquals(0, phone.place(P2).erases, "nothing is erased while the book holds a change the phone does not")
 
         storage.failWrite = false
-        assertEquals(WalletRemoval.Removed, wallets.remove(wallets.at(P2), book, "test") {})
+        assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(P2), book, ownerCheck = { true }))
         assertEquals(listOf(HARDWARE), book(storage, phone.unlocked()).apply { sync() }.current.keys, "the edit was saved before the erase")
-    }
-
-    @Test
-    fun aCopyThatCanNeverOpenIsNotRemovedBecauseItsWordsAreOnlyInMemory(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        val book = book(FakeVaultsStorage(), wallets).apply { sync() }
-        phone.place(P2).read = ReadResult.KeyGone
-        assertEquals(WalletRemoval.NotErased, wallets.remove(wallets.at(P2), book, "test") { error("not gone") })
-        assertEquals(0, phone.place(P2).erases)
-        assertEquals(words(2), wallets.at(P2).session.words)
     }
 
     @Test
@@ -1388,67 +1193,23 @@ class WalletsTest {
     }
 
     @Test
-    fun aListRefreshReadsEachWalletOnceSkipsARecentOneAndStopsWhenAHostLimits(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2).saved(P3, recordOf(3, addressTypeConfirmed = false))
-        val wallets = phone.unlocked()
-        wallets.refreshBalances(vaults = emptyList())
-        assertEquals(listOf(check(words(1)), check(words(2))), phone.binds, "the unfinished wallet is left alone")
-        assertTrue(wallets.at(P1).chain.boundWithin(60))
-
-        phone.binds.clear()
-        phone.nowSeconds += 30
-        wallets.refreshBalances(vaults = emptyList())
-        assertTrue(phone.binds.isEmpty(), "a wallet read in the last minute is not asked again")
-
-        phone.binds.clear()
-        phone.nowSeconds += 61
-        phone.scanResult = HotScan.CONTINUING
-        wallets.refreshBalances(vaults = emptyList())
-        assertEquals(listOf(check(words(1))), phone.binds, "a host that limits one wallet would limit the next")
-    }
-
-    @Test
-    fun aListRefreshReadsVaultsAfterEveryOneKeyWalletOneAtATime(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1).saved(P2, 2)
-        val wallets = phone.unlocked()
-        val bindsBeforeEachVault = mutableListOf<Int>()
-        phone.duringVaultRead = { bindsBeforeEachVault += phone.binds.size }
-        wallets.refreshBalances(listOf(vault(1), vault(2)))
-        assertEquals(listOf(check(words(1)), check(words(2))), phone.binds)
-        assertEquals(listOf(2, 2), bindsBeforeEachVault, "both one-key wallets are read before the first vault")
-        assertEquals(listOf(vaultLine(1), vaultLine(2)), phone.vaultReads, "each vault once, in book order, by its own descriptor")
-        assertEquals(84_200_000L, wallets.vaultSats(vault(1)))
-    }
-
-    @Test
     fun aVaultReadInTheLastMinuteIsNotAskedAgainAndAFailedReadCountsAsRead(): Unit = runBlocking {
         val phone = ShelfPhone()
         val wallets = phone.launch()
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         phone.nowSeconds += 30
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(1, phone.vaultReads.size, "a vault read in the last minute is not asked again")
 
         phone.vaultFails = true
         phone.nowSeconds += 61
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(2, phone.vaultReads.size)
         assertNull(wallets.vaultSats(vault(1)), "a failed read leaves the figure unknown, never the last one")
 
         phone.nowSeconds += 30
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(2, phone.vaultReads.size, "a failed read is fresh for a minute, as a failed bind is")
-    }
-
-    @Test
-    fun aOneKeyScanThatContinuesLeavesEveryVaultUnread(): Unit = runBlocking {
-        val phone = ShelfPhone().saved(P1, 1)
-        val wallets = phone.unlocked()
-        phone.scanResult = HotScan.CONTINUING
-        wallets.refreshBalances(listOf(vault(1)))
-        assertEquals(listOf(check(words(1))), phone.binds)
-        assertTrue(phone.vaultReads.isEmpty(), "a host that limits one wallet would limit the vault next")
-        assertNull(wallets.vaultSats(vault(1)))
     }
 
     @Test
@@ -1456,13 +1217,13 @@ class WalletsTest {
         val phone = ShelfPhone()
         val wallets = phone.launch()
         phone.vaultScan = HotScan.CONTINUING
-        wallets.refreshBalances(listOf(vault(1), vault(2)))
+        wallets.refreshVaultBalances(listOf(vault(1), vault(2)))
         assertEquals(listOf(vaultLine(1)), phone.vaultReads, "a host that limits one vault would limit the next")
         assertNull(wallets.vaultSats(vault(1)), "part of a vault never reads as all of it")
 
         phone.vaultScan = HotScan.UNVERIFIED
         phone.nowSeconds += 61
-        wallets.refreshBalances(listOf(vault(1), vault(2)))
+        wallets.refreshVaultBalances(listOf(vault(1), vault(2)))
         assertEquals(listOf(1, 1, 2).map(::vaultLine), phone.vaultReads, "a host that lied ends no pass")
         assertNull(wallets.vaultSats(vault(1)))
         assertNull(wallets.vaultSats(vault(2)), "a figure a host lied about is a dash")
@@ -1472,7 +1233,7 @@ class WalletsTest {
     fun aVaultsFigureFollowsItsAddressNotItsId(): Unit = runBlocking {
         val phone = ShelfPhone()
         val wallets = phone.launch()
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(84_200_000L, wallets.vaultSats(vault(1).copy(id = "vault_9")), "a renumbered vault keeps its figure")
         assertNull(wallets.vaultSats(vault(1).copy(address = "tb1qother")), "another vault never shows this one's figure")
     }
@@ -1481,14 +1242,14 @@ class WalletsTest {
     fun eraseDropsEveryVaultFigureAndALateReadWritesNothingBack(): Unit = runBlocking {
         val phone = ShelfPhone().saved(P1, 1)
         val wallets = phone.unlocked()
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(84_200_000L, wallets.vaultSats(vault(1)))
         assertTrue(wallets.forgetEvery())
         assertNull(wallets.vaultSats(vault(1)), "an erase drops every vault figure")
 
         var erasedDuringRead: Boolean? = null
         phone.duringVaultRead = { erasedDuringRead = wallets.forgetEvery() }
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(true, erasedDuringRead, "the erase ran while the read was out")
         assertNull(wallets.vaultSats(vault(1)), "a read that ends after the erase leaves nothing")
     }
@@ -1500,7 +1261,7 @@ class WalletsTest {
         val wallets = phone.unlocked()
         var erased: Boolean? = null
         phone.onWalletsNow = { if (erased == null) erased = wallets.forgetEvery() }
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(true, erased, "the erase ran after the network answered")
         assertNull(wallets.vaultSats(vault(1)), "a read that ends after the erase writes nothing back")
     }
@@ -1512,10 +1273,10 @@ class WalletsTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         phone.duringVaultRead = { entered.complete(Unit); runBlocking { release.await() } }
-        val list = launch(Dispatchers.Default) { wallets.refreshBalances(listOf(vault(1))) }
+        val list = launch(Dispatchers.Default) { wallets.refreshVaultBalances(listOf(vault(1))) }
         entered.await()
         phone.duringVaultRead = {}
-        val chooser = launch(Dispatchers.Default) { wallets.refreshBalances(listOf(vault(1))) }
+        val chooser = launch(Dispatchers.Default) { wallets.refreshVaultBalances(listOf(vault(1))) }
         delay(300)
         release.complete(Unit)
         list.join()
@@ -1528,7 +1289,7 @@ class WalletsTest {
     fun aListPassNeverAsksAVaultsHistory(): Unit = runBlocking {
         val phone = ShelfPhone()
         val wallets = phone.launch()
-        wallets.refreshBalances(listOf(vault(1), vault(2)))
+        wallets.refreshVaultBalances(listOf(vault(1), vault(2)))
         assertEquals(2, phone.vaultReads.size)
         assertTrue(phone.historyReads.isEmpty(), "history would multiply page requests across every vault a list shows")
         assertNull(wallets.vaultTxs(vault(1)))
@@ -1581,7 +1342,7 @@ class WalletsTest {
     fun aDetailAfterACompleteListReadAsksTheHistoryOnceAndAfterAnIncompleteOneAsksNothing(): Unit = runBlocking {
         val phone = ShelfPhone()
         val wallets = phone.launch()
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         phone.nowSeconds += 20
         wallets.readVaultDetail(vault(1))
         assertEquals(2 to 1, phone.vaultReads.size to phone.historyReads.size, "the balance again, whose sync the history shares, then the history")
@@ -1589,7 +1350,7 @@ class WalletsTest {
         assertEquals(2 to 1, phone.vaultReads.size to phone.historyReads.size, "then nothing for the rest of the minute")
 
         phone.vaultScan = HotScan.CONTINUING
-        wallets.refreshBalances(listOf(vault(2)))
+        wallets.refreshVaultBalances(listOf(vault(2)))
         phone.nowSeconds += 20
         wallets.readVaultDetail(vault(2))
         assertEquals(3 to 1, phone.vaultReads.size to phone.historyReads.size, "a host that limited the list's read is left alone for the minute")
@@ -1603,7 +1364,7 @@ class WalletsTest {
         assertNotNull(wallets.vaultTxs(vault(1)), "the detail's own rows")
         phone.nowSeconds += 61
         phone.vaultSatsOnChain = 90_000_000uL
-        wallets.refreshBalances(listOf(vault(1)))
+        wallets.refreshVaultBalances(listOf(vault(1)))
         assertEquals(90_000_000L, wallets.vaultSats(vault(1)))
         assertNull(wallets.vaultTxs(vault(1)), "the older rows go with the older balance")
     }
@@ -1648,7 +1409,7 @@ class WalletsTest {
             runBlocking { release.await() }
             out--
         }
-        val list = launch(Dispatchers.Default) { wallets.refreshBalances(listOf(vault(1))) }
+        val list = launch(Dispatchers.Default) { wallets.refreshVaultBalances(listOf(vault(1))) }
         entered.await()
         val detail = launch(Dispatchers.Default) { wallets.readVaultDetail(vault(1)) }
         delay(300)

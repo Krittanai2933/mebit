@@ -98,7 +98,7 @@ class HardwareWallets internal constructor(
     }
 
     /**
-     * For a list on screen, as [Wallets.refreshBalances] does for the phone wallets: one wallet at a time, skipping one refreshed in the
+     * For a list on screen, as [SingleSigWallets.refreshBalances] does for the phone wallets: one wallet at a time, skipping one refreshed in the
      * last minute, and stopping at a scan that came back Continuing, because a host that limits one wallet would limit the next.
      */
     suspend fun refreshBalances() {

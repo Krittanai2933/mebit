@@ -1,8 +1,5 @@
 package com.mebit.app.data
 
-import com.mebit.app.data.SingleSigWallet.DamagedGuard
-import com.mebit.app.data.SingleSigWallet.UnconfirmedSend
-import com.mebit.app.data.SingleSigWallet.Unsettled
 import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.HotTxDetail
 

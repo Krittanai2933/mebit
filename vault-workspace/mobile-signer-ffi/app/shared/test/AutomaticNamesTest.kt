@@ -3,6 +3,7 @@ package com.mebit.app.data
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.WalletFileFormat
 import com.mebit.ffi.signer.WalletImport
 import com.mebit.ffi.signer.WalletKey
@@ -28,7 +29,7 @@ class AutomaticNamesTest {
     }
 
     private fun NamedApp.importedVault(n: Int, fileName: String): String {
-        val keys = (1..3).map { WalletKey("${n}000000$it", TESTNET_MULTISIG_ACCOUNT, "tpub-file-$n-$it") }
+        val keys = (1..3).map { WalletKey("${n}000000$it", multisigAccount(KeyNetwork.TEST), "tpub-file-$n-$it") }
         val descriptor = "wsh(sortedmulti(2,${keys.joinToString(",") { "[${it.fingerprint}/48'/1'/0'/2']${it.xpub}" }}))"
         val file = WalletImport(descriptor, WalletShape(2u, keys, "addr-2-" + keys.joinToString("+") { it.xpub }, 0uL), WalletFileFormat.BSMS, null)
         return assertIs<ImportSaved.Added>(wizard().import(file, fileName, emptyList())).vault.name

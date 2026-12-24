@@ -1,7 +1,7 @@
 package com.mebit.app.feature.send
 
 import com.mebit.app.data.SendIssue
-import com.mebit.app.data.SingleSigWallet.WalletMode
+import com.mebit.app.data.WalletMode
 import com.mebit.app.data.figuresKnown
 import com.mebit.app.data.scanErrorThai
 import com.mebit.app.data.sendErrorThai

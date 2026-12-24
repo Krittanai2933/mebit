@@ -46,7 +46,7 @@ class OnboardingSession(
     private val onPhone: (String) -> Boolean = { false },
     private val onTestnet: (String) -> Boolean = { false },
     private val hardwareWith: (fingerprint: String, type: AddressType) -> String? = { _, _ -> null },
-    private val heldBack: (String) -> SingleSigWallet.UnconfirmedSend? = { null },
+    private val heldBack: (String) -> UnconfirmedSend? = { null },
     private val givenName: () -> PhoneKeyName? = { null },
 ) {
     val walletName: String get() = place.walletName
@@ -177,7 +177,7 @@ class OnboardingSession(
      * once the guard file holds the same payment, or the payment settled, and this stays until such a save succeeds. So a damaged file
      * or another payment's guard in the file never drops it, and a payment the user cleared never comes back from the record.
      */
-    private var recordGuard: SingleSigWallet.UnconfirmedSend? = null
+    private var recordGuard: UnconfirmedSend? = null
 
     /** A save that failed and has not been repeated yet. [flushPendingSave] and the next write point repeat it. State, so the gate sees it. */
     private var pendingSave by mutableStateOf(false)
@@ -403,52 +403,36 @@ class OnboardingSession(
     }
 
     /**
-     * The wallet's payment of unknown outcome ([SingleSigWallet.unconfirmedSend]) as the phone keeps it, so a wallet built after a
+     * The wallet's payment of unknown outcome ([PhoneSingleSigChain.unconfirmedSend]) as the phone keeps it, so a wallet built after a
      * restart, or another live instance of it, takes it at its next bind. Null when there is none. Reads the guard file, after a
      * [heldBack] guard of this key tries its move into it again, and then gives the held-back guard while the file still cannot take it.
      */
-    fun unconfirmedSend(): SingleSigWallet.Unsettled? {
+    fun unconfirmedSend(): Unsettled? {
         val held = heldBack(fingerprint)
         return recordGuard ?: payments.of(fingerprint) ?: held
     }
 
     /**
-     * The wallet is about to post [txid]. Writes its guard to the guard file, with the signed transaction [hex] when there is one,
-     * which is what lets the wallet post. [Claim.Written] only when the file now holds it, and [Claim.Taken] when this wallet already
-     * has a guard on the phone, which stays.
-     */
-    fun recordUnconfirmedSend(txid: String, sinceSeconds: Long, hex: String? = null): Claim =
-        (recordGuard ?: heldBack(fingerprint))?.let { Claim.Taken(it) } ?: payments.claim(fingerprint, SingleSigWallet.UnconfirmedSend(txid, sinceSeconds, hex))
-
-    /**
      * The payment [guard] is out, refused, listed by the explorer, or cleared by the user, so its guard leaves the phone: every copy or
      * none, the record's first and then the file's, its signed bytes with it. False, with every copy kept, when the record could not be
-     * saved without it, or while a [repostUnconfirmedSend] of it runs in this process. A damaged guard file stays damaged for every other wallet.
+     * saved without it, or while a [PendingPayments.repost] of it runs in this process. A damaged guard file stays damaged for every other wallet.
      * False too for a [heldBack] guard the file still cannot take, which lives on in a record no key opens and comes back at each launch.
      */
-    fun clearUnconfirmedSend(guard: SingleSigWallet.Unsettled): Boolean {
-        if (guard is SingleSigWallet.UnconfirmedSend && heldBack(fingerprint)?.txid == guard.txid) return false
-        if (guard is SingleSigWallet.UnconfirmedSend && guard.txid == recordGuard?.txid && !persist(dropRecordGuard = true)) return false
+    fun clearUnconfirmedSend(guard: Unsettled): Boolean {
+        if (guard is UnconfirmedSend && heldBack(fingerprint)?.txid == guard.txid) return false
+        if (guard is UnconfirmedSend && guard.txid == recordGuard?.txid && !persist(dropRecordGuard = true)) return false
         return payments.settle(fingerprint, guard)
     }
-
-    /** The wallet is about to post [next], which replaces its guard [earlier]. Swaps this wallet's line in the guard file ([PendingPayments.swap]). */
-    fun replaceUnconfirmedSend(earlier: SingleSigWallet.UnconfirmedSend, next: SingleSigWallet.UnconfirmedSend): Swap = payments.swap(fingerprint, earlier, next)
-
-    /** [PendingPayments.repost] of this wallet's [guard]. [post] gets the signed bytes the guard file keeps with it, or nothing runs and this is null. */
-    fun <T> repostUnconfirmedSend(guard: SingleSigWallet.UnconfirmedSend, post: (hex: String) -> T): T? = payments.repost(fingerprint, guard, post)
 
     /**
      * After the user confirmed. Erases the saved wallet and the core's scan files, then clears memory. A failed erase keeps them and
      * returns false. The pay-twice guards stay, and a damaged guard file still stops every wallet: they hold no key and are keyed by fingerprint, so the
      * same words imported again take their guard back and refuse until it settles, and another wallet never meets them.
-     * The record may hold the only copy of an older guard (flag 8). That is this session's own, or [oldGuard], which the gate read from
-     * a record it did not install, with that record's fingerprint. The guard moves to the guard file first, a damaged one
+     * The record may hold the only copy of an older guard (flag 8). It moves to the guard file first, a damaged one
      * included ([PendingPayments.keptForErase]), and while it cannot, nothing is erased and this returns false, as after a failed erase.
      */
-    fun forgetSavedWallet(oldGuard: Pair<String, SingleSigWallet.UnconfirmedSend>? = null): Boolean {
-        val (heldFor, guard) = oldGuard ?: (fingerprint to recordGuard)
-        if (guard != null && !payments.keptForErase(heldFor, guard)) return false
+    fun forgetSavedWallet(): Boolean {
+        recordGuard?.let { if (!payments.keptForErase(fingerprint, it)) return false }
         return when (val r = wallet?.forget() ?: EraseResult.Erased) {
             EraseResult.Erased -> {
                 forgetScans()
@@ -474,7 +458,7 @@ class OnboardingSession(
      * offer to delete a good wallet. [oldGuard], the guard a record from a build before the guard file held, moves to that
      * file, and the save that follows writes the record without it, so it moves once ([recordGuard]).
      */
-    internal fun install(record: WalletRecord, version: StoreVersion, oldGuard: SingleSigWallet.UnconfirmedSend? = null): Boolean {
+    internal fun install(record: WalletRecord, version: StoreVersion, oldGuard: UnconfirmedSend? = null): Boolean {
         if (record.network != network) return false
         val key = try {
             restoreKey(record.words, record.passphrase, record.network, 0u)

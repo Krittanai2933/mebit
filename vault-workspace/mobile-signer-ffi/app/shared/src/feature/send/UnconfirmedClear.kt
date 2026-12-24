@@ -31,15 +31,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mebit.app.data.DamagedGuard
 import com.mebit.app.data.EARLIER_UNSETTLED
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GuardExits
+import com.mebit.app.data.HeldReplacement
 import com.mebit.app.data.HomeSource
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.Repost
 import com.mebit.app.data.SendDraft
-import com.mebit.app.data.SingleSigWallet
+import com.mebit.app.data.UnconfirmedSend
+import com.mebit.app.data.Unsettled
 import com.mebit.app.data.amountCutLine
 import com.mebit.app.data.replacementQuestion
 import com.mebit.app.ui.components.PrimaryCta
@@ -52,6 +55,7 @@ import com.mebit.app.ui.theme.MbWhite
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,7 +77,7 @@ internal fun UnconfirmedClearControl(
     // A guard of the whole key that stops a replacement takes the place of the payment the lines below are keyed to, and may keep no bytes.
     val shown = wallet.unconfirmedSend
     val from = repost.signFailure?.from ?: repost.replaced?.from
-    val stopped = shown != null && from != null && from != (shown as? SingleSigWallet.UnconfirmedSend)?.txid && wallet.lastError == EARLIER_UNSETTLED
+    val stopped = shown != null && from != null && from != (shown as? UnconfirmedSend)?.txid && wallet.lastError == EARLIER_UNSETTLED
     if (stopped) Note(EARLIER_UNSETTLED, "replacement_stopped")
     UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost) { pending ->
         if (wallet.keyPresent) {
@@ -99,7 +103,7 @@ internal fun UnconfirmedClearControl(
     repost: RepostAttempt,
     scope: CoroutineScope,
     confirmRepost: suspend () -> Boolean,
-    replacements: @Composable (SingleSigWallet.UnconfirmedSend) -> Unit = {},
+    replacements: @Composable (UnconfirmedSend) -> Unit = {},
 ) {
     val pending = exits.unconfirmedSend ?: return
     var offered by remember(pending) { mutableStateOf(exits.unconfirmedClearOffered()) }
@@ -110,7 +114,7 @@ internal fun UnconfirmedClearControl(
             offered = exits.unconfirmedClearOffered()
         }
     }
-    if (pending is SingleSigWallet.UnconfirmedSend && pending.hex != null) {
+    if (pending is UnconfirmedSend && pending.hex != null) {
         val copy = retryCopy(pending)
         Spacer(modifier = Modifier.height(12.dp))
         PrimaryCta(
@@ -137,7 +141,7 @@ internal fun UnconfirmedClearControl(
  * phone could not finish it, which the confirm says. The confirm scrolls into view as it opens, because its warning is what stops a second payment.
  */
 @Composable
-internal fun ClearExit(pending: SingleSigWallet.Unsettled, clear: () -> Boolean) {
+internal fun ClearExit(pending: Unsettled, clear: () -> Boolean) {
     var confirming by remember(pending) { mutableStateOf(false) }
     var stuck by remember(pending) { mutableStateOf(false) }
     val text = clearConfirm(pending)
@@ -172,7 +176,7 @@ private fun Modifier.keptInView(): Modifier {
 internal class RetryCopy(val label: String, val running: String, val unknown: String, val refused: String, val failed: String)
 
 /** The retry's words for the guard [pending]. On a chain that holds a cancel its bytes are the cancel, so the words name the cancel. */
-internal fun retryCopy(pending: SingleSigWallet.UnconfirmedSend): RetryCopy = if (pending.holdsCancel) CANCEL_RETRY_COPY else RETRY_COPY
+internal fun retryCopy(pending: UnconfirmedSend): RetryCopy = if (pending.holdsCancel) CANCEL_RETRY_COPY else RETRY_COPY
 
 private val RETRY_COPY = RetryCopy(
     label = "ส่งรายการเดิมอีกครั้ง",
@@ -205,13 +209,13 @@ internal class ClearConfirm(
 )
 
 /** The clear's confirm for the guard [pending]. */
-internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = when (pending) {
-    is SingleSigWallet.UnconfirmedSend -> ClearConfirm(
+internal fun clearConfirm(pending: Unsettled): ClearConfirm = when (pending) {
+    is UnconfirmedSend -> ClearConfirm(
         (pending.replaces + pending.txid).joinToString("\n") { "txid ${shorten(it, "…")}" },
         "unconfirmed_clear_txid",
         if (pending.replaces.isEmpty()) ONE_PAYMENT_WARNING else CHAIN_WARNING,
     )
-    SingleSigWallet.DamagedGuard -> ClearConfirm(
+    DamagedGuard -> ClearConfirm(
         "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
         "unconfirmed_clear_damaged",
         "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
@@ -227,16 +231,16 @@ internal fun clearConfirm(pending: SingleSigWallet.Unsettled): ClearConfirm = wh
  * paid included, so the words speak of the phone's record and not of an earlier payment. A draft awaiting design review.
  */
 @Composable
-internal fun DamagedGuardPanel(guard: SingleSigWallet.Unsettled?, exits: @Composable () -> Unit) {
-    if (guard != SingleSigWallet.DamagedGuard) return
+internal fun DamagedGuardPanel(guard: Unsettled?, exits: @Composable () -> Unit) {
+    if (guard != DamagedGuard) return
     IssuePanel("PAYMENT RECORD DAMAGED", "บันทึกการส่งในเครื่องนี้เคยเสียหาย แอปจึงไม่รู้ว่า Wallet นี้มีรายการค้างหรือไม่ ถ้ายังไม่เคยส่งจาก Wallet นี้ ส่งต่อได้", exits)
     Spacer(modifier = Modifier.height(16.dp))
 }
 
 /** Under the Send form, why it stops for a payment that may be out ([message]), then [exits], the ways out. [DamagedGuardPanel] says the other reason. */
 @Composable
-internal fun UnconfirmedPanel(guard: SingleSigWallet.Unsettled?, message: String, exits: @Composable () -> Unit) {
-    if (guard == SingleSigWallet.DamagedGuard) return
+internal fun UnconfirmedPanel(guard: Unsettled?, message: String, exits: @Composable () -> Unit) {
+    if (guard == DamagedGuard) return
     Spacer(modifier = Modifier.height(20.dp))
     IssuePanel("PAYMENT UNCONFIRMED", message)
     exits()
@@ -259,7 +263,7 @@ private fun PhoneReplacementControls(
     repost: RepostAttempt,
     scope: CoroutineScope,
     confirmReplacement: suspend (Replacement) -> Boolean,
-    pending: SingleSigWallet.UnconfirmedSend,
+    pending: UnconfirmedSend,
 ) {
     repost.replaced?.takeIf { pending.txid == it.from || pending.txid == it.txid }?.let { last ->
         val copy = last.kind.copy
@@ -295,7 +299,7 @@ private fun PhoneReplacementControls(
 
 /** The card of a signed replacement before its post. It shows what it pays, its new fee and what the user must know, with the confirm and a way back. */
 @Composable
-private fun ReplacementCard(held: SingleSigWallet.HeldReplacement, quote: FiatQuote?, onConfirm: () -> Unit, onDrop: () -> Unit) {
+private fun ReplacementCard(held: HeldReplacement, quote: FiatQuote?, onConfirm: () -> Unit, onDrop: () -> Unit) {
     val amount = amountText(held.prepared.amountSats.toLong(), LocalBtcUnit.current)
     val copy = held.kind.copy
     Spacer(modifier = Modifier.height(12.dp))
@@ -386,7 +390,7 @@ private fun Note(line: String, tag: String) {
  */
 @Composable
 internal fun RepostedNote(repost: RepostAttempt, wallet: HomeSource) {
-    val waiting = (wallet.unconfirmedSend as? SingleSigWallet.UnconfirmedSend)?.takeIf { it.holdsCancel }?.txid
+    val waiting = (wallet.unconfirmedSend as? UnconfirmedSend)?.takeIf { it.holdsCancel }?.txid
     val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out }
     val (line, txid, tag) = when {
         replaced != null -> Triple(replaced.kind.copy.out, replaced.txid, "replacement_out")
@@ -454,7 +458,7 @@ internal class RepostAttempt {
      * cancel, because a retry could put out the payment the user wants to cancel. A fee bump only once the node refused the guard's
      * bytes here, because a refusal is when a higher fee helps. On a chain that holds a cancel, only another cancel, on that same gate.
      */
-    fun offers(pending: SingleSigWallet.UnconfirmedSend): List<Replacement> = when {
+    fun offers(pending: UnconfirmedSend): List<Replacement> = when {
         pending.hex == null -> emptyList()
         pending.holdsCancel -> listOfNotNull(Replacement.Cancel.takeIf { refused(pending.txid) })
         refused(pending.txid) -> listOf(Replacement.FeeBump, Replacement.Cancel)
@@ -481,11 +485,11 @@ internal class RepostAttempt {
      * Posts [held] through [post] off the main thread, with no second owner check because the user passed one to sign it. One that is
      * out drops [draft] in the same step, as [start] does, because a second review of that payment would pay twice.
      */
-    fun postReplacement(scope: CoroutineScope, held: SingleSigWallet.HeldReplacement, draft: SendDraft, post: suspend () -> Repost): Job = scope.launch {
+    fun postReplacement(scope: CoroutineScope, held: HeldReplacement, draft: SendDraft, post: suspend () -> Repost): Job = scope.launch {
         if (running) return@launch
         step = Step.Post(held.kind)
         try {
-            val outcome = withContext(Dispatchers.Default) { post().also { if (it == Repost.Out) draft.reset() } }
+            val outcome = withContext(Dispatchers.Default) { postDropping(draft, post) }
             replaced = Replaced(held.kind, held.replaces.txid, held.prepared.txid, outcome)
         } finally {
             step = null
@@ -509,7 +513,11 @@ internal class RepostAttempt {
      * cancels [scope], which can keep the post from starting but never keeps the draft of a payment that went out.
      */
     fun start(scope: CoroutineScope, txid: String, confirm: suspend () -> Boolean, draft: SendDraft, post: suspend () -> Repost): Job =
-        scope.launch { run(txid, confirm) { post().also { if (it == Repost.Out) draft.reset() } } }
+        scope.launch { run(txid, confirm) { postDropping(draft, post) } }
+
+    /** [post], then the drop of [draft] once it is out. Not cancellable, because a cancelled [post] still finishes and clears the guard, and then throws before the drop. */
+    private suspend fun postDropping(draft: SendDraft, post: suspend () -> Repost): Repost =
+        withContext(NonCancellable) { post().also { if (it == Repost.Out) draft.reset() } }
 
     /** [go], unless a repost runs here, because leaving the screen meanwhile would hide a payment that may still go out. */
     fun unlessRunning(go: () -> Unit): () -> Unit = { if (!running) go() }
