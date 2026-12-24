@@ -30,8 +30,9 @@ import kotlin.time.Clock
  * [VaultSend], from a [SpendReview] of its wallet. It pays exactly one output that is not the wallet's change, to the typed destination
  * or its lowercase, so 5.2, 5.8 and 5.9 never show an address the PSBT does not pay. wallet_draft pays only the typed destination and
  * every later answer keeps its unsigned txid, so this throws only for an answer that broke those rules, and the call that got it keeps nothing.
+ * [toSelf] says the destination is the wallet's own ([DescribedCore.toSelf]).
  */
-class VaultPayment internal constructor(internal val review: SpendReview, val destination: String) {
+class VaultPayment internal constructor(internal val review: SpendReview, val destination: String, val toSelf: Boolean = false) {
     private val paid = review.payments.single()
 
     init {
@@ -201,7 +202,7 @@ class VaultSend internal constructor(
         try {
             val amount = request.amountSats.toULong().takeUnless { request.sendAll }
             val review = core.draft(descriptor, network, request.destination, amount, request.rateSatVb.toULong())
-            state = VaultSendState.Collecting(VaultPayment(review, request.destination))
+            state = VaultSendState.Collecting(VaultPayment(review, request.destination, core.toSelf(descriptor, network, request.destination)))
             signedAt = emptyMap()
             true
         } catch (e: Exception) {
@@ -283,7 +284,7 @@ class VaultSend internal constructor(
     private fun keep(held: VaultPayment, index: Int, review: SpendReview): Unit = synchronized(lock) {
         val current = state as? VaultSendState.Collecting
         if (current == null || current.stale || current.payment !== held) throw AnswerRefused("another payment is held now")
-        val next = runCatching { VaultPayment(review, held.destination) }.getOrElse { throw AnswerRefused("the answer does not pay the destination typed, and only it") }
+        val next = runCatching { VaultPayment(review, held.destination, held.toSelf) }.getOrElse { throw AnswerRefused("the answer does not pay the destination typed, and only it") }
         if (next.txid != held.txid) throw AnswerRefused("the answer is payment ${next.txid}, not ${held.txid}")
         val key = fingerprints[index]
         if (next.signed != held.signed + key) throw AnswerRefused("the answer is signed by ${next.signed}, not ${held.signed + key}")

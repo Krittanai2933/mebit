@@ -59,9 +59,9 @@ internal fun fiatLine(sats: Long, quote: FiatQuote?): String? = bahtText(sats, q
 internal fun realFeeText(feeSats: Long, quote: FiatQuote?): String =
     listOfNotNull("${thousands(feeSats)} sat", bahtText(feeSats, quote)).joinToString(" · ")
 
-/** Review's คงเหลือ: what [balanceSats] leaves once [totalSats] goes, never below nothing, and a dash while either is unknown. */
-internal fun keptText(balanceSats: Long?, totalSats: Long?, unit: BtcUnit = BtcUnit.Btc): String =
-    if (balanceSats != null && totalSats != null) amountText((balanceSats - totalSats).coerceAtLeast(0), unit) else "—"
+/** Review's คงเหลือ: what [balanceSats] leaves once [leavingSats] goes, never below nothing, and a dash while either is unknown. */
+internal fun keptText(balanceSats: Long?, leavingSats: Long?, unit: BtcUnit = BtcUnit.Btc): String =
+    if (balanceSats != null && leavingSats != null) amountText((balanceSats - leavingSats).coerceAtLeast(0), unit) else "—"
 
 /** Baht as the 5.9.2 slip writes it, such as `18,010 บาท`. Null when there is no price. */
 internal fun slipBaht(sats: Long, quote: FiatQuote?): String? = bahtText(sats, quote)?.removePrefix("฿")?.let { "$it บาท" }

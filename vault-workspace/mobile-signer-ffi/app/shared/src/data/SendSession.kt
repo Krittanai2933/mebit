@@ -711,11 +711,12 @@ data class FeeTile(val tier: FeeTier, val satPerVb: Long, val feeSats: Long)
  */
 data class SendRequest(val destination: String, val amountSats: Long, val rateSatVb: Long, val sendAll: Boolean)
 
-/** What Review shows for [request]: the fee, amount and folded change the core would sign for it on the chain as [quoted] read it. */
-data class SendQuote(val request: SendRequest, val quoted: QuotedSend) {
+/** What Review shows for [request]: the fee, amount and folded change the core would sign for it on the chain as [quoted] read it, and whether it pays the wallet itself. */
+data class SendQuote(val request: SendRequest, val quoted: QuotedSend, val toSelf: Boolean = false) {
     val feeSats: Long get() = quoted.feeSats.toLong()
     val amountSats: Long get() = quoted.amountSats.toLong()
     val totalSats: Long get() = feeSats + amountSats
+    val leavingSats: Long get() = leavingSats(amountSats, feeSats, toSelf)
 
     /** Whether [held] pays exactly what this quote showed. */
     fun matches(held: PreparedSend): Boolean =

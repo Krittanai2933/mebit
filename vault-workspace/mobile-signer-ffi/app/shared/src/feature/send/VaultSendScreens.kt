@@ -56,6 +56,7 @@ import com.mebit.app.data.VaultSend
 import com.mebit.app.data.VaultSendState
 import com.mebit.app.data.acceptsScan
 import com.mebit.app.data.enterDestination
+import com.mebit.app.data.leavingSats
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.data.sendIssue
 import com.mebit.app.data.vaultKey
@@ -516,7 +517,7 @@ fun VaultReviewScreen(
         destination = payment.destination,
         from = send.vault.name,
         fee = realFeeText(fee, quote),
-        totalSats = amount + fee,
+        leavingSats = leavingSats(amount, fee, payment.toSelf),
         balanceSats = balanceSats,
         quote = quote,
         bottom = {

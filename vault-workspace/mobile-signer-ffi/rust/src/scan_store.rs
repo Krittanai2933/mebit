@@ -114,6 +114,8 @@ struct Open {
     entry: Arc<Mutex<Entry>>,
     /// `ScanStore::change_proof`, outside `entry`, whose lock a sync holds across the network.
     change_proof: Option<u32>,
+    /// `ScanStore::asked`, outside `entry` for the same reason.
+    asked: [u32; 2],
     /// The folder named when the wallet opened, else the first one named when it saved. Its saves go there whatever
     /// folder `use_dir` names later.
     dir: Option<PathBuf>,
@@ -130,6 +132,7 @@ impl Wallets {
                 .unwrap_or_default();
             Open {
                 change_proof: change_proof(&scan),
+                asked: asked(&scan),
                 entry: Arc::new(Mutex::new(Entry {
                     scan,
                     ..Entry::default()
@@ -170,6 +173,12 @@ impl ScanStore {
     /// last saved it. It never waits for a sync in progress.
     pub(crate) fn change_proof(&self, id: &WalletId) -> Option<u32> {
         self.wallets().wallet(id).change_proof
+    }
+
+    /// How many indices of each chain the scan of `id` has asked, a file's included, as its file was read or a sync last
+    /// saved it. It never waits for a sync in progress. No index a file claims makes it larger than the flags it holds.
+    pub(crate) fn asked(&self, id: &WalletId) -> [u32; 2] {
+        self.wallets().wallet(id).asked
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -229,8 +238,8 @@ impl ScanStore {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Writes `scan` to the file of `id` in the wallet's folder, as `use_dir` says, and keeps its change proof for
-    /// `change_proof`, both only while `entry` is still the wallet open, so a sync that ends after `forget` leaves
+    /// Writes `scan` to the file of `id` in the wallet's folder, as `use_dir` says, and keeps what `change_proof`
+    /// and `asked` answer, all only while `entry` is still the wallet open, so a sync that ends after `forget` leaves
     /// nothing behind. A failed write leaves the last file, which is only older.
     pub(crate) fn save(&self, id: &WalletId, entry: &Arc<Mutex<Entry>>, scan: &WalletScan) {
         let mut wallets = self.wallets();
@@ -242,6 +251,7 @@ impl ScanStore {
             return;
         }
         open.change_proof = change_proof(scan);
+        open.asked = asked(scan);
         if open.dir.is_none() {
             open.dir = named;
         }
@@ -309,6 +319,10 @@ fn decode_spent(text: &str) -> Option<HashMap<OutPoint, SystemTime>> {
 
 fn change_proof(scan: &WalletScan) -> Option<u32> {
     scan.chains[1].proof.map(|proof| proof.index())
+}
+
+fn asked(scan: &WalletScan) -> [u32; 2] {
+    scan.chains.each_ref().map(|chain| chain.seen.len() as u32)
 }
 
 fn file_name(id: &WalletId) -> String {
@@ -668,10 +682,14 @@ pub(crate) mod tests {
         let other = store.wallet(&[9; 32]);
         store.save(&[9; 32], &other, &scan());
         assert_eq!(folder.files().len(), 2);
+        assert_eq!((store.asked(&ID), store.change_proof(&ID)), ([4, 0], None));
         store.forget();
         assert!(folder.files().is_empty(), "{:?}", folder.files());
         store.save(&ID, &entry, &scan());
         assert!(folder.files().is_empty(), "{:?}", folder.files());
+        store.wallet(&ID);
+        store.save(&ID, &entry, &scan());
+        assert_eq!(store.asked(&ID), [0, 0], "nor to the wallet opened again");
         assert_eq!(
             store.wallet(&ID).lock().unwrap().scan,
             WalletScan::default()

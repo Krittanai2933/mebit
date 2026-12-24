@@ -1160,6 +1160,8 @@ internal typealias UniffiVTableCallbackInterfaceSignStepsUniffiByValue = UniffiV
 
 
 
+
+
 @Synchronized
 private fun findLibraryName(componentName: String): String {
     val libOverride = System.getProperty("uniffi.component.$componentName.libraryOverride")
@@ -1320,6 +1322,9 @@ internal object IntegrityCheckingUniffiLib : Library {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_wallet_last_receive_address() != 26566.toShort()) {
+            throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+        }
+        if (uniffi_mobile_signer_ffi_checksum_func_wallet_owns_address() != 43031.toShort()) {
             throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
         }
         if (uniffi_mobile_signer_ffi_checksum_func_wallet_qr_parts() != 36703.toShort()) {
@@ -1498,6 +1503,9 @@ internal object IntegrityCheckingUniffiLib : Library {
     ): Short
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_wallet_last_receive_address(
+    ): Short
+    @JvmStatic
+    external fun uniffi_mobile_signer_ffi_checksum_func_wallet_owns_address(
     ): Short
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_checksum_func_wallet_qr_parts(
@@ -1955,6 +1963,13 @@ internal object UniffiLib : Library {
         `network`: RustBufferByValue,
         uniffiCallStatus: UniffiRustCallStatus,
     ): RustBufferByValue
+    @JvmStatic
+    external fun uniffi_mobile_signer_ffi_fn_func_wallet_owns_address(
+        `descriptor`: RustBufferByValue,
+        `network`: RustBufferByValue,
+        `address`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Byte
     @JvmStatic
     external fun uniffi_mobile_signer_ffi_fn_func_wallet_qr_parts(
         `text`: RustBufferByValue,
@@ -5888,6 +5903,23 @@ public actual fun `walletLastReceiveAddress`(`descriptor`: kotlin.String, `netwo
         UniffiLib.uniffi_mobile_signer_ffi_fn_func_wallet_last_receive_address(
             FfiConverterString.lower(`descriptor`),
             FfiConverterTypeKeyNetwork.lower(`network`),
+            uniffiRustCallStatus,
+        )
+    })
+}
+
+/**
+ * True when `address` is one of the wallet `descriptor` describes, among the first `GAP` of each chain and those a
+ * scan has asked, with no request and no wait for a sync in progress. A payment to such an address leaves only its fee.
+ * False for text that is no address of `network`.
+ */
+@Throws(MobileSignerException::class)
+public actual fun `walletOwnsAddress`(`descriptor`: kotlin.String, `network`: KeyNetwork, `address`: kotlin.String): kotlin.Boolean {
+    return FfiConverterBoolean.lift(uniffiRustCallWithError(MobileSignerExceptionErrorHandler) { uniffiRustCallStatus ->
+        UniffiLib.uniffi_mobile_signer_ffi_fn_func_wallet_owns_address(
+            FfiConverterString.lower(`descriptor`),
+            FfiConverterTypeKeyNetwork.lower(`network`),
+            FfiConverterString.lower(`address`),
             uniffiRustCallStatus,
         )
     })

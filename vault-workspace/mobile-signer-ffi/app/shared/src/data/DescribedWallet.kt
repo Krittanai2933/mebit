@@ -31,6 +31,7 @@ import com.mebit.ffi.signer.walletFinish
 import com.mebit.ffi.signer.walletHistory
 import com.mebit.ffi.signer.walletSignWithWords
 import com.mebit.ffi.signer.walletLastReceiveAddress
+import com.mebit.ffi.signer.walletOwnsAddress
 import com.mebit.ffi.signer.walletSnapshot
 import com.mebit.ffi.signer.walletTxDetail
 import kotlinx.coroutines.CancellationException
@@ -95,21 +96,36 @@ internal class DescribedCore(
     val balance: (String, KeyNetwork) -> WalletBalance = { d, n -> walletBalance(d, n) },
     /** The receive address the scan this phone keeps gives, with no request, for a refresh that could not reach the chain. */
     val lastReceive: (String, KeyNetwork) -> String = { d, n -> walletLastReceiveAddress(d, n) },
+    private val ownsAddress: (String, KeyNetwork, String) -> Boolean = { d, n, address -> walletOwnsAddress(d, n, address) },
     /** (descriptor, network, psbt, the unsigned txid the user was shown, words, passphrase). */
     val signWithWords: (String, KeyNetwork, String, String, List<String>, String) -> SpendReview =
         { d, n, psbt, txid, words, passphrase -> walletSignWithWords(d, n, psbt, txid, words, passphrase) },
-)
+) {
+    /** Whether [destination] is the wallet's own, so a payment to it leaves only the fee. False when the core cannot say, because Review's figures must not stop a payment. */
+    fun toSelf(descriptor: String, network: KeyNetwork, destination: String): Boolean =
+        try {
+            ownsAddress(descriptor, network, destination)
+        } catch (_: Exception) {
+            false
+        }
+}
+
+/** What a payment takes out of its wallet, in sats: the fee alone when it pays the wallet itself ([toSelf]). */
+internal fun leavingSats(amountSats: Long, feeSats: Long, toSelf: Boolean): Long = if (toSelf) feeSats else amountSats + feeSats
 
 /** A payment of a [DescribedWallet], from Review to the post. */
 sealed interface DevicePayment {
     /** The payment as wallet_draft built it, and as the device will show it. */
     val review: SpendReview
 
+    /** Whether it pays the wallet's own address ([DescribedCore.toSelf]). */
+    val toSelf: Boolean
+
     /** Review 4.5's payment. Nothing is signed. */
-    data class Drafted(override val review: SpendReview) : DevicePayment
+    data class Drafted(override val review: SpendReview, override val toSelf: Boolean = false) : DevicePayment
 
     /** The device signed it and the core finished it into [prepared], the bytes [DescribedWallet.post] sends. */
-    data class Signed(override val review: SpendReview, val prepared: PreparedSend) : DevicePayment
+    data class Signed(override val review: SpendReview, val prepared: PreparedSend, override val toSelf: Boolean = false) : DevicePayment
 }
 
 /**
@@ -275,8 +291,11 @@ class DescribedWallet internal constructor(
             lastError = BALANCE_UNKNOWN
             return false
         }
-        val review = try {
-            withContext(io) { core.draft(wallet.descriptor, network, destination, amountSats?.toULong(), rateSatVb.toULong()) }
+        val drafted = try {
+            withContext(io) {
+                val review = core.draft(wallet.descriptor, network, destination, amountSats?.toULong(), rateSatVb.toULong())
+                DevicePayment.Drafted(review, core.toSelf(wallet.descriptor, network, destination))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -284,7 +303,7 @@ class DescribedWallet internal constructor(
             return false
         }
         if (epoch != paymentEpoch) return false
-        payment = DevicePayment.Drafted(review)
+        payment = drafted
         return true
     }
 
@@ -305,7 +324,7 @@ class DescribedWallet internal constructor(
         }
         val prepared = withContext(io) { core.finish(wallet.descriptor, network, signed.psbt, review.unsignedTxid) }
         if (epoch != paymentEpoch) return false
-        payment = DevicePayment.Signed(review, prepared)
+        payment = DevicePayment.Signed(review, prepared, drafted.toSelf)
         return true
     }
 

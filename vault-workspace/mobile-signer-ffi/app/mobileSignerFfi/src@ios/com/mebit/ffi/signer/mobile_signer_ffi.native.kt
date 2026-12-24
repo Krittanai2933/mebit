@@ -1442,6 +1442,8 @@ internal val UniffiVTableCallbackInterfaceSignStepsUniffiByValue.`uniffiFree`: U
 
 
 
+
+
 internal object UniffiLib {
     init {
             uniffiCallbackInterfacePairingCodes.register(this)
@@ -2031,6 +2033,17 @@ internal object UniffiLib {
         `network`,
         uniffiCallStatus,
     )
+    fun uniffi_mobile_signer_ffi_fn_func_wallet_owns_address(
+        `descriptor`: RustBufferByValue,
+        `network`: RustBufferByValue,
+        `address`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): Byte = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_fn_func_wallet_owns_address(
+        `descriptor`,
+        `network`,
+        `address`,
+        uniffiCallStatus,
+    )
     fun uniffi_mobile_signer_ffi_fn_func_wallet_qr_parts(
         `text`: RustBufferByValue,
         uniffiCallStatus: UniffiRustCallStatus,
@@ -2576,6 +2589,9 @@ internal object UniffiLib {
     )
     fun uniffi_mobile_signer_ffi_checksum_func_wallet_last_receive_address(
     ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_wallet_last_receive_address(
+    )
+    fun uniffi_mobile_signer_ffi_checksum_func_wallet_owns_address(
+    ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_wallet_owns_address(
     )
     fun uniffi_mobile_signer_ffi_checksum_func_wallet_qr_parts(
     ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_wallet_qr_parts(
@@ -6276,6 +6292,23 @@ public actual fun `walletLastReceiveAddress`(`descriptor`: kotlin.String, `netwo
         UniffiLib.uniffi_mobile_signer_ffi_fn_func_wallet_last_receive_address(
             FfiConverterString.lower(`descriptor`),
             FfiConverterTypeKeyNetwork.lower(`network`),
+            uniffiRustCallStatus,
+        )
+    })
+}
+
+/**
+ * True when `address` is one of the wallet `descriptor` describes, among the first `GAP` of each chain and those a
+ * scan has asked, with no request and no wait for a sync in progress. A payment to such an address leaves only its fee.
+ * False for text that is no address of `network`.
+ */
+@Throws(MobileSignerException::class)
+public actual fun `walletOwnsAddress`(`descriptor`: kotlin.String, `network`: KeyNetwork, `address`: kotlin.String): kotlin.Boolean {
+    return FfiConverterBoolean.lift(uniffiRustCallWithError(MobileSignerExceptionErrorHandler) { uniffiRustCallStatus ->
+        UniffiLib.uniffi_mobile_signer_ffi_fn_func_wallet_owns_address(
+            FfiConverterString.lower(`descriptor`),
+            FfiConverterTypeKeyNetwork.lower(`network`),
+            FfiConverterString.lower(`address`),
             uniffiRustCallStatus,
         )
     })
