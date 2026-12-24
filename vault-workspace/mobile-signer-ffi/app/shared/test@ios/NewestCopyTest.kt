@@ -217,6 +217,7 @@ internal class FakeWallet(build: Build) : FakePhone(build) {
         known = null
         val reads = Slot.entries.associateWith { slot -> held[slot]?.let { ReadResult.Bytes(byteArrayOf(it.first.toByte()), StoreVersion(0)) } ?: ReadResult.NotFound }
         val read = slotsOutcome(reads) { settled().also { known = it } }
+        reads.entries.singleOrNull { it.value is ReadResult.Bytes }?.let { known = it.key }
         return (read as? ReadResult.Bytes)?.bytes?.single()?.toInt().also { saved = it != null }
     }
 

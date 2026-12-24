@@ -620,6 +620,27 @@ class KeychainMappingTest {
         }
     }
 
+    /** The two copies and the account nothing is saved under, on an unlocked phone, on a locked one, and with the passcode off. */
+    @Test
+    fun theAccountNothingIsSavedUnderTellsDeadCopiesFromAKeychainThatIsOut() {
+        val none = errSecItemNotFound
+        val good = errSecInteractionNotAllowed
+        val dead = errSecNotAvailable
+        val tryLater = VaultsProbe.Unavailable(Why.TryLater)
+        fun check(name: String, copies: List<List<Int>>, third: Int, unlocked: VaultsProbe, locked: VaultsProbe) = copies.forEach { two ->
+            assertEquals(unlocked, vaultsProbeOutcome(two + third, passcodeSet = true, unlocked = true), "$name, $two")
+            assertEquals(locked, vaultsProbeOutcome(two + third, passcodeSet = true, unlocked = false), "$name, $two, locked")
+            for (open in listOf(true, false)) assertEquals(VaultsProbe.Unavailable(Why.NoScreenLock), vaultsProbeOutcome(two + third, passcodeSet = false, unlocked = open), "$name, $two, no passcode")
+        }
+        check("healthy", listOf(listOf(good, none), listOf(none, good), listOf(good, good)), none, VaultsProbe.Present, tryLater)
+        check("a good copy beside a dead one", listOf(listOf(good, dead), listOf(dead, good)), none, VaultsProbe.Present, tryLater)
+        check("nothing saved", listOf(listOf(none, none)), none, VaultsProbe.Empty, VaultsProbe.Empty)
+        check("one dead", listOf(listOf(dead, none), listOf(none, dead)), none, VaultsProbe.KeyGone, tryLater)
+        check("both dead", listOf(listOf(dead, dead)), none, VaultsProbe.KeyGone, tryLater)
+        check("a Keychain that is out", listOf(listOf(dead, dead)), dead, tryLater, tryLater)
+        check("an error on the third", listOf(listOf(dead, dead), listOf(dead, none), listOf(none, none)), errSecParam, tryLater, tryLater)
+    }
+
     @Test
     fun vaultsProbeWithTransientErrorsOrEmptyStatusesIsUnavailableTryLater() {
         val cases = listOf(

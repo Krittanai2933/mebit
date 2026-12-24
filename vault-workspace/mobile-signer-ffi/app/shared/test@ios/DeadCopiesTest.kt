@@ -2,6 +2,7 @@ package com.mebit.app
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import platform.Security.errSecDuplicateItem
@@ -36,7 +37,10 @@ private class CycledPhone(private val kept: Kept) {
     var memory: Int? = null
         private set
 
-    val bothDead get() = items.size == 2 && items.values.all { it.dead }
+    /** A new key's Create whose add worked and answered a failure. The store said it was not saved, and a retry meets the copy as another key's. */
+    val newKeyUnsure get() = kept == Kept.Key && memory != null && !onPhone && items.isNotEmpty()
+
+    val allDead get() = items.values.all { it.dead }
 
     private fun add(slot: Slot, text: Int): Int = script.step(errSecNotAvailable) {
         when (items[slot]?.dead) {
@@ -71,7 +75,7 @@ private class CycledPhone(private val kept: Kept) {
             }
         }
         memory = (read as? ReadResult.Bytes)?.bytes?.single()?.toInt()
-        if (kept == Kept.Book || ReadResult.KeyGone in reads.values) reads.entries.singleOrNull { it.value is ReadResult.Bytes }?.let { newest = it.key }
+        reads.entries.singleOrNull { it.value is ReadResult.Bytes }?.let { newest = it.key }
         onPhone = memory != null
         if (memory == null && items.isNotEmpty()) {
             // The recovery screen stays until an erase works.
@@ -106,9 +110,9 @@ private class CycledPhone(private val kept: Kept) {
     fun returns(): Boolean {
         repeat(6) {
             val statuses = Slot.entries.map(::status)
-            // The other nine places of a key are empty here.
+            // The probe of a book also asks for an account nothing is saved under, and the other nine places of a key are empty here.
             val lost = if (kept == Kept.Book) {
-                vaultsProbeOutcome(statuses, passcodeSet = true, unlocked = true).let { it == VaultsProbe.KeyGone || it == VaultsProbe.Empty }
+                vaultsProbeOutcome(statuses + errSecItemNotFound, passcodeSet = true, unlocked = true).let { it == VaultsProbe.KeyGone || it == VaultsProbe.Empty }
             } else {
                 namedProbeOutcome(statuses + List(18) { errSecItemNotFound }, passcodeSet = true, unlocked = true).let { it == StoreProbe.KeyGone || it == StoreProbe.Empty }
             }
@@ -127,7 +131,7 @@ class DeadCopiesTest {
      * once more with nothing failing, and a restart must open what it held. In between, a restart must open the last save that answered
      * it was written, or a later one. Answers how many steps it took.
      */
-    private fun run(kept: Kept, acts: String, faults: List<Fault>, onSkipped: () -> Unit): Int {
+    private fun run(kept: Kept, acts: String, faults: List<Fault>): Int {
         val phone = CycledPhone(kept)
         phone.script = FaultScript(emptyList())
         phone.launch()
@@ -158,8 +162,7 @@ class DeadCopiesTest {
                     'C' -> {
                         phone.cycle()
                         allowed = setOf(null, phone.memory)
-                        val lostToAnUnsurePair = kept == Kept.Book && phone.bothDead
-                        if (phone.returns() && !lostToAnUnsurePair) allowed = setOf(phone.memory)
+                        if (phone.returns()) allowed = setOf(phone.memory)
                     }
                     else -> launch()
                 }
@@ -169,8 +172,14 @@ class DeadCopiesTest {
         }
         val steps = script.steps
         phone.script = FaultScript(emptyList())
-        // Known gap, not checked here: a book whose two copies are both dead looks like a Keychain that is out, so it is never saved again and a restart loses it.
-        if (kept == Kept.Book && phone.bothDead) return steps.also { onSkipped() }
+        if (phone.newKeyUnsure) {
+            // The one gap left, which is older than issue #151: only a restart settles it, and a cycle before that restart costs the new key.
+            assertFalse(phone.returns(), "$kept $acts $faults: the gap is closed, so check this run as the others")
+            val opens = if (phone.allDead) setOf(null) else allowed - null
+            phone.launch()
+            assertTrue(phone.memory in opens, "$kept $acts $faults: the restart after a new key's unsure save opened ${phone.memory}, not one of $opens")
+            return steps
+        }
         val held = phone.memory
         assertTrue(phone.returns(), "$kept $acts $faults: a save is still owed though nothing fails")
         phone.launch()
@@ -178,30 +187,19 @@ class DeadCopiesTest {
         return steps
     }
 
-    private fun every(kept: Kept, acts: List<String>, most: Int, vararg kinds: Fault): Pair<Int, Int> {
-        var skipped = 0
-        val runs = acts.sumOf { a -> everyScript(most, kinds.toList()) { faults -> run(kept, a, faults) { skipped++ } } }
-        println("DeadCopies $kept: $runs runs, $skipped ended with both copies of the book dead")
-        return runs to skipped
-    }
+    private fun every(kept: Kept, acts: List<String>, most: Int, vararg kinds: Fault) = acts.forEach { a -> everyScript(most, kinds.toList()) { faults -> run(kept, a, faults) } }
 
     private val orders = (1..4).flatMap { n -> (0 until n).fold(listOf("")) { all, _ -> all.flatMap { a -> "SCL".map { a + it } } } }
 
-    // Without WrongAnswer: an add that worked and answered a failure leaves a Replace two copies it cannot tell apart until a restart, as before issue #151.
     @Test
     fun noOrderOfSavesCyclesAndRestartsLosesAKey() {
-        every(Kept.Key, orders, most = 1, Fault.Refused, Fault.Killed)
-        every(Kept.Key, orders.filter { it.length <= 3 }, most = 2, Fault.Refused, Fault.Killed)
+        every(Kept.Key, orders, most = 1, Fault.Refused, Fault.WrongAnswer, Fault.Killed)
+        every(Kept.Key, orders.filter { it.length <= 3 }, most = 2, Fault.Refused, Fault.WrongAnswer, Fault.Killed)
     }
 
     @Test
     fun noOrderOfSavesCyclesAndRestartsLosesTheWalletList() {
         every(Kept.Book, orders, most = 1, Fault.Refused, Fault.WrongAnswer, Fault.Killed)
         every(Kept.Book, orders.filter { it.length <= 3 }, most = 2, Fault.Refused, Fault.WrongAnswer, Fault.Killed)
-    }
-
-    @Test
-    fun withNoFaultBothCopiesAreNeverDeadAtOnce() {
-        for (kept in Kept.entries) for (acts in orders) run(kept, acts, emptyList()) { fail("$kept $acts") }
     }
 }
