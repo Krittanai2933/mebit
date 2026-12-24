@@ -184,7 +184,7 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
     /** One SecItemDelete of the whole service, the call that already passed on the iPhone. */
     override fun eraseEvery(): Boolean = locked {
         copies.values.forEach { it.advance() }
-        delete(service, null).let { it == errSecSuccess || it == errSecItemNotFound }
+        delete(service, null).let { it == errSecSuccess || it == errSecItemNotFound }.also { gone -> if (gone) newest.values.forEach { it.note(null) } }
     }
 
     /** Asks for the owner on [context] and gives the book the same context. Null when the owner passed, else what the read answers. */
@@ -230,7 +230,7 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
             val slot = newest.getValue(place).slot() ?: pickNewest(Slot.entries.associateWith { creationDate(service, place.account(it), context) })
             slot.also {
                 lastKnown[place] = it
-                delete(service, place.account(it.other))
+                leftAlone(it, newest.getValue(place)::note) { older -> delete(service, place.account(older)) }
             }
         }
         reads.values.forEach { if (it !== result) (it as? ReadResult.Bytes)?.bytes?.fill(0) }
@@ -272,8 +272,9 @@ private class KeychainShelf(override val network: KeyNetwork, private val vaults
         /** Deletes this place's two accounts by name, so the other places' items are not touched. */
         override fun erase(): EraseResult = locked {
             val version = copies.getValue(place).advance()
-            val statuses = Slot.entries.map { delete(service, place.account(it)) }
-            eraseOutcome(statuses.firstOrNull { it != errSecSuccess && it != errSecItemNotFound } ?: errSecSuccess, version)
+            val refused = Slot.entries.map { delete(service, place.account(it)) }.firstOrNull { it != errSecSuccess && it != errSecItemNotFound }
+            if (refused == null) newest.getValue(place).note(null)
+            eraseOutcome(refused ?: errSecSuccess, version)
         }
 
         override fun marker(): Marker = locked {
@@ -501,13 +502,14 @@ internal fun createInBothSlots(add: (Slot) -> Int, delete: (Slot) -> Unit): Int 
 /**
  * Which of two slots holds the newer copy, noted when a write could not delete the older one ([settledOn]). A plain file, because the
  * Keychain orders its items by the phone clock only and the user can move that. It holds the slot's name, no secret. Read only while both
- * slots hold a copy.
+ * slots hold a copy, and removed by the next Replace, read of two copies or erase that leaves no two, so it does not speak for later copies.
  */
 internal class NewestCopy(network: KeyNetwork, name: String) {
     private val path = (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String) + "/mebit/" + network.folder(name)
     private val file = plainFile(path)
 
-    fun note(slot: Slot): Boolean =
+    /** Notes [slot], or with null that no two copies are left, which removes the file. True when the phone holds that. */
+    fun note(slot: Slot?): Boolean = if (slot == null) file.delete() else
         NSFileManager.defaultManager.createDirectoryAtPath(path.substringBeforeLast('/'), withIntermediateDirectories = true, attributes = null, error = null) && file.write(slot.name)
 
     /** Null when nothing was noted, or it cannot be read. */
@@ -515,14 +517,23 @@ internal class NewestCopy(network: KeyNetwork, name: String) {
 }
 
 /**
- * Ends a write that added its copy to [slot]: [delete]s the older copy, or [note]s [slot] as the newest when that failed. True when the next
- * launch is sure to read the new copy, because it is alone or noted. Else the write must answer that it failed, and either copy is right. The
- * new one stays even then, because a delete may work and still answer a failure, and the new copy is the only one left.
+ * [delete]s the copy beside [slot]'s, and then the [note], which speaks for two copies only. False, with the note as it was, when the older
+ * copy may still be there. A note that could not be removed is harmless while the copy is alone.
  */
-internal fun settledOn(slot: Slot, note: (Slot) -> Boolean, delete: (Slot) -> Int): Boolean {
+internal fun leftAlone(slot: Slot, note: (Slot?) -> Boolean, delete: (Slot) -> Int): Boolean {
     val left = delete(slot.other)
-    return left == errSecSuccess || left == errSecItemNotFound || note(slot)
+    if (left != errSecSuccess && left != errSecItemNotFound) return false
+    note(null)
+    return true
 }
+
+/**
+ * Ends a write that added its copy to [slot]: leaves that copy alone ([leftAlone]), or [note]s [slot] as the newest when the older one could
+ * not be deleted. True when the next launch is sure to read the new copy, because it is alone or noted. Else the write must answer that it
+ * failed, and either copy is right. The new one stays even then, because a delete may work and still answer a failure, and the new copy is
+ * the only one left. Only a write notes: a read that picked by date would pin its pick over a copy added later.
+ */
+internal fun settledOn(slot: Slot, note: (Slot?) -> Boolean, delete: (Slot) -> Int): Boolean = leftAlone(slot, note, delete) || note(slot)
 
 /**
  * A Replace: [add]s to the slot [slotToAdd] names, moving on while an add answers duplicate, and returns the last add's status, then
@@ -535,7 +546,7 @@ internal tailrec fun replaceInFreeSlot(
     add: (Slot) -> Int,
     delete: (Slot) -> Int,
     added: (Slot) -> Unit,
-    note: (Slot) -> Boolean,
+    note: (Slot?) -> Boolean,
     taken: Set<Slot> = emptySet(),
 ): Int {
     val free = slotToAdd(taken)

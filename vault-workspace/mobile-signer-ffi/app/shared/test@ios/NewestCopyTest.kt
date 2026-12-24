@@ -13,6 +13,7 @@ import kotlin.test.fail
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFilePosixPermissions
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSUserDomainMask
 import platform.Security.errSecDuplicateItem
@@ -20,7 +21,7 @@ import platform.Security.errSecItemNotFound
 import platform.Security.errSecNotAvailable
 import platform.Security.errSecSuccess
 
-/** What the process does at one step of a store call. */
+/** What the process does at one step of a store call. A process that dies before a step leaves what one that dies after the step before it leaves. */
 internal enum class Fault {
     None,
 
@@ -63,22 +64,29 @@ internal interface TwoSlotPhone {
     fun erase(): Boolean
 }
 
-/** A phone before the run: one copy, text 0, in [held], or none, and the [note] an earlier save, an earlier key or no build at all left. */
-internal data class Seed(val held: Slot?, val note: String?)
+/**
+ * A phone before the run: one copy, text 0, in [held], or none, and the [note] an earlier save, an earlier key or no build at all left. With
+ * [beside], an older build also left text -1, added earlier, in the other slot.
+ */
+internal data class Seed(val held: Slot?, val note: String?, val beside: Boolean = false)
 
 /** A run whose launch opened a text it must not open. */
 internal data class Broken(val seed: Seed, val acts: String, val faults: List<Fault>, val opened: Int?, val allowed: Set<Int?>)
 
+/** What a run did: the first launch that broke the rule, or null, how many [steps] it took, and what each launch [opened]. */
+internal class Run(val broken: Broken?, val steps: Int, val opened: List<Int?>)
+
 /**
  * Runs [acts] (S a save, E an erase, L a launch) on [phone] and then launches twice more. A launch must open the last save that answered
  * it was written, or one that came after it and did not, and what one launch opened the next must open too. An erase that did not answer
- * may leave any copy. Answers the first launch that broke this, or null, and how many steps the run took.
+ * may leave any copy.
  */
-internal fun runActs(phone: TwoSlotPhone, seed: Seed, acts: String, faults: List<Fault>, clock: (Int) -> Int): Pair<Broken?, Int> {
+internal fun runActs(phone: TwoSlotPhone, seed: Seed, acts: String, faults: List<Fault>, clock: (Int) -> Int): Run {
     val script = FaultScript(faults)
     phone.reset(seed, script)
-    var allowed = setOf(seed.held?.let { 0 })
+    var allowed = setOf(if (seed.beside && seed.note == seed.held?.other?.name) -1 else seed.held?.let { 0 })
     var broken: Broken? = null
+    val everOpened = mutableListOf<Int?>()
     fun launch() {
         while (true) {
             val opened = try {
@@ -88,6 +96,7 @@ internal fun runActs(phone: TwoSlotPhone, seed: Seed, acts: String, faults: List
             }
             if (opened !in allowed && broken == null) broken = Broken(seed, acts, faults, opened, allowed)
             allowed = setOf(opened)
+            everOpened += opened
             return
         }
     }
@@ -101,7 +110,7 @@ internal fun runActs(phone: TwoSlotPhone, seed: Seed, acts: String, faults: List
                     if (phone.save(text, clock(i))) allowed = setOf(text)
                 }
                 'E' -> {
-                    allowed = (0..acts.length).toSet() + null
+                    allowed = (-1..acts.length).toSet() + null
                     if (phone.erase()) allowed = setOf(null)
                 }
                 else -> launch()
@@ -111,16 +120,15 @@ internal fun runActs(phone: TwoSlotPhone, seed: Seed, acts: String, faults: List
         }
     }
     repeat(2) { launch() }
-    return broken to script.steps
+    return Run(broken, script.steps, everOpened)
 }
 
-/** Every way for at most [most] steps of [acts] to meet one of [kinds], each run once. Answers how many runs there were, and gives [onBroken] those that broke the rule. */
-internal fun everyOrder(phone: TwoSlotPhone, seed: Seed, acts: String, most: Int, kinds: List<Fault>, clock: (Int) -> Int, onBroken: (Broken) -> Unit): Int {
+/** Gives [run] every way for at most [most] of its steps to meet one of [kinds], each once. [run] answers how many steps it took. Answers how many runs there were. */
+internal fun everyScript(most: Int, kinds: List<Fault>, run: (List<Fault>) -> Int): Int {
     var runs = 0
     fun from(faults: List<Fault>, left: Int) {
         runs++
-        val (broken, steps) = runActs(phone, seed, acts, faults, clock)
-        broken?.let(onBroken)
+        val steps = run(faults)
         if (left == 0) return
         for (at in faults.size until steps) {
             val quiet = faults + List(at - faults.size) { Fault.None }
@@ -131,22 +139,44 @@ internal fun everyOrder(phone: TwoSlotPhone, seed: Seed, acts: String, most: Int
     return runs
 }
 
-internal val SEEDS = listOf(null, Slot.A, Slot.B).flatMap { held -> listOf(null, "A", "B", "a", "").map { Seed(held, it) } }
+/** Runs [acts] under [everyScript] and gives [onBroken] the runs that broke the rule. Answers how many runs there were. */
+internal fun everyOrder(phone: TwoSlotPhone, seed: Seed, acts: String, most: Int, kinds: List<Fault>, clock: (Int) -> Int, onBroken: (Broken) -> Unit): Int =
+    everyScript(most, kinds) { faults -> runActs(phone, seed, acts, faults, clock).also { it.broken?.let(onBroken) }.steps }
+
+internal val SEEDS = listOf(null, Slot.A, Slot.B).flatMap { held -> listOf(null, "A", "B", "a", "").map { Seed(held, it) } } +
+    Slot.entries.flatMap { held -> listOf(null, "A", "B").map { Seed(held, it, beside = true) } }
 
 /** Every order of saves, erases and launches of up to [length] acts. */
 internal fun actsUpTo(length: Int): List<String> = (1..length).flatMap { n -> (0 until n).fold(listOf("")) { all, _ -> all.flatMap { a -> "SEL".map { a + it } } } }
 
-/** A Keychain of two accounts and the note file, both in memory, in which every call is a step. [notes] false is a build with no note. */
-private abstract class FakePhone(private val notes: Boolean) : TwoSlotPhone {
+/** Whose calls a fake phone makes. */
+internal enum class Build {
+    /** Before issue #27: nothing names the newer copy. */
+    NoNote,
+
+    /** The build after it (add3d1ce): a save notes a copy it could not leave alone, and nothing removes the note. */
+    KeepsTheNote,
+
+    Today,
+}
+
+/**
+ * A Keychain of two accounts and the note file, both in memory, in which every call is a step. A note call that [Build.KeepsTheNote] does not
+ * make is still a step there, which does nothing, so one script of faults meets the same calls on it and on [Build.Today].
+ */
+internal abstract class FakePhone(private val build: Build) : TwoSlotPhone {
     /** Each slot's text, and the date of its add in seconds. */
     protected val held = mutableMapOf<Slot, Pair<Int, Double>>()
     private var adds = 0
-    protected var noted: String? = null
+    var noted: String? = null
+        private set
+    val copies get() = held.size
     protected lateinit var script: FaultScript
 
     override fun reset(seed: Seed, script: FaultScript) {
         held.clear()
         seed.held?.let { held[it] = 0 to 1_000.0 }
+        if (seed.beside) held[seed.held!!.other] = -1 to 900.0
         noted = seed.note
         adds = 0
         this.script = script
@@ -158,14 +188,26 @@ private abstract class FakePhone(private val notes: Boolean) : TwoSlotPhone {
 
     protected fun delete(slot: Slot): Int = script.step(errSecNotAvailable) { if (held.remove(slot) != null) errSecSuccess else errSecItemNotFound }
 
-    protected fun note(slot: Slot): Boolean = if (!notes) true else script.step(false) { true.also { noted = slot.name } }
+    protected fun note(slot: Slot?): Boolean = when (build) {
+        Build.NoNote -> true
+        Build.KeepsTheNote -> if (slot == null) noCall() else script.step(false) { true.also { noted = slot.name } }
+        Build.Today -> script.step(false) { true.also { noted = slot?.name } }
+    }
 
-    protected fun newest(): Slot =
-        (if (notes) Slot.entries.firstOrNull { it.name == noted } else null) ?: pickNewest(held.mapValues { it.value.second })
+    private fun noCall(): Boolean = script.step(false) { true }
+
+    /** Which of two copies a read opens. It deletes the other. */
+    protected fun settled(): Slot {
+        val newest = (if (build == Build.NoNote) null else Slot.entries.firstOrNull { it.name == noted }) ?: pickNewest(held.mapValues { it.value.second })
+        leftAlone(newest, ::note, ::delete)
+        return newest
+    }
+
+    protected fun eraseBoth(): Boolean = Slot.entries.map { delete(it) }.all { it == errSecSuccess || it == errSecItemNotFound }.also { if (it) note(null) }
 }
 
 /** The calls `KeychainShelf` makes for one place. */
-private class FakeWallet(notes: Boolean) : FakePhone(notes) {
+internal class FakeWallet(build: Build) : FakePhone(build) {
     private var saved = false
 
     /** What the shelf's `lastKnown` holds. A new process knows none. */
@@ -174,12 +216,7 @@ private class FakeWallet(notes: Boolean) : FakePhone(notes) {
     override fun launchAndRead(): Int? {
         known = null
         val reads = Slot.entries.associateWith { slot -> held[slot]?.let { ReadResult.Bytes(byteArrayOf(it.first.toByte()), StoreVersion(0)) } ?: ReadResult.NotFound }
-        val read = slotsOutcome(reads) {
-            newest().also {
-                known = it
-                delete(it.other)
-            }
-        }
+        val read = slotsOutcome(reads) { settled().also { known = it } }
         return (read as? ReadResult.Bytes)?.bytes?.single()?.toInt().also { saved = it != null }
     }
 
@@ -192,18 +229,18 @@ private class FakeWallet(notes: Boolean) : FakePhone(notes) {
         return (status == errSecSuccess).also { if (it) saved = true }
     }
 
-    override fun erase(): Boolean = Slot.entries.map { delete(it) }.all { it == errSecSuccess || it == errSecItemNotFound }.also { if (it) saved = false }
+    override fun erase(): Boolean = eraseBoth().also { if (it) saved = false }
 }
 
 /** The calls [KeychainVaults] makes. */
-private class FakeBook(notes: Boolean) : FakePhone(notes) {
+internal class FakeBook(build: Build) : FakePhone(build) {
     private var current: Slot? = null
 
     override fun launchAndRead(): Int? {
         current = when (held.size) {
             0 -> null
             1 -> held.keys.single()
-            else -> newest().also { delete(it.other) }
+            else -> settled()
         }
         return current?.let { held.getValue(it).first }
     }
@@ -220,7 +257,7 @@ private class FakeBook(notes: Boolean) : FakePhone(notes) {
         return settledOn(slot, ::note, ::delete)
     }
 
-    override fun erase(): Boolean = Slot.entries.map { delete(it) }.all { it == errSecSuccess || it == errSecItemNotFound }.also { current = null }
+    override fun erase(): Boolean = eraseBoth().also { current = null }
 }
 
 /**
@@ -238,31 +275,118 @@ class NewestCopyTest {
     }
 
     @Test
-    fun aLaunchOpensTheLastWrittenKeyInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeWallet(notes = true), length = 3, most = 2, Fault.Refused, Fault.Killed)
+    fun aLaunchOpensTheLastWrittenKeyInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeWallet(Build.Today), length = 3, most = 2, Fault.Refused, Fault.Killed)
 
     @Test
-    fun aLaunchOpensTheLastWrittenBookInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeBook(notes = true), length = 3, most = 2, Fault.Refused, Fault.Killed)
+    fun aLaunchOpensTheLastWrittenBookInEveryOrderOfFaults() = assertOpensTheLastWritten(FakeBook(Build.Today), length = 3, most = 2, Fault.Refused, Fault.Killed)
 
     /** Three faults, because a book lost its only copy at the third: a delete that worked and answered a failure, a refused note, and a refused add in the next save. */
     @Test
-    fun aDeleteThatWorkedAndAnsweredAFailureNeverCostsBothCopies() = listOf(FakeWallet(notes = true), FakeBook(notes = true)).forEach {
+    fun aDeleteThatWorkedAndAnsweredAFailureNeverCostsBothCopies() = listOf(FakeWallet(Build.Today), FakeBook(Build.Today)).forEach {
         assertOpensTheLastWritten(it, length = 2, most = 3, Fault.Refused, Fault.WrongAnswer, Fault.Killed)
     }
 
+    /** Three faults and two saves, so a note whose removal failed is still there when a later save is cut off. */
     @Test
-    fun withoutTheNoteTheseRunsFindTheBug() = listOf(FakeWallet(notes = false), FakeBook(notes = false)).forEach { phone ->
+    fun aNoteThatCouldNotBeRemovedNeverCostsTheLastWrittenCopy() = listOf(FakeWallet(Build.Today), FakeBook(Build.Today)).forEach { phone ->
+        for (clock in clocks) for (held in Slot.entries) for (acts in listOf("SLS", "SSS")) {
+            everyOrder(phone, Seed(held, null), acts, most = 3, listOf(Fault.Refused, Fault.Killed), clock) { fail("$it") }
+        }
+    }
+
+    /** After any run, the first launch, save and erase that meet no fault each leave no note, unless there was one copy and they had nothing to settle. */
+    @Test
+    fun noNoteIsLeftOnceOneCopyIsLeft() = listOf(FakeWallet(Build.Today), FakeBook(Build.Today)).forEach { phone ->
+        for (clock in clocks) for (seed in SEEDS) for (acts in actsUpTo(2)) {
+            everyScript(most = 2, listOf(Fault.Refused, Fault.WrongAnswer, Fault.Killed)) { faults ->
+                val steps = runActs(phone, seed, acts, faults, clock).steps
+                val run = "$seed $acts $faults"
+                val two = phone.copies == 2
+                val opened = phone.launchAndRead()
+                if (two) assertNull(phone.noted, "a launch after $run")
+                assertEquals(if (opened == null) 0 else 1, phone.copies, "a launch after $run")
+                assertTrue(phone.save(9, clock(9)), "a save after $run")
+                if (opened != null) assertNull(phone.noted, "a save after $run")
+                assertEquals(1, phone.copies, "a save after $run")
+                assertTrue(phone.erase(), "an erase after $run")
+                assertNull(phone.noted, "an erase after $run")
+                steps
+            }
+        }
+    }
+
+    @Test
+    fun aLaunchWhoseDeleteFailsLeavesTheNoteAsItWas() = listOf(FakeWallet(Build.Today), FakeBook(Build.Today)).forEach { phone ->
+        for (seed in SEEDS.filter { it.beside }) for (fault in listOf(Fault.Refused, Fault.WrongAnswer)) {
+            phone.reset(seed, FaultScript(listOf(fault)))
+            phone.launchAndRead()
+            assertEquals(seed.note, phone.noted, "$seed $fault")
+            assertEquals(if (fault == Fault.Refused) 2 else 1, phone.copies, "$seed $fault")
+        }
+    }
+
+    /**
+     * The clock moves forward, so the dates are right, and the first launch that differs from the build that kept its notes opens a newer copy.
+     * After that launch the copies lie in other slots, so the script's later faults may meet other calls.
+     */
+    @Test
+    fun withTheClockRightNoLaunchOpensAnOlderCopyThanWhenNotesStayed() {
+        val (forward, _) = clocks
+        val phones = listOf<(Build) -> FakePhone>(::FakeWallet, ::FakeBook).map { it(Build.Today) to it(Build.KeepsTheNote) }
+        for ((today, before) in phones) {
+            fun compare(seed: Seed, acts: String, most: Int) = everyScript(most, listOf(Fault.Refused, Fault.Killed)) { faults ->
+                val now = runActs(today, seed, acts, faults, forward)
+                val then = runActs(before, seed, acts, faults, forward)
+                val (new, old) = now.opened.zip(then.opened).firstOrNull { (new, old) -> new != old } ?: (null to null)
+                if (new != null && old != null) assertTrue(new > old, "$seed $acts $faults opened ${now.opened}, was ${then.opened}")
+                maxOf(now.steps, then.steps)
+            }
+            for (seed in SEEDS) for (acts in actsUpTo(2)) compare(seed, acts, most = 2)
+            for (held in Slot.entries) compare(Seed(held, null), "SS", most = 3) // a save cut off, a launch whose delete fails, and a save cut off
+        }
+    }
+
+    /** Save 1's delete is refused, so its slot is noted. A launch leaves copy 1 alone, and save 2 dies after its add to the other slot. */
+    @Test
+    fun aNoteLeftBehindMadeTheseRunsOpenTheOlderCopy() {
+        val (forward, _) = clocks
+        val beforeTheCut = mapOf<(Build) -> FakePhone, Int>(::FakeWallet to 6, ::FakeBook to 5) // the key's save 2 first finds its copy's own slot taken
+        beforeTheCut.forEach { (phone, steps) ->
+            val faults = List(steps) { if (it == 1) Fault.Refused else Fault.None } + Fault.Killed
+            fun lastOpened(build: Build) = runActs(phone(build), Seed(Slot.B, null), "SLS", faults, forward).opened.last()
+            assertEquals(1, lastOpened(Build.KeepsTheNote))
+            assertEquals(3, lastOpened(Build.Today))
+        }
+    }
+
+    @Test
+    fun withoutTheNoteTheseRunsFindTheBug() = listOf(FakeWallet(Build.NoNote), FakeBook(Build.NoNote)).forEach { phone ->
         val (forward, back) = clocks
         val leftOver = listOf(Fault.None, Fault.Refused) // the add, then the delete of the old copy
         val seed = Seed(Slot.B, null)
-        assertNull(runActs(phone, seed, "S", leftOver, forward).first)
-        assertEquals(Broken(seed, "S", leftOver, opened = 0, allowed = setOf(1)), runActs(phone, seed, "S", leftOver, back).first)
+        assertNull(runActs(phone, seed, "S", leftOver, forward).broken)
+        assertEquals(Broken(seed, "S", leftOver, opened = 0, allowed = setOf(1)), runActs(phone, seed, "S", leftOver, back).broken)
     }
 
     @Test
     fun aWriteIsDoneOnlyWhenItsCopyIsAloneOrNoted() {
         for (noted in listOf(true, false)) {
             for (left in listOf(errSecSuccess, errSecItemNotFound, errSecNotAvailable)) {
-                assertEquals(noted || left != errSecNotAvailable, settledOn(Slot.B, { noted }, { left }), "noted $noted, delete $left")
+                val notes = mutableListOf<Slot?>()
+                assertEquals(noted || left != errSecNotAvailable, settledOn(Slot.B, { notes += it; noted }, { left }), "noted $noted, delete $left")
+                assertEquals(listOf(if (left == errSecNotAvailable) Slot.B else null), notes, "noted $noted, delete $left")
+            }
+        }
+    }
+
+    @Test
+    fun aCopyIsLeftAloneOnlyWhenTheOlderOneIsGone() {
+        for (removed in listOf(true, false)) {
+            for (left in listOf(errSecSuccess, errSecItemNotFound, errSecNotAvailable)) {
+                val calls = mutableListOf<String>()
+                val gone = left != errSecNotAvailable
+                assertEquals(gone, leftAlone(Slot.B, { calls += "note $it"; removed }, { calls += "delete $it"; left }), "removed $removed, delete $left")
+                assertEquals(listOf("delete A") + if (gone) listOf("note null") else emptyList(), calls, "removed $removed, delete $left")
             }
         }
     }
@@ -278,7 +402,7 @@ class NewestCopyTest {
 
     @Test
     fun aSaveWorksAgainAfterOneWhoseDeleteFailed() = clocks.forEach { clock ->
-        for (phone in listOf(FakeWallet(notes = true), FakeBook(notes = true))) {
+        for (phone in listOf(FakeWallet(Build.Today), FakeBook(Build.Today))) {
             val delete = listOf(Fault.None, Fault.Refused) // the add, then the delete of the old copy
             assertEquals(4, savesAfter(phone, Slot.B, delete, firstWorks = true, clock))
             assertEquals(4, savesAfter(phone, Slot.B, delete + Fault.Refused, firstWorks = false, clock), "the note was refused too")
@@ -287,7 +411,7 @@ class NewestCopyTest {
 
     @Test
     fun aSaveWorksAfterACreateThatLeftBothItsCopies() = clocks.forEach { clock ->
-        assertEquals(4, savesAfter(FakeWallet(notes = true), held = null, listOf(Fault.None, Fault.None, Fault.Refused), firstWorks = true, clock))
+        assertEquals(4, savesAfter(FakeWallet(Build.Today), held = null, listOf(Fault.None, Fault.None, Fault.Refused), firstWorks = true, clock))
     }
 
     @Test
@@ -337,6 +461,36 @@ class NewestCopyTest {
     }
 
     @Test
+    fun aRemovedNoteIsGoneForItsNetworkAndNameOnly() {
+        val all = listOf(KeyNetwork.TEST, KeyNetwork.MAIN).flatMap { network -> names.map { network to it } }
+        all.forEach { (network, name) -> assertTrue(NewestCopy(network, name).note(null), "nothing was noted for $network $name") }
+        all.forEach { (network, name) -> assertTrue(NewestCopy(network, name).note(Slot.B)) }
+        all.forEachIndexed { i, (network, name) ->
+            repeat(2) { assertTrue(NewestCopy(network, name).note(null), "removal ${it + 1} of $network $name") }
+            assertFalse(NSFileManager.defaultManager.fileExistsAtPath("$folder/${network.folder(name)}"), "$network $name")
+            assertEquals(List<Slot?>(all.size) { if (it <= i) null else Slot.B }, all.map { (network, name) -> NewestCopy(network, name).slot() })
+        }
+        assertTrue(NewestCopy(KeyNetwork.MAIN, names[0]).note(Slot.A))
+        assertEquals(Slot.A, NewestCopy(KeyNetwork.MAIN, names[0]).slot(), "noted again after a removal")
+    }
+
+    @Test
+    fun aNoteThatCannotBeRemovedSaysSoAndStays() {
+        val note = NewestCopy(KeyNetwork.MAIN, names[0])
+        assertTrue(note.note(Slot.A))
+        fun mode(posix: Int) = assertTrue(NSFileManager.defaultManager.setAttributes(mapOf<Any?, Any?>(NSFilePosixPermissions to posix), ofItemAtPath = "$folder/main", error = null))
+        mode(0x16D) // 0555: nothing in the folder can be removed
+        try {
+            assertFalse(note.note(null))
+            assertEquals(Slot.A, note.slot())
+        } finally {
+            mode(0x1ED) // 0755
+        }
+        assertTrue(note.note(null))
+        assertNull(note.slot())
+    }
+
+    @Test
     fun aNoteThatCannotBeWrittenSaysSoAndOneThatSaysNothingKnownIsNoNote() {
         val note = NewestCopy(KeyNetwork.TEST, names[0])
         assertTrue(note.note(Slot.A))
@@ -348,5 +502,8 @@ class NewestCopyTest {
         assertTrue(NSFileManager.defaultManager.createDirectoryAtPath("$folder/${names[0]}/x", withIntermediateDirectories = true, attributes = null, error = null))
         assertFalse(note.note(Slot.B), "a folder is in the way")
         assertNull(note.slot())
+        assertTrue(note.note(null), "a removal takes the folder away")
+        assertTrue(note.note(Slot.B))
+        assertEquals(Slot.B, note.slot())
     }
 }

@@ -7,10 +7,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** The words of a guard's controls, pinned here because the module has no Compose UI tests. Every line is a draft awaiting design review. */
+/** The words of a guard's controls, pinned here for both platforms, because only iOS can compose the screens (NavHostIosTest). Every line is a draft awaiting design review. */
 class UnconfirmedClearCopyTest {
     // Any transaction of a chain may be the one that is out, so the clear's confirm names each one, oldest first, and asks for every one
-    // to be checked. A single payment and a damaged guard keep their line and its warning.
+    // to be checked. A single payment keeps its line and its warning, and both share the link, the button and the failure line.
     @Test
     fun theClearsConfirmNamesEveryTransactionOfAChain() {
         val single = clearConfirm(UnconfirmedSend(txid('a'), SENT_AT, HEX))
@@ -20,9 +20,23 @@ class UnconfirmedClearCopyTest {
         assertEquals("txid aaaa … aaaa\ntxid bbbb … bbbb\ntxid cccc … cccc", chain.named)
         assertEquals("กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมใดในนี้ ถ้ามีรายการใดส่งไปแล้วจะจ่ายซ้ำ", chain.warning)
         assertEquals(listOf("unconfirmed_clear_txid"), listOf(single.tag, chain.tag).distinct())
+        for (payment in listOf(single, chain)) {
+            assertEquals("ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้", payment.link)
+            assertEquals("ยืนยันส่งใหม่", payment.confirm)
+            assertEquals("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", payment.failed)
+        }
+    }
+
+    // A damaged guard file stops a wallet that never paid too, so its clear shares no word with a payment's.
+    @Test
+    fun theClearOfADamagedRecordNamesNoEarlierPayment() {
         val damaged = clearConfirm(DamagedGuard)
-        assertEquals("บันทึกการส่งครั้งก่อนเสียหาย ไม่ทราบ txid" to "unconfirmed_clear_damaged", damaged.named to damaged.tag)
-        assertEquals(single.warning, damaged.warning)
+        assertEquals("unconfirmed_clear_damaged", damaged.tag)
+        assertEquals("ไม่มีรายการค้าง ส่งต่อได้", damaged.link)
+        assertEquals("ยืนยันว่า Wallet นี้ไม่มีรายการค้าง", damaged.named)
+        assertEquals("ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ", damaged.warning)
+        assertEquals("ยืนยันและส่งต่อ", damaged.confirm)
+        assertEquals("บันทึกไม่สำเร็จ ลองใหม่ภายหลัง", damaged.failed)
     }
 
     // On a chain that holds a cancel the guard's bytes are the cancel, so the retry and the lines after it name the cancel, and none reads
