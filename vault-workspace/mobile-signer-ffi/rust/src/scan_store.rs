@@ -125,6 +125,8 @@ struct Open {
     change_proof: Option<u32>,
     /// `ScanStore::asked`, outside `entry` for the same reason.
     asked: [u32; 2],
+    /// `ScanStore::receive`, outside `entry` for the same reason.
+    receive: u32,
     /// The folder named when the wallet opened, else the first one named when it saved. Its saves go there whatever
     /// folder `use_dir` names later.
     dir: Option<PathBuf>,
@@ -142,6 +144,7 @@ impl Wallets {
             Open {
                 change_proof: change_proof(&scan),
                 asked: asked(&scan),
+                receive: scan.receive_unread(),
                 entry: Arc::new(Mutex::new(Entry {
                     scan,
                     ..Entry::default()
@@ -188,6 +191,12 @@ impl ScanStore {
     /// saved it. It never waits for a sync in progress. No index a file claims makes it larger than the flags it holds.
     pub(crate) fn asked(&self, id: &WalletId) -> [u32; 2] {
         self.wallets().wallet(id).asked
+    }
+
+    /// The receive index the scan of `id` shows with no whole read behind it (`WalletScan::receive_unread`), as its file was
+    /// read or a sync last saved it. It never waits for a sync in progress, so an address shows while a host does not answer.
+    pub(crate) fn receive(&self, id: &WalletId) -> u32 {
+        self.wallets().wallet(id).receive
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -247,8 +256,8 @@ impl ScanStore {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Writes `scan` to the file of `id` in the wallet's folder, as `use_dir` says, and keeps what `change_proof`
-    /// and `asked` answer, all only while `entry` is still the wallet open, so a sync that ends after `forget` leaves
+    /// Writes `scan` to the file of `id` in the wallet's folder, as `use_dir` says, and keeps what `change_proof`,
+    /// `asked` and `receive` answer, all only while `entry` is still the wallet open, so a sync that ends after `forget` leaves
     /// nothing behind. A failed write leaves the last file, which is only older.
     pub(crate) fn save(&self, id: &WalletId, entry: &Arc<Mutex<Entry>>, scan: &WalletScan) {
         let mut wallets = self.wallets();
@@ -261,6 +270,7 @@ impl ScanStore {
         }
         open.change_proof = change_proof(scan);
         open.asked = asked(scan);
+        open.receive = scan.receive_unread();
         if open.dir.is_none() {
             open.dir = named;
         }

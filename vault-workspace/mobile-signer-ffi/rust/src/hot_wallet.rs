@@ -989,18 +989,13 @@ pub fn wallet_last_receive_address(
     last_receive(&Described::parse_on(&descriptor, network)?, &SCAN_STORE)
 }
 
-/// The receive address `wallet` would get from `store` alone. Waits for a sync of the wallet in progress, whose lock
-/// it takes.
+/// The receive address `wallet` would get from `store` alone, as of its last sync that ended. Never waits for a sync in
+/// progress.
 fn last_receive(
     wallet: &dyn AddressSource,
     store: &ScanStore,
 ) -> Result<String, MobileSignerError> {
-    let held = store.wallet(&wallet.id());
-    let index = held
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .scan
-        .receive_unread();
+    let index = store.receive(&wallet.id());
     Ok(wallet.address(Chain::External, index)?.to_string())
 }
 
