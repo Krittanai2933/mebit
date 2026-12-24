@@ -18,12 +18,17 @@ import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
 import com.mebit.ffi.signer.WalletShape
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
@@ -466,6 +471,211 @@ class VaultSendTest {
         assertEquals(listOf(txid), rust.posts)
         assertNull(send.guard)
         assertEquals("", file.text.orEmpty())
+    }
+
+    /** As a one-key wallet's repost does (RepostAttempt). Else 5.1 still holds the payment that just went out, with ตรวจสอบ on and a line saying its outcome is unknown. */
+    @Test
+    fun aRepostThatGoesOutLeavesNoSecondCopyOfThePaymentOnTheForm() {
+        val rust = Rust()
+        rust.post = { throw MobileSignerException.BroadcastUnknown(it) }
+        val send = signed(rust)
+        assertFalse(send.broadcast(), "the review's ส่งธุรกรรม, outcome unknown")
+        send.load() // Back to 5.1 on the same send
+        rust.post = { HotSendResult(it) }
+        assertEquals(Repost.Out, send.repostGuarded(), "5.1's ส่งรายการเดิมอีกครั้ง")
+        assertEquals(listOf(txid, txid), rust.posts, "the payment is out")
+        val left = listOf(send.draft.destination, send.draft.amountSats, send.lastError, send.prepare())
+        assertEquals(listOf<Any?>("", 0L, null), left.take(3), "5.1's address, amount and error line; a second ตรวจสอบ gave ${left[3]}")
+    }
+
+    /** A send back on 5.1 after its first post ended with no answer: the guard, the form and the signed payment are all still there. */
+    private fun unknownOutcome(rust: Rust, file: FakePlainFile = FakePlainFile()): VaultSend {
+        rust.post = { throw MobileSignerException.BroadcastUnknown(it) }
+        val send = signed(rust, PendingPayments(file))
+        assertFalse(send.broadcast())
+        send.load()
+        assertEquals(txid, assertIs<UnconfirmedSend>(send.guard).txid)
+        return send
+    }
+
+    /** 5.1's form as the user sees it. */
+    private fun VaultSend.form() = listOf(draft.destination, draft.amountText, draft.amountSats)
+
+    private val blank = listOf<Any>("", "", 0L)
+
+    @Test
+    fun aRepostThatIsNotOutKeepsTheGuardTheFormAndTheSignedPayment() {
+        val ends = listOf<Pair<Repost, (String) -> HotSendResult>>(
+            Repost.Unknown to { throw MobileSignerException.BroadcastUnknown(it) },
+            Repost.Refused to { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: esplora post: bad-txns-inputs-missingorspent") },
+            Repost.Failed to { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: no such network") },
+        )
+        for ((end, answer) in ends) {
+            val file = FakePlainFile()
+            val rust = Rust()
+            val send = unknownOutcome(rust, file)
+            fun kept() = listOf(send.guard, file.text, send.form(), send.lastError, send.payment, send.signedFingerprints, send.signedAt)
+            val before = kept()
+            rust.post = answer
+            assertEquals(end, send.repostGuarded())
+            assertEquals(before, kept(), "$end")
+            assertEquals(listOf("tb1qdestination", "0.006", 600_000L), send.form(), "$end")
+            assertNull(send.repostedTxid, "$end: 5.1 does not say it went out")
+            assertFalse(send.prepare(), "$end: no other payment can start")
+            assertEquals(1, rust.prepares.size, "$end")
+            rust.post = { HotSendResult(it) }
+            assertTrue(send.broadcast(), "$end: the review can still post the same signed payment")
+            assertEquals(listOf(txid, txid, txid), rust.posts, "$end")
+        }
+    }
+
+    // The payment is out whatever the phone's file does, so nothing of it may stay on the form, and the guard left still stops a new payment.
+    @Test
+    fun aRepostThatGoesOutEmptiesTheFormEvenWhenThePhoneCannotDropTheGuard() {
+        val file = FakePlainFile()
+        val rust = Rust()
+        val send = unknownOutcome(rust, file)
+        rust.post = { HotSendResult(it) }
+        file.failDelete = true
+        assertEquals(Repost.Out, send.repostGuarded())
+        assertEquals(blank, send.form())
+        assertNull(send.lastError)
+        assertEquals(txid, send.repostedTxid)
+        assertFalse(send.broadcast(), "the signed payment is gone")
+        assertEquals(txid, assertIs<UnconfirmedSend>(send.guard).txid, "the screen says what the file still holds")
+        assertTrue(file.text.orEmpty().startsWith("${vaultGuardKey(vault)} $txid"))
+        assertFalse(send.prepare())
+        assertEquals(EARLIER_UNSETTLED, send.lastError)
+
+        file.failDelete = false
+        assertEquals(Repost.Out, send.repostGuarded(), "the same bytes again, which can never pay twice")
+        assertNull(send.guard)
+        assertEquals("", file.text.orEmpty())
+        assertEquals(setOf(txid), rust.posts.toSet())
+    }
+
+    // As 5.1 runs it: in the screen's own scope, which leaving the screen cancels while the node still has to answer.
+    @Test
+    fun leavingTheScreenWhileARepostRunsStillEmptiesTheFormOnceItIsOut(): Unit = runBlocking {
+        val rust = Rust()
+        val send = unknownOutcome(rust)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        rust.post = {
+            entered.complete(Unit)
+            runBlocking { release.await() }
+            HotSendResult(it)
+        }
+        val screen = CoroutineScope(coroutineContext + Job())
+        val repost = screen.launch { withContext(Dispatchers.Default) { send.repostGuarded() } }
+        withTimeout(10_000) { entered.await() }
+        screen.cancel()
+        assertEquals("tb1qdestination", send.draft.destination, "nothing goes before the node answers")
+        release.complete(Unit)
+        repost.join()
+        assertEquals(listOf(txid, txid), rust.posts)
+        assertNull(send.guard)
+        assertEquals(blank, send.form())
+        assertNull(send.lastError)
+        assertEquals(txid, send.repostedTxid, "what 5.1 says when it opens again")
+        assertNull(send.busy)
+    }
+
+    @Test
+    fun aSignedPaymentThatARepostPutOutIsNeverFinishedPostedOrSignedAgain(): Unit = runBlocking {
+        val rust = Rust()
+        val send = unknownOutcome(rust)
+        assertTrue(send.readyToBroadcast(), "before the repost the review could post it")
+        rust.post = { HotSendResult(it) }
+        assertEquals(Repost.Out, send.repostGuarded())
+        val calls = listOf(rust.finishes, rust.signs, rust.posts.size)
+        assertNull(send.payment, "5.2 and the review hold no payment")
+        assertEquals(emptySet(), send.signedFingerprints)
+        assertEquals(emptyMap(), send.signedAt)
+        assertFalse(send.readyToBroadcast())
+        assertFalse(send.broadcast())
+        assertFalse(send.sign(phone(1)) { true })
+        assertEquals(Repost.Failed, send.repostGuarded(), "no guard, so nothing to post")
+        assertEquals(calls, listOf(rust.finishes, rust.signs, rust.posts.size), "none of them reached Rust")
+    }
+
+    @Test
+    fun aNewPaymentGoesOutAfterARepostAndTheRepostsLineGoesAtItsPrepare(): Unit = runBlocking {
+        val file = FakePlainFile()
+        val rust = Rust()
+        val send = unknownOutcome(rust, file)
+        rust.post = { HotSendResult(it) }
+        assertNull(send.repostedTxid)
+        assertEquals(Repost.Out, send.repostGuarded())
+        send.load()
+        assertEquals(txid, send.repostedTxid, "a read of the balance keeps the line")
+        send.draft.destination = "tb1qsomeoneelse"
+        send.draft.setAmountInSats(70_000)
+        assertEquals(txid, send.repostedTxid, "typing keeps the line")
+
+        val nextHex = hex.replace("01" + "00".repeat(8) + "00" + "00000000", "01" + "01" + "00".repeat(7) + "00" + "00000000")
+        val nextTxid = txidOf(nextHex)!!
+        assertNotEquals(txid, nextTxid)
+        rust.draft = { review(nextTxid, payments = listOf(SpendOutput(it, 70_000uL))) }
+        rust.finish = { PreparedSend(it.unsignedTxid, nextHex, it.feeSats, 70_000uL) }
+        assertTrue(send.prepare())
+        assertNull(send.repostedTxid, "5.1 speaks of the earlier payment no more")
+        assertEquals(emptySet(), send.signedFingerprints, "no signature of the earlier payment counts")
+        assertFalse(send.broadcast())
+        assertTrue(send.sign(phone(0)) { true } && send.sign(phone(1)) { true })
+        assertTrue(send.broadcast())
+        assertEquals(listOf(txid, txid, nextTxid), rust.posts)
+        assertEquals("tb1qsomeoneelse" to 70_000uL, rust.prepares.last())
+        assertEquals("", file.text.orEmpty())
+    }
+
+    // The app was closed after the unknown outcome. The new send holds no payment, but the user may have typed the same one again.
+    @Test
+    fun aRepostOfAnEarlierLaunchsPaymentEmptiesAFormTypedMeanwhile() {
+        val guards = PendingPayments(FakePlainFile())
+        assertEquals(Claim.Written, guards.claim(vaultGuardKey(vault), UnconfirmedSend(txid, 10L, hex)))
+        val send = Rust().send(guards)
+        send.load()
+        send.draft.destination = "tb1qdestination"
+        send.draft.setSendAll(600_000)
+        assertEquals(Repost.Out, send.repostGuarded())
+        assertEquals(blank, send.form())
+        assertFalse(send.draft.isSendAll)
+        assertEquals(txid, send.repostedTxid)
+    }
+
+    // A repost that is out drops the payment held, so one that ran while a device signs that payment would throw the signature away.
+    @Test
+    fun aRepostWhileADeviceSignsPostsNothingAndKeepsThePaymentTheDeviceSigns(): Unit = runBlocking {
+        val guards = PendingPayments(FakePlainFile())
+        val rust = Rust()
+        val waiting = CompletableDeferred<Unit>()
+        val confirmed = CompletableDeferred<Unit>()
+        val device = rust.device(1)
+        val answer = device.sign
+        device.sign = { d, psbt, shownTxid ->
+            waiting.complete(Unit)
+            confirmed.await()
+            answer(d, psbt, shownTxid)
+        }
+        rust.inRange = { device }
+        val send = rust.send(guards)
+        send.draft.destination = "tb1qdestination"
+        send.draft.setAmountInSats(600_000)
+        assertTrue(send.prepare())
+        assertEquals(Claim.Written, guards.claim(vaultGuardKey(vault), UnconfirmedSend(txid, 10L, hex)))
+        send.load()
+        assertIs<UnconfirmedSend>(send.guard)
+        val signing = async { send.signOnDevice(jade(1), JADE_FOUND, NO_CODES, NO_STEPS) }
+        waiting.await()
+        assertEquals(Repost.Failed, send.repostGuarded())
+        assertEquals(emptyList(), rust.posts)
+        assertEquals(VaultBusy.Signing(1), send.busy, "the device still holds the send")
+        confirmed.complete(Unit)
+        assertTrue(signing.await())
+        assertEquals(setOf("BBBB0000"), send.signedFingerprints)
+        assertEquals("tb1qdestination", send.draft.destination)
+        assertEquals(Repost.Out, send.repostGuarded(), "free once the device answered")
     }
 
     @Test

@@ -38,6 +38,8 @@ import com.mebit.app.data.KeySigner
 import com.mebit.app.data.KeySourceLabel
 import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.NodeSettings
+import com.mebit.app.data.OTHER_SIGNED_HEX
+import com.mebit.app.data.OTHER_SIGNED_TXID
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.PendingPayments
 import com.mebit.app.data.PUBLIC_ACCOUNTS
@@ -78,8 +80,11 @@ import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.BleException
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
+import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
+import com.mebit.ffi.signer.MobileSignerException
+import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.QuotedSend
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
@@ -95,6 +100,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.LocalResourceReader
 import org.jetbrains.compose.resources.ResourceReader
@@ -261,6 +267,9 @@ class NavHostIosTest {
         }
 
         fun text(tag: String): String = node(tag).config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
+
+        /** What the user typed in [tag]'s field, or what the app put there. */
+        fun typed(tag: String): String = assertNotNull(node(tag).config.getOrNull(SemanticsProperties.EditableText), "$tag is a field").text
 
         /** What a screen reader reads for [tag]'s element: its own texts and its merged children's. */
         fun spoken(tag: String): List<String> =
@@ -1164,9 +1173,8 @@ class NavHostIosTest {
         if (reviewing) review() else send { reviewing = true }
     }
 
-    /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. */
-    private suspend fun sendCases(online: Boolean = true, guard: (guardKey: String) -> String): List<SendCase> {
-        val destination = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
+    /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. [post] is the node's answer to a post, and with one the owner passes every check before it. */
+    private suspend fun sendCases(online: Boolean = true, post: ((txid: String) -> HotSendResult)? = null, guard: (guardKey: String) -> String): List<SendCase> {
         val core = DescribedCore(
             snapshot = { _, n -> if (online) HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) else error("no network") },
             history = { _, _ -> emptyList() },
@@ -1174,10 +1182,12 @@ class NavHostIosTest {
             feeTiers = { error("no network") },
             draft = { _, _, to, sats, _ -> SpendReview("psbt", "d".repeat(64), listOf(SpendOutput(to, assertNotNull(sats))), 69_718uL, 282uL, emptyList(), 2u) },
             describe = { _, _ -> WalletShape(2u, VAULT.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, VAULT.address, 201uL) },
+            postHex = { _, _, txid -> checkNotNull(post) { "nothing is posted here" }(txid) },
         )
+        val owner: suspend () -> Boolean = { post != null }
         val quotes = QuoteCache({ null }, { 0L })
         fun SendDraft.typed() = apply {
-            this.destination = destination
+            destination = PAYEE
             setAmountInSats(10_000L)
         }
         val oneKeyPanel = "การส่งครั้งก่อนยังยืนยันไม่ได้ รอสักครู่ แล้วเปิดหน้าแรกเพื่อตรวจยอดก่อนส่งอีกครั้ง"
@@ -1189,6 +1199,7 @@ class NavHostIosTest {
         val chain = SingleSigWallets(
             phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, payments = phone.wallets.payments, unopened = { phone.wallets.unopened },
             core = core, quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, assertNotNull(sats), 0uL, 141uL) },
+            bumpAtRate = { _, _, _, _, _, _ -> PreparedSend(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX, 2_820uL, 10_000uL) },
         ).chain(oneKey).apply { refresh() }
         val draft = SendDraft().typed()
 
@@ -1201,12 +1212,12 @@ class NavHostIosTest {
 
         return listOf(
             SendCase("a phone key's wallet", phone.guards, oneKey.guardKey, "cta_s4_review", oneKeyPanel, listOf("ยกเลิกรายการนี้"), { takesATap("cta_s5_sign") }) {
-                SendThenReview({ S4SendScreen(chain, draft, quotes, { false }, { false }, it, {}, null, {}) }) {
+                SendThenReview({ S4SendScreen(chain, draft, quotes, owner, { owner() }, it, {}, null, {}) }) {
                     S5ReviewSignScreen(chain, false, draft, quotes, { false }, { false }, { false }, {}, null, {})
                 }
             },
             SendCase("a Jade's wallet", jadeGuards, PUBLIC_JADE_WALLET.guardKey, "cta_s4_review", oneKeyPanel, reviewed = { takesATap("cta_hw_review_sign") }) {
-                SendThenReview({ HardwareSendScreen(jade, jadeDraft, quotes, { false }, it, {}, null, {}) }) {
+                SendThenReview({ HardwareSendScreen(jade, jadeDraft, quotes, owner, it, {}, null, {}) }) {
                     HardwareReviewScreen(jade, jadeDraft, quotes, {}, null, {})
                 }
             },
@@ -1215,7 +1226,7 @@ class NavHostIosTest {
                 "การส่งครั้งก่อนจาก Wallet นี้ยังยืนยันไม่ได้ เปิดรายละเอียด Wallet เพื่อตรวจรายการก่อนส่งอีกครั้ง",
                 reviewed = { "m2_summary" in tags() },
             ) {
-                SendThenReview({ VaultSendScreen(vault, quotes, { false }, it, {}, null, {}) }) {
+                SendThenReview({ VaultSendScreen(vault, quotes, owner, it, {}, null, {}) }) {
                     CollectSignaturesScreen(vault, keySigners(VAULT, emptyList(), emptyList()), emptyList(), quotes, {}, {}, {}, {}, null, {})
                 }
             },
@@ -1334,6 +1345,186 @@ class NavHostIosTest {
             case.guards.failDelete = false
             tap("unconfirmed_clear_confirm")
             goesOnToReview(case, case.name)
+            close()
+        }
+    }
+
+    // Issue #153. The words of a one-key wallet, which a several-key wallet's Send now says too.
+    @Test
+    fun aOneKeyRepostThatIsOutEmptiesSendAndNamesItsTxid(): Unit = runBlocking {
+        for (case in sendCases(post = { HotSendResult(it) }) { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }.dropLast(1)) Screen(content = case.content).run {
+            repostGoesOut(case.name, case.review)
+            close()
+        }
+    }
+
+    @Test
+    fun aOneKeyCancelOrFeeBumpThatIsOutKeepsItsOwnWords(): Unit = runBlocking {
+        suspend fun phoneCase(post: (String) -> HotSendResult, line: (String) -> String) = sendCases(post = post, guard = line).first()
+        Screen(content = phoneCase({ HotSendResult(it) }) { "$it $SIGNED_TXID 1000 $SIGNED_HEX $OTHER_SIGNED_TXID cancel\n" }.content).run {
+            tap("unconfirmed_repost")
+            until("replacement_out")
+            assertEquals("ส่งรายการยกเลิกแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้ · txid ${short(SIGNED_TXID)}", text("replacement_out"))
+            assertFalse("unconfirmed_repost_out" in tags())
+            close()
+        }
+        var refusals = 1
+        val refusedOnce: (String) -> HotSendResult = { if (refusals-- > 0) throw NODE_REFUSED else HotSendResult(it) }
+        Screen(content = phoneCase(refusedOnce) { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }.content).run {
+            tap("unconfirmed_repost")
+            tap("unconfirmed_bump")
+            tap("replacement_confirm")
+            until("replacement_out")
+            assertEquals("ส่งด้วยค่าธรรมเนียมใหม่แล้ว · txid ${short(OTHER_SIGNED_TXID)}", text("replacement_out"))
+            assertFalse("unconfirmed_repost_out" in tags())
+            close()
+        }
+    }
+
+    private fun short(txid: String) = "${txid.take(4)} … ${txid.takeLast(4)}"
+
+    private fun Screen.form(): List<String> = listOf("s4_address", "s4_amount").map { typed(it) }
+
+    /** Taps ส่งรายการเดิมอีกครั้ง on a Send that holds the payment, whose node takes it, and reads what is left. */
+    private suspend fun Screen.repostGoesOut(where: String, review: String) {
+        until("unconfirmed_repost")
+        settle()
+        assertEquals(listOf(PAYEE, "0.0001"), form(), "$where: the payment on the form before")
+        tap("unconfirmed_repost")
+        until("unconfirmed_repost_out")
+        settle()
+        assertEquals("ส่งรายการเดิมออกไปแล้ว · txid ${short(SIGNED_TXID)}", text("unconfirmed_repost_out"), where)
+        assertEquals(listOf("", ""), form(), "$where: the form")
+        for (gone in listOf("send_issue", "m1_error", "unconfirmed_repost")) assertFalse(gone in tags(), "$where: $gone is gone, not ${texts()}")
+        assertFalse(takesATap(review), "$where: ตรวจสอบ waits for a new payment")
+    }
+
+    /** A several-key wallet's send of [PAYEE]'s payment, signed by two keys and posted once with no answer. [post] answers every later post. */
+    private suspend fun unansweredVaultSend(guards: FakePlainFile = FakePlainFile(), post: (String) -> HotSendResult): VaultSend {
+        var first = true
+        fun review(signed: List<String>) = SpendReview(signed.joinToString(","), SIGNED_TXID, listOf(SpendOutput(PAYEE, 10_000uL)), 69_718uL, 282uL, signed, 2u)
+        val send = VaultSend(
+            VAULT, PendingPayments(guards), KeyNetwork.TEST, { NOW }, EmptyCoroutineContext,
+            DescribedCore(
+                snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
+                feeTiers = { error("no network") },
+                draft = { _, _, _, _, _ -> review(emptyList()) },
+                signWithWords = { _, _, psbt, _, words, _ -> review(psbt.split(",").filter { it.isNotEmpty() } + words.single()) },
+                finish = { _, _, _, _ -> PreparedSend(SIGNED_TXID, SIGNED_HEX, 282uL, 10_000uL) },
+                postHex = { _, _, txid ->
+                    if (first) {
+                        first = false
+                        throw MobileSignerException.BroadcastUnknown(txid)
+                    }
+                    post(txid)
+                },
+                describe = { _, _ -> WalletShape(2u, VAULT.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, VAULT.address, 201uL) },
+            ),
+        )
+        send.draft.destination = PAYEE
+        send.draft.setAmountInSats(10_000L)
+        assertTrue(send.prepare())
+        for (key in 0..1) assertTrue(send.sign(KeySigner.Phone(key, listOf(VAULT.keyFingerprints[key].lowercase()), "")) { true })
+        assertFalse(send.broadcast(), "the first post gets no answer")
+        return send
+    }
+
+    // Issue #153, from the unknown outcome to the next payment on the same open screen.
+    @Test
+    fun aSeveralKeyRepostThatIsOutEmptiesSendAndSaysSoUntilTheNextPayment(): Unit = runBlocking {
+        val send = unansweredVaultSend { HotSendResult(it) }
+        val quotes = QuoteCache({ null }, { 0L })
+        var reviewed = 0
+        Screen { VaultSendScreen(send, quotes, { true }, { reviewed++ }, {}, null, {}) }.run {
+            until("unconfirmed_repost")
+            settle()
+            assertEquals("ยังไม่ทราบว่าการส่งออกไปแล้วหรือยัง อย่าส่งซ้ำ", text("m1_error"), "before")
+            assertFalse("unconfirmed_repost_out" in tags(), "before")
+            repostGoesOut("a several-key wallet", "cta_m1_review")
+
+            type("s4_address", ADDRESS)
+            type("s4_amount", "0.0002")
+            settle()
+            assertTrue("unconfirmed_repost_out" in tags(), "the line stays while the next payment is typed")
+            send.draft.destination = PAYEE // the one address the fake core pays
+            settle()
+            tap("cta_m1_review")
+            settle()
+            assertEquals(1, reviewed, "a new payment starts")
+            for (gone in listOf("unconfirmed_repost_out", "m1_error")) assertFalse(gone in tags(), "$gone: ${texts()}")
+            close()
+        }
+    }
+
+    @Test
+    fun aSeveralKeyRepostThatIsNotOutKeepsTheFormAndTheUnknownLine(): Unit = runBlocking {
+        val ends = mapOf<String, (String) -> HotSendResult>(
+            "unconfirmed_repost_unknown" to { throw MobileSignerException.BroadcastUnknown(it) },
+            "unconfirmed_repost_refused" to { throw NODE_REFUSED },
+            "unconfirmed_repost_failed" to { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: no such network") },
+        )
+        for ((note, post) in ends) {
+            val send = unansweredVaultSend(post = post)
+            val quotes = QuoteCache({ null }, { 0L })
+            Screen { VaultSendScreen(send, quotes, { true }, {}, {}, null, {}) }.run {
+                tap("unconfirmed_repost")
+                until(note)
+                settle()
+                assertEquals(listOf(PAYEE, "0.0001"), form(), note)
+                assertEquals("ยังไม่ทราบว่าการส่งออกไปแล้วหรือยัง อย่าส่งซ้ำ", text("m1_error"), note)
+                assertTrue("send_issue" in tags() && takesATap("unconfirmed_repost"), "$note: the guard and its retry stay")
+                assertFalse("unconfirmed_repost_out" in tags(), note)
+                assertFalse(takesATap("cta_m1_review"), note)
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aSeveralKeySendLeftWhileItsRepostRunsOpensEmptyOnceThePaymentIsOut(): Unit = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val send = unansweredVaultSend {
+            entered.complete(Unit)
+            runBlocking { release.await() }
+            HotSendResult(it)
+        }
+        val quotes = QuoteCache({ null }, { 0L })
+        var open by mutableStateOf(true)
+        Screen { if (open) VaultSendScreen(send, quotes, { true }, {}, {}, null, {}) }.run {
+            tap("unconfirmed_repost")
+            while (!entered.isCompleted) frame()
+            settle()
+            assertEquals(listOf(PAYEE, "0.0001"), form(), "the node has not answered")
+            open = false
+            settle()
+            assertFalse("s4_address" in tags(), "the screen is gone")
+            release.complete(Unit)
+            withTimeout(10.seconds) { while (send.busy != null) delay(1) }
+            open = true
+            until("unconfirmed_repost_out")
+            settle()
+            assertEquals(listOf("", ""), form())
+            for (gone in listOf("send_issue", "m1_error")) assertFalse(gone in tags(), "$gone: ${texts()}")
+            close()
+        }
+    }
+
+    // The guard file's last line leaves with the file, so a guard the phone cannot drop is a delete that fails.
+    @Test
+    fun aSeveralKeyRepostThatIsOutEmptiesSendEvenWhenThePhoneCannotDropTheGuard(): Unit = runBlocking {
+        val guards = FakePlainFile()
+        val send = unansweredVaultSend(guards) { HotSendResult(it) }
+        guards.failDelete = true
+        val quotes = QuoteCache({ null }, { 0L })
+        Screen { VaultSendScreen(send, quotes, { true }, {}, {}, null, {}) }.run {
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_out")
+            settle()
+            assertEquals(listOf("", ""), form())
+            assertFalse("m1_error" in tags(), texts().toString())
+            assertTrue("send_issue" in tags(), "the guard still on the phone still stops a payment")
+            assertFalse(takesATap("cta_m1_review"))
             close()
         }
     }
@@ -2018,6 +2209,11 @@ private const val KEYBOARD = 302
 
 /** A good testnet address, which is a wrong one without its last letter. */
 private const val ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+
+/** The payee of the payments typed on Send, the public Taproot account's first address. */
+private val PAYEE = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
+
+private val NODE_REFUSED = MobileSignerException.InvalidPsbtJson("invalid PSBT json: esplora post: bad-txns-inputs-missingorspent")
 
 /** The phone clock of a device's or a several-key wallet's send. */
 private const val NOW = 1_790_000_000L
