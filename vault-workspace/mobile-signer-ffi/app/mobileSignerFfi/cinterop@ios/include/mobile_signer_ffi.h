@@ -296,6 +296,8 @@ RustBuffer uniffi_mobile_signer_ffi_fn_func_wallet_history(RustBuffer descriptor
 );
 RustBuffer uniffi_mobile_signer_ffi_fn_func_wallet_last_receive_address(RustBuffer descriptor, RustBuffer network, UniffiRustCallStatus *_Nonnull out_status
 );
+int8_t uniffi_mobile_signer_ffi_fn_func_wallet_owns_address(RustBuffer descriptor, RustBuffer network, RustBuffer address, UniffiRustCallStatus *_Nonnull out_status
+);
 RustBuffer uniffi_mobile_signer_ffi_fn_func_wallet_qr_parts(RustBuffer text, UniffiRustCallStatus *_Nonnull out_status
 );
 RustBuffer uniffi_mobile_signer_ffi_fn_func_wallet_review(RustBuffer descriptor, RustBuffer network, RustBuffer psbt, UniffiRustCallStatus *_Nonnull out_status
@@ -539,6 +541,9 @@ int16_t uniffi_mobile_signer_ffi_checksum_func_wallet_history(void
     
 );
 int16_t uniffi_mobile_signer_ffi_checksum_func_wallet_last_receive_address(void
+    
+);
+int16_t uniffi_mobile_signer_ffi_checksum_func_wallet_owns_address(void
     
 );
 int16_t uniffi_mobile_signer_ffi_checksum_func_wallet_qr_parts(void

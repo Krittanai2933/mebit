@@ -368,7 +368,7 @@ class PhoneSingleSigChain internal constructor(
         try {
             val amountSats = request.amountSats.toULong().takeUnless { request.sendAll }
             val quoted = quoteSend(k.words, k.passphrase, network, wallet.addressType, request.destination, amountSats, request.rateSatVb.toULong())
-            QuoteLoad.Quoted(SendQuote(request, quoted))
+            QuoteLoad.Quoted(SendQuote(request, quoted, core.toSelf(wallet.descriptor, network, request.destination)))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

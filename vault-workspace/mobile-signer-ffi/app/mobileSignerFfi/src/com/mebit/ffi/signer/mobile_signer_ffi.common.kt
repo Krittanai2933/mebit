@@ -1953,6 +1953,13 @@ public expect fun `walletHistory`(`descriptor`: kotlin.String, `network`: KeyNet
 public expect fun `walletLastReceiveAddress`(`descriptor`: kotlin.String, `network`: KeyNetwork): kotlin.String
 
 /**
+ * True when `address` is one of the wallet `descriptor` describes, as far as `own_addresses` reaches, with no request. A
+ * payment to such an address leaves only its fee. False for text that is no address of `network`.
+ */
+@Throws(MobileSignerException::class)
+public expect fun `walletOwnsAddress`(`descriptor`: kotlin.String, `network`: KeyNetwork, `address`: kotlin.String): kotlin.Boolean
+
+/**
  * The text as `ur:bytes` parts, uppercased so a QR uses its alphanumeric mode. Only the plain
  * fragments `1..=N` come back, so a screen that cycles them shows an exact "x / N". A text that
  * fits one fragment is one single-part UR.

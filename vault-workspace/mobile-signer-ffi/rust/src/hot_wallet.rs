@@ -1543,6 +1543,32 @@ pub fn is_valid_address(address: String, network: KeyNetwork) -> bool {
     Address::from_str(&address).is_ok_and(|a| a.require_network(network_of(network)).is_ok())
 }
 
+/// True when `address` is one of the wallet `descriptor` describes, as far as `own_addresses` reaches, with no request. A
+/// payment to such an address leaves only its fee. False for text that is no address of `network`.
+#[uniffi::export]
+pub fn wallet_owns_address(
+    descriptor: String,
+    network: KeyNetwork,
+    address: String,
+) -> Result<bool, MobileSignerError> {
+    check_network(network)?;
+    let wallet = Described::parse_on(&descriptor, network)?;
+    owns(&wallet, network, &address, &SCAN_STORE)
+}
+
+fn owns(
+    wallet: &dyn AddressSource,
+    network: KeyNetwork,
+    address: &str,
+    store: &ScanStore,
+) -> Result<bool, MobileSignerError> {
+    let parsed = Address::from_str(address).and_then(|a| a.require_network(network_of(network)));
+    match parsed {
+        Ok(address) => Ok(own_addresses(wallet, store)?.contains_key(&address.to_string())),
+        Err(_) => Ok(false),
+    }
+}
+
 /// A signed payment that has not been posted anywhere.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PreparedSend {

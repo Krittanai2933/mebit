@@ -140,7 +140,7 @@ fun S5ReviewSignScreen(
             is QuoteLoad.Failed -> "—"
             is QuoteLoad.Quoted -> realFeeText(state.quote.feeSats, quote)
         },
-        totalSats = shown?.totalSats,
+        leavingSats = shown?.leavingSats,
         balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown },
         quote = quote,
         bottom = {
@@ -211,7 +211,7 @@ fun S5ReviewSignScreen(
 
 /**
  * Penpot 4.5's page, which S5 and a several-key wallet's review draw alike: the header, the navy card of what leaves and where to, and the
- * rows จาก, ค่าธรรมเนียม, หักจากกระเป๋ารวม ([totalSats]) and คงเหลือ ([keptText] of [balanceSats]), a dash while unknown, over [bottom],
+ * rows จาก, ค่าธรรมเนียม, หักจากกระเป๋ารวม ([leavingSats]) and คงเหลือ ([keptText] of [balanceSats]), a dash while unknown, over [bottom],
  * with [content] under the rows. The tags are S5's on both screens, which their screen tags tell apart.
  */
 @Composable
@@ -225,7 +225,7 @@ internal fun ReviewPage(
     destination: String,
     from: String,
     fee: String,
-    totalSats: Long?,
+    leavingSats: Long?,
     balanceSats: Long?,
     quote: FiatQuote?,
     bottom: @Composable ColumnScope.() -> Unit,
@@ -251,9 +251,9 @@ internal fun ReviewPage(
             ReviewDivider()
             ReviewRow("ค่าธรรมเนียม", fee)
             ReviewDivider()
-            ReviewRow("หักจากกระเป๋ารวม", totalSats?.let { amountText(it, LocalBtcUnit.current) } ?: "—", bold = true)
+            ReviewRow("หักจากกระเป๋ารวม", leavingSats?.let { amountText(it, LocalBtcUnit.current) } ?: "—", bold = true)
             ReviewDivider()
-            ReviewRow("คงเหลือ", keptText(balanceSats, totalSats, LocalBtcUnit.current))
+            ReviewRow("คงเหลือ", keptText(balanceSats, leavingSats, LocalBtcUnit.current))
         }
         content()
     }

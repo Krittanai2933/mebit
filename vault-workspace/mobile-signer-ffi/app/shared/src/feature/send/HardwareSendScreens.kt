@@ -16,6 +16,7 @@ import com.mebit.app.data.DescribedWallet
 import com.mebit.app.data.DevicePayment
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SendDraft
+import com.mebit.app.data.leavingSats
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.feature.vault.deviceWord
 import com.mebit.app.ui.components.BottomActions
@@ -53,7 +54,8 @@ fun HardwareReviewScreen(
         wallet.draft(request.destination, if (request.sendAll) null else request.amountSats, request.rateSatVb)
         drafting = false
     }
-    val review = wallet.payment?.review
+    val payment = wallet.payment
+    val review = payment?.review
     // The draft Review built goes with it, so a Sign it never reached cannot sign it later.
     val leave = onBack?.let { back ->
         {
@@ -72,7 +74,7 @@ fun HardwareReviewScreen(
         destination = draft.destination,
         from = wallet.wallet.name,
         fee = if (drafting) "กำลังคำนวณ…" else review?.let { realFeeText(it.feeSats.toLong(), quote) } ?: "—",
-        totalSats = review?.let { it.paidSats() + it.feeSats.toLong() },
+        leavingSats = payment?.let { leavingSats(it.review.paidSats(), it.review.feeSats.toLong(), it.toSelf) },
         balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown },
         quote = quote,
         bottom = {
