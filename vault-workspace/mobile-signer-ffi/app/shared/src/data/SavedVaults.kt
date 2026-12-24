@@ -649,6 +649,13 @@ internal fun vaultsNoticeText(health: VaultsHealth): String? = when (health) {
     VaultsHealth.Newer -> "Wallet และกุญแจถูกบันทึกโดยแอปเวอร์ชันใหม่กว่า อัปเดตแอปเพื่อดูรายการ"
 }
 
+/** Why [vaults] did not save a several-key wallet. A book Android cannot decrypt is not [SavedVaults.judged] while its health is still Ok. No Penpot board has it. */
+internal fun walletNotSavedText(vaults: SavedVaults): String = when {
+    vaults.health == VaultsHealth.Newer -> "บันทึก Wallet นี้ไม่ได้ เพราะรายการ Wallet ในเครื่องมาจากแอปเวอร์ชันใหม่กว่า อัปเดตแอปแล้วลองอีกครั้ง"
+    !vaults.judged -> "บันทึก Wallet นี้ไม่ได้ เพราะอ่านรายการ Wallet เดิมในเครื่องไม่ได้ รายการเดิมไม่ถูกเขียนทับ"
+    else -> "บันทึก Wallet นี้ไม่สำเร็จ ลองอีกครั้ง"
+}
+
 /** One line, or nothing while the book is Ok. */
 @Composable
 internal fun VaultsNotice(vaults: SavedVaults) {
