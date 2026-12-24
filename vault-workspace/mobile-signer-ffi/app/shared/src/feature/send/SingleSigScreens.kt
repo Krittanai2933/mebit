@@ -116,8 +116,9 @@ fun S5ReviewSignScreen(
     // Review signs only what it quoted, so no quote, no Sign.
     val shown = (load as? QuoteLoad.Quoted)?.quote
     val question = shown?.let { wallet.heldQuestion(it) }
-    val amountSats = repost.sentBump?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
-    val feeSats = repost.sentBump?.feeSats?.toLong() ?: shown?.feeSats
+    val signed = repost.figures(wallet.unconfirmedSend)
+    val amountSats = signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
+    val feeSats = signed?.feeSats?.toLong() ?: shown?.feeSats
 
     fun attemptTo(step: suspend () -> Boolean) {
         if (!attempt.begin()) return
@@ -135,7 +136,7 @@ fun S5ReviewSignScreen(
         onOpenCatalog = onOpenCatalog,
         amountSats = amountSats,
         sendAll = request.sendAll,
-        estimate = request.sendAll && shown == null && repost.sentBump == null,
+        estimate = request.sendAll && shown == null && signed == null,
         destination = request.destination,
         from = wallet.wallet.name,
         fee = feeSats?.let { realFeeText(it, quote) } ?: if (load == QuoteLoad.Loading) "กำลังคำนวณ…" else "—",
@@ -158,6 +159,7 @@ fun S5ReviewSignScreen(
                             val r = quoted.request
                             notSigned = !wallet.prepare(r.amountSats, r.rateSatVb, r.destination, sendAll = r.sendAll)
                             if (notSigned) return@attemptTo false
+                            wallet.heldSend?.let { repost.keep(it.prepared) }
                             if (wallet.heldQuestion(quoted) != null) return@attemptTo false
                             if (wallet.heldSend == null) return@attemptTo true
                             failed = !wallet.post()

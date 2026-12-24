@@ -449,11 +449,18 @@ internal class RepostAttempt {
     var sent: SendRequest? by mutableStateOf(null)
         private set
 
-    /** The last fee bump posted here. It may go out only on a later repost of its bytes. */
-    private var bump: PreparedSend? by mutableStateOf(null)
+    /** What Review shows for each txid, the payment signed here under it or, for a cancel, the payment that it takes back. */
+    private val figuresByTxid = mutableMapOf<String, PreparedSend>()
 
-    /** The fee bump that is out, by its own post or by a repost, or null. It paid its own fee, and maybe less than the draft. */
-    val sentBump: PreparedSend? get() = bump?.takeIf { it.txid == outTxid || replaced?.outcome == Repost.Out && replaced?.txid == it.txid }
+    fun keep(payment: PreparedSend) {
+        figuresByTxid[payment.txid] = payment
+    }
+
+    /** The figures of the payment that waits as [guard], or else of the one a post here put out. Null when it was not signed here. */
+    fun figures(guard: Unsettled?): PreparedSend? {
+        val txid = (guard as? UnconfirmedSend)?.txid ?: outTxid ?: replaced?.takeIf { it.outcome == Repost.Out }?.txid
+        return txid?.let { figuresByTxid[it] }
+    }
 
     /** The txid of the payment a repost on this screen put out, or null. */
     val outTxid: String? get() = done?.takeIf { it.outcome == Repost.Out }?.txid
@@ -500,9 +507,10 @@ internal class RepostAttempt {
     fun postReplacement(scope: CoroutineScope, held: HeldReplacement, draft: SendDraft, post: suspend () -> Repost): Job = scope.launch {
         if (running) return@launch
         step = Step.Post(held.kind)
+        val figures = if (held.kind == Replacement.Cancel) figuresByTxid[held.replaces.txid] else held.prepared
+        if (figures != null) figuresByTxid[held.prepared.txid] = figures
         try {
             val outcome = withContext(Dispatchers.Default) { postDropping(draft, post) }
-            if (held.kind == Replacement.FeeBump) bump = held.prepared
             replaced = Replaced(held.kind, held.replaces.txid, held.prepared.txid, outcome)
         } finally {
             step = null
