@@ -396,10 +396,19 @@ internal fun RepostedNote(repost: RepostAttempt, wallet: HomeSource) {
         replaced != null -> Triple(replaced.kind.copy.out, replaced.txid, "replacement_out")
         repost.outTxid == null -> return
         repost.outTxid == waiting -> Triple(CANCEL_COPY.out, waiting, "replacement_out")
-        else -> Triple("ส่งรายการเดิมออกไปแล้ว", repost.outTxid, "unconfirmed_repost_out")
+        else -> return RepostOutNote(repost.outTxid.orEmpty())
     }
+    OutNote(line, txid.orEmpty(), tag)
+}
+
+/** What a screen shows once a repost on it put the payment [txid] out. */
+@Composable
+internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการเดิมออกไปแล้ว", txid, "unconfirmed_repost_out")
+
+@Composable
+private fun OutNote(line: String, txid: String, tag: String) {
     Spacer(modifier = Modifier.height(12.dp))
-    Text("$line · txid ${shorten(txid.orEmpty(), "…")}", color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
+    Text("$line · txid ${shorten(txid, "…")}", color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
 }
 
 /** How one repost on a screen ended, with the [txid] of the guard it posted again. */

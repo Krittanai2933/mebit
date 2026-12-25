@@ -135,8 +135,69 @@ class KeychainMappingTest {
 
     @Test
     fun anyOtherReadStatusIsOther() {
-        listOf(errSecMissingEntitlement, errSecNotAvailable, errSecParam, errSecDuplicateItem).forEach { status ->
+        listOf(errSecMissingEntitlement, errSecParam, errSecDuplicateItem).forEach { status ->
             assertEquals("Unavailable(Other)", name(readOutcome(status, null, ANY_VERSION)), "status $status")
+        }
+    }
+
+    // iPhone 15, iOS 27.0.1, 24 Dec 2026: what a read answers after its owner check for an item saved before the passcode was removed.
+    @Test
+    fun aReadOfAnItemThatDiedWithThePasscodeIsKeyGone() {
+        assertEquals("KeyGone", name(readOutcome(errSecNotAvailable, null, ANY_VERSION)))
+        // Beside a copy that opens, that copy is the wallet, and beside an empty slot the place is dead and not free.
+        val copy = ReadResult.Bytes(byteArrayOf(1, 2, 3), ANY_VERSION)
+        for ((dead, other) in listOf(Slot.A to Slot.B, Slot.B to Slot.A)) {
+            assertSame(copy, slotsOutcome(mapOf(dead to ReadResult.KeyGone, other to copy), ::noDateRead), "dead in $dead")
+            assertEquals("KeyGone", name(slotsOutcome(mapOf(dead to ReadResult.KeyGone, other to ReadResult.NotFound), ::noDateRead)), "dead in $dead alone")
+        }
+    }
+
+    @Test
+    fun anAccountThatOpensMakesTheStorePresentWhateverIsDeadBesideIt() {
+        for (opens in listOf(errSecInteractionNotAllowed, errSecSuccess)) {
+            for (beside in listOf(errSecNotAvailable, errSecItemNotFound, errSecParam)) {
+                for (statuses in listOf(listOf(opens, beside), listOf(beside, opens), listOf(beside, beside, opens, beside))) {
+                    assertEquals("Present", name(namedProbeOutcome(statuses, passcodeSet = true, unlocked = true)), "$statuses")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun onlyDeadAccountsAreKeyGoneAndNoAccountIsEmpty() {
+        val none = List(20) { errSecItemNotFound }
+        assertEquals("Empty", name(namedProbeOutcome(none, passcodeSet = true, unlocked = true)))
+        for (at in none.indices) {
+            assertEquals("KeyGone", name(namedProbeOutcome(none.toMutableList().also { it[at] = errSecNotAvailable }, passcodeSet = true, unlocked = true)), "dead at $at")
+        }
+    }
+
+    // A real dead item sits beside a slot that answers it is empty. When no account says so, the Keychain itself may be out.
+    @Test
+    fun aKeychainWhereNoAccountAnswersIsTryLaterAndNeverOffersToErase() {
+        for (accounts in 1..20) {
+            assertEquals("Unavailable(TryLater)", name(namedProbeOutcome(List(accounts) { errSecNotAvailable }, passcodeSet = true, unlocked = true)), "$accounts accounts")
+        }
+        assertEquals("Unavailable(TryLater)", name(slotsOutcome(mapOf(Slot.A to ReadResult.KeyGone, Slot.B to ReadResult.KeyGone), ::noDateRead)))
+        assertEquals(VaultsProbe.Unavailable(Why.TryLater), vaultsProbeOutcome(listOf(errSecNotAvailable, errSecNotAvailable), passcodeSet = true, unlocked = true))
+    }
+
+    @Test
+    fun aPhoneThatIsLockedOrHasNoPasscodeProvesNothingAboutItsAccounts() {
+        val all = listOf(errSecSuccess, errSecInteractionNotAllowed, errSecNotAvailable, errSecItemNotFound, errSecParam)
+        for (a in all) for (b in all) everyPhone { passcodeSet, unlocked ->
+            if (passcodeSet && unlocked) return@everyPhone
+            assertEquals("Unavailable(TryLater)", name(namedProbeOutcome(listOf(a, b), passcodeSet, unlocked)), "$a $b passcode $passcodeSet unlocked $unlocked")
+        }
+    }
+
+    @Test
+    fun anAccountWithAnUnknownStatusIsNeverCalledDeadOrMissing() {
+        for (unknown in listOf(errSecMissingEntitlement, errSecParam, errSecAuthFailed)) {
+            for (beside in listOf(errSecNotAvailable, errSecItemNotFound)) {
+                assertEquals("Unavailable(TryLater)", name(namedProbeOutcome(listOf(beside, unknown), passcodeSet = true, unlocked = true)), "$unknown beside $beside")
+                assertEquals("Unavailable(TryLater)", name(namedProbeOutcome(listOf(unknown, beside), passcodeSet = true, unlocked = true)), "$unknown beside $beside")
+            }
         }
     }
 
@@ -336,6 +397,82 @@ class KeychainMappingTest {
     }
 
     @Test
+    fun aReplaceOverDeadCopiesLeavesTheNewCopyAlone() {
+        // Dead copies: slot, the slot this run knows as the newest, and where the new copy lands. Both are dead when an earlier delete failed.
+        val cases = listOf(
+            Triple(setOf(Slot.A), null, Slot.B),
+            Triple(setOf(Slot.A), Slot.A, Slot.B),
+            Triple(setOf(Slot.B), null, Slot.A),
+            Triple(setOf(Slot.B), Slot.B, Slot.A),
+            Triple(setOf(Slot.A, Slot.B), Slot.A, Slot.B),
+            Triple(setOf(Slot.A, Slot.B), Slot.B, Slot.A),
+        )
+        for ((dead, newest, lands) in cases) {
+            val case = "dead $dead, newest $newest"
+            val place = CycledSlots(dead.associateWith { Copy.Dead })
+            assertEquals(errSecSuccess, place.replace(newest), case)
+            assertEquals(mapOf(lands to Copy.New), place.held, case)
+            assertEquals(lands, place.lastAdded, case)
+        }
+    }
+
+    @Test
+    fun aReplaceBesideADeadCopyFreesItAndThenTheOlderOne() {
+        // The older copy opens and the other slot is dead, as when the delete of a dead copy failed in this run.
+        for (good in Slot.entries) {
+            val place = CycledSlots(mapOf(good to Copy.Old, good.other to Copy.Dead))
+            assertEquals(errSecSuccess, place.replace(newest = good), "good in $good")
+            assertEquals(mapOf(good.other to Copy.New), place.held, "good in $good")
+        }
+    }
+
+    // The read of the place tells the Replace which copy is the newest. Without that it refuses, whichever copies are dead.
+    @Test
+    fun aReplaceThatDoesNotKnowTheNewestCopyDeletesNothing() {
+        for (start in listOf(mapOf(Slot.A to Copy.Dead, Slot.B to Copy.Old), mapOf(Slot.A to Copy.Old, Slot.B to Copy.Dead), mapOf(Slot.A to Copy.Dead, Slot.B to Copy.Dead))) {
+            val place = CycledSlots(start)
+            assertEquals(errSecDuplicateItem, place.replace(newest = null), "$start")
+            assertEquals(start, place.held, "$start")
+        }
+    }
+
+    /** Every phone a Replace can meet: each slot empty, dead or good, whatever this run knows, with each add and delete that can fail failing. */
+    @Test
+    fun noReplaceEverLosesTheOnlyCopyThatOpens() {
+        val answers = listOf(null, errSecNotAvailable, errSecInteractionNotAllowed, errSecParam)
+        val slots = listOf(null, Copy.Dead, Copy.Old)
+        var runs = 0
+        for (a in slots) for (b in slots) for (newest in listOf(null, Slot.A, Slot.B)) for (failA in answers) for (failB in answers) for (failDelete in listOf(false, true)) for (failNote in listOf(false, true)) {
+            if (a == Copy.Old && b == Copy.Old) continue // which of two good copies is the older is NewestCopyTest's
+            val start = listOfNotNull(a?.let { Slot.A to it }, b?.let { Slot.B to it }).toMap()
+            if (newest != null && start[newest] != Copy.Old && Copy.Old in start.values) continue // this run never takes a dead copy for the newest while one opens
+            val place = CycledSlots(start, listOfNotNull(failA?.let { Slot.A to it }, failB?.let { Slot.B to it }).toMap(), failDelete, failNote)
+            val case = "start $start, newest $newest, add A $failA, add B $failB, failDelete $failDelete, failNote $failNote"
+            val status = place.replace(newest)
+            runs++
+            if (status == errSecSuccess) {
+                assertTrue(Copy.New in place.held.values, "$case: answered saved and is not there")
+                val slot = place.held.entries.first { it.value == Copy.New }.key
+                assertTrue(slot.other !in place.held || place.noted == slot, "$case: the older copy is left and nothing says which is newer")
+            } else if (Copy.Old in start.values) {
+                assertTrue(place.held.values.any { it != Copy.Dead }, "$case: answered $status and no copy opens any more")
+            }
+        }
+        assertTrue(runs > 500, "only $runs phones")
+    }
+
+    @Test
+    fun aGenericFailureOfBothAddsNeverDeletesTheNewestCopy() {
+        // Without a passcode, or while the Keychain is out, every add answers as an add over a dead copy does.
+        for (good in Slot.entries) for (newest in listOf(null, good)) {
+            val place = CycledSlots(mapOf(good to Copy.Old), Slot.entries.associateWith { errSecNotAvailable })
+            assertNotEquals(errSecSuccess, place.replace(newest), "good in $good, newest $newest")
+            assertEquals(mapOf(good to Copy.Old), place.held, "good in $good, newest $newest")
+            assertNull(place.lastAdded)
+        }
+    }
+
+    @Test
     fun anAddThatSucceedsIsNotRefusedUnderEitherKind() {
         MODES.forEach { mode -> assertNull(writeRefusal(errSecSuccess, mode, passcodeSet = true), "$mode") }
     }
@@ -473,11 +610,41 @@ class KeychainMappingTest {
     }
 
     @Test
-    fun vaultsProbeWithTransientErrorsOrEmptyStatusesIsUnavailableTryLater() {
-        val cases = listOf(
-            listOf(errSecNotAvailable, errSecNotAvailable),
+    fun vaultsProbeWithOnlyDeadCopiesIsKeyGoneOnAnUnlockedPhoneAndTryLaterOnALockedOne() {
+        listOf(
             listOf(errSecItemNotFound, errSecNotAvailable),
             listOf(errSecNotAvailable, errSecItemNotFound),
+        ).forEach { statuses ->
+            assertEquals(VaultsProbe.KeyGone, vaultsProbeOutcome(statuses, passcodeSet = true, unlocked = true), "$statuses")
+            assertEquals(VaultsProbe.Unavailable(Why.TryLater), vaultsProbeOutcome(statuses, passcodeSet = true, unlocked = false), "locked, $statuses")
+        }
+    }
+
+    /** The two copies and the account nothing is saved under, on an unlocked phone, on a locked one, and with the passcode off. */
+    @Test
+    fun theAccountNothingIsSavedUnderTellsDeadCopiesFromAKeychainThatIsOut() {
+        val none = errSecItemNotFound
+        val good = errSecInteractionNotAllowed
+        val dead = errSecNotAvailable
+        val tryLater = VaultsProbe.Unavailable(Why.TryLater)
+        fun check(name: String, copies: List<List<Int>>, third: Int, unlocked: VaultsProbe, locked: VaultsProbe) = copies.forEach { two ->
+            assertEquals(unlocked, vaultsProbeOutcome(two + third, passcodeSet = true, unlocked = true), "$name, $two")
+            assertEquals(locked, vaultsProbeOutcome(two + third, passcodeSet = true, unlocked = false), "$name, $two, locked")
+            for (open in listOf(true, false)) assertEquals(VaultsProbe.Unavailable(Why.NoScreenLock), vaultsProbeOutcome(two + third, passcodeSet = false, unlocked = open), "$name, $two, no passcode")
+        }
+        check("healthy", listOf(listOf(good, none), listOf(none, good), listOf(good, good)), none, VaultsProbe.Present, tryLater)
+        check("a good copy beside a dead one", listOf(listOf(good, dead), listOf(dead, good)), none, VaultsProbe.Present, tryLater)
+        check("nothing saved", listOf(listOf(none, none)), none, VaultsProbe.Empty, VaultsProbe.Empty)
+        check("one dead", listOf(listOf(dead, none), listOf(none, dead)), none, VaultsProbe.KeyGone, tryLater)
+        check("both dead", listOf(listOf(dead, dead)), none, VaultsProbe.KeyGone, tryLater)
+        check("a Keychain that is out", listOf(listOf(dead, dead)), dead, tryLater, tryLater)
+        check("an error on the third", listOf(listOf(dead, dead), listOf(dead, none), listOf(none, none)), errSecParam, tryLater, tryLater)
+    }
+
+    @Test
+    fun vaultsProbeWithTransientErrorsOrEmptyStatusesIsUnavailableTryLater() {
+        val cases = listOf(
+            listOf(errSecMissingEntitlement, errSecNotAvailable),
             listOf(errSecMissingEntitlement, errSecItemNotFound),
             listOf(errSecParam, errSecItemNotFound),
             listOf(errSecAuthFailed, errSecItemNotFound),
@@ -511,6 +678,49 @@ private class FakeSlots(vararg start: Slot) {
     private fun delete(slot: Slot) {
         deleted += slot
         held -= slot
+    }
+}
+
+/** What a slot of [CycledSlots] holds. */
+private enum class Copy {
+    /** The class key went with the passcode: it never opens again. */
+    Dead,
+
+    /** The copy that opens and that a Replace is to follow. */
+    Old,
+    New,
+}
+
+/**
+ * One place's two slots for [replaceInFreeSlot] on an iPhone whose passcode was cycled, by what the phone answered on 24 Dec 2026: an add over
+ * a dead copy answers errSecNotAvailable, over one that opens errSecDuplicateItem, and a delete works on both. [failAdd] scripts an add's
+ * status instead, and with [failDelete] no delete works.
+ */
+private class CycledSlots(start: Map<Slot, Copy>, private val failAdd: Map<Slot, Int> = emptyMap(), private val failDelete: Boolean = false, private val failNote: Boolean = false) {
+    val held = start.toMutableMap()
+    var noted: Slot? = null
+        private set
+    var lastAdded: Slot? = null
+        private set
+
+    fun replace(newest: Slot?): Int = replaceInFreeSlot(newest, ::add, ::delete, added = { lastAdded = it }, note = ::note)
+
+    private fun add(slot: Slot): Int = failAdd[slot] ?: when (held[slot]) {
+        Copy.Dead -> errSecNotAvailable
+        Copy.Old, Copy.New -> errSecDuplicateItem
+        null -> errSecSuccess.also { held[slot] = Copy.New }
+    }
+
+    private fun delete(slot: Slot): Int = when {
+        failDelete -> errSecParam
+        held.remove(slot) == null -> errSecItemNotFound
+        else -> errSecSuccess
+    }
+
+    private fun note(slot: Slot?): Boolean {
+        if (failNote) return false
+        noted = slot
+        return true
     }
 }
 

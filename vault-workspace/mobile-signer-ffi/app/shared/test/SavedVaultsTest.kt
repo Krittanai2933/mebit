@@ -2,6 +2,7 @@ package com.mebit.app.data
 
 import com.mebit.app.EraseResult
 import com.mebit.app.Place
+import com.mebit.app.VaultsProbe
 import com.mebit.app.VaultsStorage
 import com.mebit.app.Why
 import com.mebit.app.WriteMode
@@ -72,6 +73,21 @@ class SavedVaultsTest {
         assertEquals("not a book", storage.text)
         assertEquals(0, storage.writes)
         assertEquals(0, storage.deletes)
+    }
+
+    @Test
+    fun noTryIsOwedOnceTheLastOwnerIsGone() {
+        var owner: String? = TEST_CHECK
+        val storage = FakeVaultsStorage()
+        val vaults = SavedVaults(storage, KeyNetwork.TEST, owners = one { owner }, deriveAddress = FAKE_DERIVE)
+        vaults.sync()
+        vaults.edit(added(JADE))
+        storage.cannotAnswer = Why.TryLater
+        vaults.sync()
+        assertTrue(vaults.savePending)
+        owner = null
+        vaults.sync()
+        assertFalse(vaults.savePending)
     }
 
     @Test
@@ -251,10 +267,14 @@ class SavedVaultsTest {
         val storage = FakeVaultsStorage()
         create(opened(storage), (1..3).map(::numbered))
 
-        storage.unreadable = true // this run's first read could not finish, so its create is queued
+        storage.unreadable = true // this run's first read could not finish, so its edit is queued
         val vaults = opened(storage)
         val vaultDraft = VaultDraft(vaults)
-        val made = create(vaults, (4..6).map(::numbered))
+        val made = create(opened(FakeVaultsStorage()), (4..6).map(::numbered))
+        vaults.edit { b ->
+            val number = nextNumber(b.lastVaultNumber, b.vaults.map { it.id }, "vault_")
+            b.copy(vaults = b.vaults + made.copy(id = "vault_$number"), lastVaultNumber = number)
+        }
         vaultDraft.noteCreated(made)
         assertEquals(made.address, vaultDraft.selectedVault()?.address)
 
@@ -918,22 +938,36 @@ class SavedVaultsTest {
 internal class FakeVaultsStorage(var text: String = "") : VaultsStorage {
     var unreadable = false
     var failWrite = false
+
+    /** The saved copy's OS key is gone for good, as after the screen lock was removed: the copy stays, never reads, and the next write replaces it. */
+    var dead = false
+
+    /** Why the store cannot answer now, or null when it can. It then reads nothing and takes no write. */
+    var cannotAnswer: Why? = null
     var writes = 0
         private set
     var deletes = 0
         private set
 
-    override fun read(): String? = if (unreadable) null else text
+    override fun probe(): VaultsProbe = when {
+        cannotAnswer != null -> VaultsProbe.Unavailable(cannotAnswer!!)
+        dead && text.isNotEmpty() -> VaultsProbe.KeyGone
+        else -> super.probe()
+    }
+
+    override fun read(): String? = if (unreadable || cannotAnswer != null || (dead && text.isNotEmpty())) null else text
 
     override fun write(text: String): Boolean {
-        if (failWrite) return false
+        if (failWrite || cannotAnswer != null) return false
         writes++
+        dead = false
         this.text = text
         return true
     }
 
     override fun delete(): Boolean {
         deletes++
+        dead = false
         text = ""
         return true
     }
