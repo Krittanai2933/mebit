@@ -56,10 +56,20 @@ private val PaymentScreens = mapOf(
  * Pure. The [slip] 4.6 of the phone or hardware wallet on top of [stack], once its payment is out. The payment's screens leave, so Back
  * from the slip lands where the payment began, Home or a chooser, and never on a screen that could sign the same payment again.
  */
-internal fun stackAfterSent(stack: List<Stop>, slip: MovieRoute): List<Stop> {
-    val top = stack.last()
-    val kept = stack.dropLastWhile { it.route in PaymentScreens.getValue(slip) }.ifEmpty { listOf(Stop(MovieRoute.VaultList, top.place)) }
-    return kept + stopFor(top, slip)
+internal fun stackAfterSent(stack: List<Stop>, slip: MovieRoute): List<Stop> = stackBeforePayment(stack, slip) + stopFor(stack.last(), slip)
+
+/** Pure. [stack] without the screens of the payment whose slip is [slip], so where that payment began. */
+internal fun stackBeforePayment(stack: List<Stop>, slip: MovieRoute): List<Stop> =
+    stack.dropLastWhile { it.route in PaymentScreens.getValue(slip) }.ifEmpty { listOf(Stop(MovieRoute.VaultList, stack.last().place)) }
+
+/**
+ * Pure. Back from hardware Sign on top of [stack]. A repost there that is out empties the draft, so a Review with nothing [drafted] is
+ * skipped for where the payment began. The debug catalog can open Sign over another screen, and Back returns to that one.
+ */
+internal fun stackBehindSign(stack: List<Stop>, drafted: Boolean): List<Stop> = when {
+    stack.size == 1 -> stack
+    !drafted && stack[stack.lastIndex - 1].route == MovieRoute.HardwareReview -> stackBeforePayment(stack, MovieRoute.HardwareSent)
+    else -> stack.dropLast(1)
 }
 
 /** Pure. The slip's way to its wallet's [home]: Back when that Home is right under it, else that Home on top. */

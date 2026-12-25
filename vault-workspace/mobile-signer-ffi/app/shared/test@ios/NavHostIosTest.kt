@@ -104,6 +104,7 @@ import com.mebit.ffi.signer.WalletShape
 import com.mebit.ffi.signer.chainUseNode
 import com.mebit.ffi.signer.generateSoftwareMultisigKey
 import com.mebit.ffi.signer.hotAccountXpub
+import com.mebit.ffi.signer.hotQuoteSend
 import com.mebit.ffi.signer.hotReceiveAddress
 import com.mebit.ffi.signer.hotUseStateDir
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -1381,6 +1382,49 @@ class NavHostIosTest {
     private fun SendThenReview(send: @Composable (onReview: () -> Unit) -> Unit, review: @Composable () -> Unit) {
         var reviewing by remember { mutableStateOf(false) }
         if (reviewing) review() else send { reviewing = true }
+    }
+
+    /** Review quotes the draft a repost emptied, so it called the payment that had just gone out a failed one ([SEND_FALLBACK], with ลองอีกครั้ง). */
+    @Test
+    fun reviewSaysOnlyThatThePaymentIsOutOnceItsRepostWentOut(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        val oneKey = walletOf("sig_1", phone.wallets.at(Place.FIRST).session)
+        phone.book.edit { it.copy(singleSigs = listOf(oneKey), lastSingleSigNumber = 1) }
+        var online = false
+        val chain = SingleSigWallets(
+            phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, payments = phone.wallets.payments, unopened = { phone.wallets.unopened },
+            core = DescribedCore(
+                snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
+                history = { _, _ -> emptyList() },
+                postHex = { _, _, txid -> if (online) HotSendResult(txid) else throw MobileSignerException.BroadcastUnknown(txid) },
+            ),
+            quoteSend = { words, passphrase, n, type, to, sats, rate ->
+                // The core itself refuses an empty address, before any request. Only a payment it would ask the explorer for is faked.
+                if (to.isEmpty()) hotQuoteSend(words, passphrase, n, type, to, sats, rate) else QuotedSend(rate * 141uL, assertNotNull(sats), 0uL, 141uL)
+            },
+            prepareAtRate = { _, _, _, _, _, sats, rate -> PreparedSend(SIGNED_TXID, SIGNED_HEX, rate * 141uL, sats) },
+        ).chain(oneKey).apply { refresh() }
+        val draft = SendDraft().apply {
+            destination = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
+            setAmountInSats(10_000L)
+        }
+        var opened = 0
+        Screen { S5ReviewSignScreen(chain, false, draft, QuoteCache({ null }, { 0L }), { true }, { true }, { true }, { opened++ }, null, {}) }.run {
+            settle()
+            tap("cta_s5_sign")
+            until("unconfirmed_repost")
+            assertEquals(0, opened, "the outcome is unknown, so no slip")
+            online = true
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_out")
+            settle()
+            val says = texts().filter { it.isNotEmpty() }
+            assertFalse("not_quoted" in tags(), "beside '${text("unconfirmed_repost_out")}' it says ${says.dropWhile { it != "ยังคำนวณค่าธรรมเนียมไม่ได้" }}")
+            assertEquals("0.0001", text("send_amount"), "the amount that went out, not 0")
+            assertEquals("", draft.destination, "the draft is still dropped")
+            assertFalse(takesATap("cta_s5_sign"), "signing it again could pay twice")
+            close()
+        }
     }
 
     /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. [post] is the node's answer to a post, and with one the owner passes every check before it. */

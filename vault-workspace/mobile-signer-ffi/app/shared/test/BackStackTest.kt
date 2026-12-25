@@ -225,6 +225,12 @@ class BackStackTest {
         assertEquals(home + Stop(MovieRoute.HardwareSent, p1, "hw_1"), sent, "Back from the slip is Home, never a screen that could sign again")
         assertEquals(home, stackAfterSlipHome(sent, MovieRoute.HardwareHome), "the slip's way home is Back to the Home under it")
 
+        assertEquals(stacks[stacks.lastIndex - 1], stackBehindSign(stacks.last(), drafted = true), "Back from Sign is Review")
+        assertEquals(home, stackBehindSign(stacks.last(), drafted = false), "Back from Sign once a repost there is out skips Review, whose draft is empty")
+        val untypedSend = home + Stop(MovieRoute.HardwareSend, p1, "hw_1")
+        val fromCatalog = untypedSend + Stop(MovieRoute.HardwareSign, p1, "hw_1")
+        assertEquals(untypedSend, stackBehindSign(fromCatalog, drafted = false), "Back from a Sign the catalog opened over an untyped Send")
+
         val chooser = stops(p1, MovieRoute.VaultList, MovieRoute.ChooseWalletReceive)
         val fromChooser = stackAfterOpen(chooser, Stop(MovieRoute.HardwareSend, p1, "hw_1"))
         val sentFromChooser = stackAfterSent(walk(fromChooser, MovieRoute.HardwareReview, MovieRoute.HardwareSign).last(), MovieRoute.HardwareSent)
@@ -232,6 +238,7 @@ class BackStackTest {
         assertEquals(sentFromChooser + Stop(MovieRoute.HardwareHome, p1, "hw_1"), stackAfterSlipHome(sentFromChooser, MovieRoute.HardwareHome), "with no Home under it the slip opens one")
         val signAlone = listOf(Stop(MovieRoute.HardwareSign, p1, "hw_1"))
         assertEquals(listOf(Stop(MovieRoute.VaultList, p1), Stop(MovieRoute.HardwareSent, p1, "hw_1")), stackAfterSent(signAlone, MovieRoute.HardwareSent), "the catalog's Sign alone")
+        assertEquals(signAlone, stackBehindSign(signAlone, drafted = false), "a stale tap on Back never empties the stack")
     }
 
     @Test

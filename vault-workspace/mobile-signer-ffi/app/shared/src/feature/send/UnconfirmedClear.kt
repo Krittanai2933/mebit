@@ -41,6 +41,7 @@ import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.Repost
 import com.mebit.app.data.SendDraft
+import com.mebit.app.data.SendRequest
 import com.mebit.app.data.UnconfirmedSend
 import com.mebit.app.data.Unsettled
 import com.mebit.app.data.amountCutLine
@@ -52,6 +53,7 @@ import com.mebit.app.ui.theme.MbEyebrow
 import com.mebit.app.ui.theme.MbNavy
 import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbWhite
+import com.mebit.ffi.signer.PreparedSend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -452,11 +454,28 @@ internal class RepostAttempt {
     var signFailure: SignFailure? by mutableStateOf(null)
         private set
 
+    /** The draft as it was when a post here first put a transaction out, or null. The draft is empty from then on, so Review shows this in its place. */
+    var sent: SendRequest? by mutableStateOf(null)
+        private set
+
+    /** What Review shows for each txid, the payment signed here under it or, for a cancel, the payment that it takes back. */
+    private val figuresByTxid = mutableMapOf<String, PreparedSend>()
+
+    fun keep(payment: PreparedSend) {
+        figuresByTxid[payment.txid] = payment
+    }
+
+    /** The figures of the payment that waits as [guard], or else of the one a post here put out. Null when it was not signed here. */
+    fun figures(guard: Unsettled?): PreparedSend? {
+        val txid = (guard as? UnconfirmedSend)?.txid ?: outTxid ?: replaced?.takeIf { it.outcome == Repost.Out }?.txid
+        return txid?.let { figuresByTxid[it] }
+    }
+
     /** The txid of the payment a repost on this screen put out, or null. */
     val outTxid: String? get() = done?.takeIf { it.outcome == Repost.Out }?.txid
 
-    /** True once a repost or a replacement here put a transaction out. */
-    val wentOut: Boolean get() = outTxid != null || replaced?.outcome == Repost.Out
+    /** True from the first repost or replacement here that put a transaction out. A later one that fails does not undo it, or Review would sign [sent] again. */
+    val wentOut: Boolean get() = sent != null
 
     /** Whether the node last refused the bytes of the guard [txid] here, on a repost of them or on the post of the replacement that made them. */
     fun refused(txid: String): Boolean =
@@ -497,6 +516,8 @@ internal class RepostAttempt {
     fun postReplacement(scope: CoroutineScope, held: HeldReplacement, draft: SendDraft, post: suspend () -> Repost): Job = scope.launch {
         if (running) return@launch
         step = Step.Post(held.kind)
+        val figures = if (held.kind == Replacement.Cancel) figuresByTxid[held.replaces.txid] else held.prepared
+        if (figures != null) figuresByTxid[held.prepared.txid] = figures
         try {
             val outcome = withContext(Dispatchers.Default) { postDropping(draft, post) }
             replaced = Replaced(held.kind, held.replaces.txid, held.prepared.txid, outcome)
@@ -524,9 +545,18 @@ internal class RepostAttempt {
     fun start(scope: CoroutineScope, txid: String, confirm: suspend () -> Boolean, draft: SendDraft, post: suspend () -> Repost): Job =
         scope.launch { run(txid, confirm) { postDropping(draft, post) } }
 
-    /** [post], then the drop of [draft] once it is out. Not cancellable, because a cancelled [post] still finishes and clears the guard, and then throws before the drop. */
-    private suspend fun postDropping(draft: SendDraft, post: suspend () -> Repost): Repost =
-        withContext(NonCancellable) { post().also { if (it == Repost.Out) draft.reset() } }
+    /**
+     * [post], then the drop of [draft] once it is out. Not cancellable, because a cancelled [post] still finishes and clears the guard, and then
+     * throws before the drop. [sent] is set before the drop, so no frame shows the empty draft, and once, because a cancel can go out again.
+     */
+    private suspend fun postDropping(draft: SendDraft, post: suspend () -> Repost): Repost = withContext(NonCancellable) {
+        post().also {
+            if (it == Repost.Out) {
+                sent = sent ?: draft.request
+                draft.reset()
+            }
+        }
+    }
 
     /** [go], unless a repost runs here, because leaving the screen meanwhile would hide a payment that may still go out. */
     fun unlessRunning(go: () -> Unit): () -> Unit = { if (!running) go() }
