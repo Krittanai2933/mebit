@@ -52,7 +52,7 @@ data class VaultBook(
 /** The number of a new wallet: one past [last] and past every number [ids] carry after [prefix], so a removed wallet's number never comes back. */
 internal fun nextNumber(last: Int, ids: List<String>, prefix: String): Int = maxOf(last, ids.mapNotNull { it.removePrefix(prefix).toIntOrNull() }.maxOrNull() ?: 0) + 1
 
-/** Why the saved book is not simply in use. Each value is a notice on two screens and nothing else, so it can never stop the app reaching the wallet. */
+/** Why the saved book is not simply in use. Each value is a notice on the Wallet list, and [KeyGone] a button under it, so it can never stop the app reaching the wallet. */
 enum class VaultsHealth {
     Ok,
 
@@ -64,6 +64,12 @@ enum class VaultsHealth {
 
     /** A newer app wrote the stored copy. Never opened and never overwritten, like a Newer record. */
     Newer,
+
+    /**
+     * This run never read the stored copy and its OS key is gone for good ([VaultsProbe.KeyGone]), so no later run will read it either. What
+     * it held is unknown, so it is left alone until the user starts a new one ([SavedVaults.startOver]).
+     */
+    KeyGone,
 }
 
 /** Whether a change to the book can be saved now, which a several-key wallet's removal needs. */
@@ -126,8 +132,8 @@ class SavedVaults internal constructor(
 
     /**
      * Reads the stored book once per owner this run sees and writes what is owed. A book this run has read is owed whole again once the
-     * store holds no copy that opens, because removing the phone's screen lock kills the key that copy is sealed to. Never prompts, never
-     * throws, and safe to run any number of times.
+     * store holds no copy that opens, because removing the phone's screen lock kills the key that copy is sealed to. A copy in that state
+     * that this run has not read is only reported ([VaultsHealth.KeyGone]). Never prompts, never throws, and safe to run any number of times.
      */
     fun sync() {
         // Asked before the lock: iOS answers on the main thread, which may itself be waiting for that lock.
@@ -146,7 +152,15 @@ class SavedVaults internal constructor(
                 if (storage != null) storedEmpty = storage.read() == ""
                 return@synchronized
             }
-            if (!readFor(me)) return@synchronized
+            if (!readFor(me)) {
+                health = when {
+                    stored == VaultsProbe.KeyGone -> VaultsHealth.KeyGone
+                    health != VaultsHealth.KeyGone -> health
+                    unopened.isEmpty() -> VaultsHealth.Ok
+                    else -> VaultsHealth.SaveFailed
+                }
+                return@synchronized
+            }
             unanswered = stored is VaultsProbe.Unavailable
             if ((stored == VaultsProbe.KeyGone || stored == VaultsProbe.Empty) && current != VaultBook()) owed = true
             if (owed) save()
@@ -169,8 +183,26 @@ class SavedVaults internal constructor(
             save()
         } else {
             keepUnsaved(change)
-            if (me != null) health = VaultsHealth.SaveFailed
+            if (me != null && health != VaultsHealth.KeyGone) health = VaultsHealth.SaveFailed
         }
+    }
+
+    /**
+     * Drops a stored copy that will never open ([VaultsHealth.KeyGone]) and starts a new book with the edits made meanwhile, once the user
+     * confirmed it. App Lock is on in the new book, because the answer the dead copy held is unknown and App Lock was in force without it.
+     * The store is asked again first. False, with nothing dropped, unless it still says the key is gone and this run has not read a book.
+     * True once the copy is dropped, also when the new book cannot be saved yet, which [health] then says.
+     */
+    fun startOver(): Boolean {
+        val stored = storage?.probe() // before the lock, as in [sync]
+        val dropped = synchronized(vaultsLock) {
+            val me = me()
+            if (me == null || stored != VaultsProbe.KeyGone || readFor(me) || !storage.delete()) return@synchronized false
+            keepUnsaved { it.copy(appLock = true) }
+            true
+        }
+        if (dropped) sync()
+        return dropped
     }
 
     /**
@@ -657,17 +689,25 @@ private object VaultBookCodec {
     }
 }
 
-/** Pure. The line the keyring and vault list show. No Penpot board has it. */
+/** The button under the Wallet list's notice for [VaultsHealth.KeyGone], and its confirm. */
+internal const val START_LIST = "เริ่มรายการใหม่"
+
+/** Why nothing goes into the book while its key is gone, and where to go on. Shown by whatever could not be saved or deleted. No Penpot board has it. */
+internal const val START_LIST_FIRST_LINE = "เปิดรายการ Wallet เดิมไม่ได้อีกแล้ว · กด “$START_LIST” ในหน้า Wallet ของคุณ ก่อน"
+
+/** Pure. The Wallet list's line. No Penpot board has it. */
 internal fun vaultsNoticeText(health: VaultsHealth): String? = when (health) {
     VaultsHealth.Ok -> null
     VaultsHealth.SaveFailed -> "บันทึก Wallet และกุญแจล่าสุดไม่สำเร็จ จะลองใหม่เมื่อเปิดแอปอีกครั้ง"
     VaultsHealth.Damaged -> "อ่าน Wallet หลายกุญแจและกุญแจที่บันทึกไว้ไม่ได้ กระเป๋าและ 24 คำของคุณยังใช้ได้ตามปกติ"
     VaultsHealth.Newer -> "Wallet และกุญแจถูกบันทึกโดยแอปเวอร์ชันใหม่กว่า อัปเดตแอปเพื่อดูรายการ"
+    VaultsHealth.KeyGone -> "ระบบล็อกของเครื่องเปิดรายการ Wallet เดิมไม่ได้อีกแล้ว กุญแจในเครื่องยังใช้ได้ และเหรียญไม่ได้ย้ายไปไหน"
 }
 
-/** Why [vaults] did not save a several-key wallet. A book Android cannot decrypt is not [SavedVaults.judged] while its health is still Ok. No Penpot board has it. */
+/** Why [vaults] did not save a several-key wallet. A book Android cannot decrypt now is not [SavedVaults.judged] while its health is still Ok. No Penpot board has it. */
 internal fun walletNotSavedText(vaults: SavedVaults): String = when {
     vaults.health == VaultsHealth.Newer -> "บันทึก Wallet นี้ไม่ได้ เพราะรายการ Wallet ในเครื่องมาจากแอปเวอร์ชันใหม่กว่า อัปเดตแอปแล้วลองอีกครั้ง"
+    vaults.health == VaultsHealth.KeyGone -> START_LIST_FIRST_LINE
     !vaults.judged -> "บันทึก Wallet นี้ไม่ได้ เพราะอ่านรายการ Wallet เดิมในเครื่องไม่ได้ รายการเดิมไม่ถูกเขียนทับ"
     else -> "บันทึก Wallet นี้ไม่สำเร็จ ลองอีกครั้ง"
 }

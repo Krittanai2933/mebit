@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.BookSaving
 import com.mebit.app.data.KeySourceLabel
+import com.mebit.app.data.START_LIST
 import com.mebit.app.ui.components.CoverableSheet
 import com.mebit.app.ui.components.DeleteItem
 import com.mebit.app.ui.components.PrimaryCta
@@ -153,6 +154,28 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
             Spacer(modifier = Modifier.height(16.dp))
             buttons()
         }
+    }
+}
+
+/** The OS prompt's reason for [StartListSheet]'s confirm. */
+internal const val START_LIST_REASON = "เริ่มรายการ Wallet ใหม่"
+
+internal const val START_LIST_AUTH_FAILED_LINE = "ยืนยันตัวตนไม่สำเร็จ · ยังไม่ได้$START_LIST"
+
+internal const val START_LIST_FAILED_LINE = "${START_LIST}ไม่สำเร็จ ลองอีกครั้ง"
+
+/** The confirm of the Wallet list's [START_LIST], for a book that will never open ([com.mebit.app.data.VaultsHealth.KeyGone]). No Penpot board has it. The owner check comes after its confirm. */
+@Composable
+internal fun StartListSheet(onConfirm: () -> Unit, onCancel: () -> Unit) {
+    ConfirmSheet(
+        tag = "dialog_start_list",
+        title = "เริ่มรายการ Wallet ใหม่ไหม",
+        body = "Wallet เดิมและกุญแจ Jade กับ Safe 7 ต้องเพิ่มกลับเอง · Wallet หลายกุญแจใช้ไฟล์ที่ส่งออกไว้ · Wallet กุญแจเดียวสร้างใหม่จากกุญแจเดิมได้ · กุญแจในเครื่องไม่ถูกลบ",
+        onCancel = onCancel,
+    ) {
+        PrimaryCta(START_LIST, "cta_start_list_confirm", onConfirm)
+        Spacer(modifier = Modifier.height(10.dp))
+        SecondaryCta("ยกเลิก", "cta_start_list_cancel", onCancel)
     }
 }
 
