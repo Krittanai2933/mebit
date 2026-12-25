@@ -191,7 +191,7 @@ class FirstReadReceiveTest {
         assertEquals(NEWER to WalletMode.Unavailable, case.wallet.receiveAddress to case.wallet.mode, case.name)
     }
 
-    /** The core's kept address waits for a read of the same wallet in progress. No address is shown then, never a guess of address 0. */
+    /** The core answers from the scan file, which can take a moment. No address is shown until it does, never a guess of address 0. */
     @Test
     fun whileTheCoreCannotAnswerYetThereIsNoAddress() = onBothKinds { case ->
         val asked = CompletableDeferred<Unit>()

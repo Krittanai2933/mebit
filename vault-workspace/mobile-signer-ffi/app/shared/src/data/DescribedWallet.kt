@@ -94,7 +94,7 @@ internal class DescribedCore(
     val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     /** A balance from the scan alone, with no coin list: the wallet list's figure and a several-key wallet's detail. */
     val balance: (String, KeyNetwork) -> WalletBalance = { d, n -> walletBalance(d, n) },
-    /** The receive address the scan this phone keeps gives, with no request. It waits for a read of the wallet in progress. */
+    /** The receive address the scan this phone keeps gives, with no request. It never waits for a read of the wallet in progress. */
     val lastReceive: (String, KeyNetwork) -> String = { d, n -> walletLastReceiveAddress(d, n) },
     private val ownsAddress: (String, KeyNetwork, String) -> Boolean = { d, n, address -> walletOwnsAddress(d, n, address) },
     /** (descriptor, network, psbt, the unsigned txid the user was shown, words, passphrase). */
