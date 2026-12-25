@@ -358,7 +358,7 @@ class OlderGuardLookupTest {
                 }
                 HotSendResult(txid)
             }
-            assertEquals(if (lost) Repost.Unknown else Repost.Out, poster.repost(), story)
+            assertEquals(Repost.Found, poster.repost(), "the look found it in a block before the node answered, $story")
             assertEquals(listOf(SIGNED_TXID), run.posts, "only the older payment's bytes went, $story")
             assertNull(run.shown(on).unconfirmedSend, "and the next look settles it, $story")
             assertTrue(run.pay(on), story)

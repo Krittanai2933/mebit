@@ -1,8 +1,10 @@
 package com.mebit.app.data
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.ffi.signer.AddressType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -110,5 +112,95 @@ class SendDraftTest {
         assertEquals("", draft.destination)
         assertEquals(0L, draft.amountSats)
         assertEquals(1_128L, draft.feeSats)
+    }
+
+    /** A form as the user filled it: [payee], and [sats] typed or the whole balance. */
+    private fun filled(payee: String = "tb1qpayee", sats: Long = 100_000, sendAll: Boolean = false) = SendDraft(141).apply {
+        destination = payee
+        if (sendAll) setSendAll(sats) else if (sats > 0) setAmountInSats(sats)
+    }
+
+    private fun posted(form: SendDraft) = PostedPayment("ab".repeat(32), form.request, form.amountSats, form.feeSats)
+
+    @Test
+    fun aFoundPaymentLeavesTheFormAlsoOnceItsRateOrItsSendAllAmountMoved() {
+        val typed = posted(filled())
+        val all = posted(filled(sats = 900_000, sendAll = true))
+        val holding = listOf(
+            "the payment as posted" to (typed to filled()),
+            "another tier" to (typed to filled().apply { chooseTier(FeeTier.Fast) }),
+            "rates read since" to (typed to filled().apply { takeTiers(LiveFeeTiers(slow = 40, normal = 50, fast = 60, live = true)) }),
+            "the recipient, and no amount" to (typed to filled(sats = 0)),
+            "the amount, and no recipient" to (typed to filled(payee = "")),
+            "nothing" to (typed to SendDraft(141)),
+            "a send all as posted" to (all to filled(sats = 900_000, sendAll = true)),
+            "a send all of the balance less another fee" to (all to filled(sats = 812_345, sendAll = true)),
+            "a send all whose fee passed the balance" to (all to filled(sats = 0, sendAll = true)),
+        )
+        for ((held, case) in holding) {
+            val (payment, form) = case
+            assertTrue(form.takeFound(payment), held)
+            assertEquals(listOf<Any>("", "", 0L, false), listOf(form.destination, form.amountText, form.amountSats, form.sendAllMarked), held)
+            assertEquals(payment, form.found, held)
+            assertEquals(payment.request, form.shown, held)
+        }
+    }
+
+    @Test
+    fun aFoundPaymentLeavesAFormThatHoldsAnotherPaymentAlone() {
+        val typed = posted(filled())
+        val all = posted(filled(sats = 900_000, sendAll = true))
+        val holding = listOf(
+            "another recipient" to (typed to filled(payee = "tb1qother")),
+            "another recipient, and no amount" to (typed to filled(payee = "tb1qother", sats = 0)),
+            "one satoshi more" to (typed to filled(sats = 100_001)),
+            "another amount, and no recipient" to (typed to filled(payee = "", sats = 100_001)),
+            "a send all of as much" to (typed to filled(sendAll = true)),
+            "a typed amount after a send all of as much" to (all to filled(sats = 900_000)),
+            "a send all to another" to (all to filled(payee = "tb1qother", sats = 900_000, sendAll = true)),
+        )
+        for ((held, case) in holding) {
+            val (payment, form) = case
+            val request = form.request
+            assertFalse(form.takeFound(payment), held)
+            assertEquals(request, form.request, held)
+            assertEquals(request, form.shown, held)
+            assertNull(form.found, held)
+        }
+    }
+
+    // The read tells the form on its own thread, so the user can type between its first word and its last.
+    @Test
+    fun whatTheUserTypesWhileAReadEmptiesTheFormStaysTyped() {
+        val payment = posted(filled())
+        val form = filled()
+        var told = 0
+        inOneStep {
+            form.takeFound(payment)
+            if (told++ == 0) Snapshot.global { form.destination = "tb1qother" }
+        }
+        assertEquals("tb1qother" to 100_000L, form.destination to form.amountSats)
+        assertNull(form.found)
+        assertEquals(2, told, "the read looks again at what the form holds now")
+    }
+
+    @Test
+    fun aFormSaysNothingOfAFoundPaymentOnceTheUserTypesTheNextOne() {
+        val payment = posted(filled())
+        for ((typing, type) in listOf<Pair<String, SendDraft.() -> Unit>>(
+            "a recipient" to { destination = "tb1qpayee" },
+            "an amount" to { setAmountBtc("0.001") },
+            "a send all" to { setSendAll(900_000) },
+        )) {
+            val form = filled()
+            assertTrue(form.takeFound(payment))
+            form.type()
+            assertNull(form.found, typing)
+            assertEquals(form.request, form.shown, typing)
+        }
+        val form = filled()
+        assertTrue(form.takeFound(payment))
+        form.reset()
+        assertNull(form.found, "a new send")
     }
 }

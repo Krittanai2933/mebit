@@ -384,7 +384,7 @@ class UpgradeFromMainTest {
                 val wallet = run.singleSigs.all.singleOrNull() ?: run.makeWalletOf(native)
                 val chain = run.singleSigs.chain(wallet).apply { refresh() }
                 assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), chain.quote(SendRequest("tb1qdest", 20_000L, 5L, sendAll = false)), "$case, run ${it + 1}")
-                assertFalse(chain.prepare(20_000L, 5L, "tb1qdest") && chain.post(), case)
+                assertFalse(chain.prepare(20_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 20_000L)), case)
             }
             assertEquals(0, phone.posts, case)
         }
