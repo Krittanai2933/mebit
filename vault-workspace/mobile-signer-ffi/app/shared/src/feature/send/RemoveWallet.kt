@@ -144,7 +144,14 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
         containerColor = MbWhite,
         modifier = Modifier.testTag(tag),
     ) {
-        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
+        val scroll = rememberScrollState()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Off while everything fits. A scroll with nowhere to go still takes the drag before the sheet does, and iOS then drops a gentle flick's speed, so the sheet springs back.
+                .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+        ) {
             if (icon != null) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(MbIconWash), contentAlignment = Alignment.Center) {
                     Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(28.dp))
