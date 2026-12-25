@@ -351,6 +351,7 @@ class VaultSend internal constructor(
             }
             if (outcome == Repost.Out) {
                 if (guards.settle(guardKey, earlier)) guard = null
+                guards.answered(guardKey, earlier)
                 draft.reset()
                 state = VaultSendState.Form
                 signedAt = emptyMap()
@@ -435,6 +436,7 @@ class VaultSend internal constructor(
     /** [held] is out, which a read that found it first may have said already ([takeFound]). */
     private fun out(held: VaultPayment, sent: UnconfirmedSend): Boolean {
         guards.settle(guardKey, sent)
+        guards.answered(guardKey, sent)
         guard = null
         if (state !is VaultSendState.Sent) state = VaultSendState.Sent(held, nowSeconds())
         return true

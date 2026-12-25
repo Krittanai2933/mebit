@@ -403,6 +403,7 @@ class DescribedWallet internal constructor(
         if (outcome == Repost.Out && !pending.holdsCancel) {
             guards.settle(pending)
             letGo(pending)
+            payments.answered(wallet.guardKey, pending)
         }
         outcome
     }

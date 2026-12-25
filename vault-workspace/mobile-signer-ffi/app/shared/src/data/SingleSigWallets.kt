@@ -522,6 +522,7 @@ class PhoneSingleSigChain internal constructor(
         if (outcome == Repost.Out && !pending.holdsCancel) {
             guards.settle(pending)
             letGo(pending)
+            payments.answered(wallet.guardKey, pending)
         }
         outcome
     }
@@ -612,6 +613,7 @@ class PhoneSingleSigChain internal constructor(
         }
         if (outcome == Repost.Out && !next.holdsCancel) {
             clearUnconfirmedSend(next)
+            payments.answered(wallet.guardKey, next)
             lastTxid = prepared.txid
             lastFeeSats = prepared.feeSats.toLong()
             lastAmountSats = prepared.amountSats.toLong()

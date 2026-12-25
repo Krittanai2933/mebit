@@ -189,7 +189,11 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     /** Whether a read [found] the payment of [guard] since it was claimed, so whatever its post was answered it is out, or its cancel is. */
     fun isFound(guard: UnconfirmedSend): Boolean = synchronized(guardLock) { guard.txid in foundTxids }
 
-    /** Forgets the post of [send], because its own answer says it is out and its send showed so, unless [fingerprint] posted another since. */
+    /**
+     * Forgets the post of [send], because an answer to it, to a repost of it or to its fee bump says it is out and its send shows so, unless
+     * [fingerprint] posted another since. A read that judged the guard before that can end much later, when the form may hold a new payment to
+     * the same recipient. A refusal and the user's clear keep the post, because nobody was told that it is out and a read may still find it.
+     */
     fun answered(fingerprint: String, send: UnconfirmedSend): Unit = synchronized(guardLock) {
         if (posts[fingerprint]?.chain?.containsKey(send.txid) == true) posts -= fingerprint
     }
@@ -197,7 +201,8 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     /**
      * Runs [forget], in which a wallet drops [guard] from its own state after [settle], and in the same step tells the send that posted it when
      * a read [found] it ([PostedSend.onFound]). So no screen ever shows the guard gone with the paid payment still in the form. Tells nothing
-     * while the file still names that payment or a replacement of it, because the guard has not left then.
+     * while the file still names that payment or a replacement of it, because the guard has not left then. Tells it once: a second read that
+     * ends later may meet a new payment in the form.
      */
     fun letGo(fingerprint: String, guard: Unsettled, forget: () -> Unit = {}) {
         val (post, payment) = synchronized(guardLock) {
@@ -209,6 +214,8 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
             forget()
             if (payment != null) post?.onFound?.invoke(payment)
         }
+        // After the step, so a second caller in the same moment never drops the guard ahead of the form.
+        if (payment != null) synchronized(guardLock) { if (posts[fingerprint] === post) posts -= fingerprint }
     }
 }
 
