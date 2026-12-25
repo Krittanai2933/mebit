@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -131,6 +133,7 @@ internal fun removeVaultBody(m: Int, n: Int) = "เหรียญยังอ�
 /**
  * Penpot 4.1.1.2's sheet, which every delete from a card's menu confirms in: [title], [body], then [buttons]. A swipe down or a tap outside is [onCancel].
  * An [icon] is drawn on a tile above the title, as 7.1.1's warning is.
+ * Where the sheet is taller than the page, the text and the buttons scroll as one, so the buttons come after the text.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,7 +144,7 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
         containerColor = MbWhite,
         modifier = Modifier.testTag(tag),
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
             if (icon != null) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(MbIconWash), contentAlignment = Alignment.Center) {
                     Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(28.dp))
