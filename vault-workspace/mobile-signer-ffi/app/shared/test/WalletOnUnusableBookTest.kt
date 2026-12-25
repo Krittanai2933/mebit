@@ -56,6 +56,10 @@ class WalletOnUnusableBookTest {
             Triple("damaged", { text = "not a book" }, cannotRead),
             Triple("from a newer app", { text = "MV9\n" }, "แอปเวอร์ชันใหม่กว่า"),
             Triple("not decrypted", { unreadable = true }, cannotRead),
+            Triple("never decrypted again", {
+                text = "an old list"
+                dead = true
+            }, "กด “เริ่มรายการใหม่” ในหน้า Wallet ของคุณ ก่อน"),
         )
         for ((case, spoil, reason) in cases) {
             val phone = NamedPhone()

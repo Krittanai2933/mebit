@@ -938,6 +938,7 @@ class SavedVaultsTest {
 internal class FakeVaultsStorage(var text: String = "") : VaultsStorage {
     var unreadable = false
     var failWrite = false
+    var failDelete = false
 
     /** The saved copy's OS key is gone for good, as after the screen lock was removed: the copy stays, never reads, and the next write replaces it. */
     var dead = false
@@ -966,6 +967,7 @@ internal class FakeVaultsStorage(var text: String = "") : VaultsStorage {
     }
 
     override fun delete(): Boolean {
+        if (failDelete) return false
         deletes++
         dead = false
         text = ""

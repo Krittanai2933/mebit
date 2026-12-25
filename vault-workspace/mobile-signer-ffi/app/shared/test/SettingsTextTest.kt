@@ -79,5 +79,7 @@ class SettingsTextTest {
         val reopen = "บันทึก Wallet และกุญแจล่าสุดไม่สำเร็จ ปิดแล้วเปิดแอปใหม่ก่อนเปลี่ยนเครือข่าย"
         assertEquals(reopen, networkRefusal(SwitchHold.Unsaved, VaultsHealth.Ok), "a wallet not saved for another cause, or a failed Replace")
         assertEquals(reopen, networkRefusal(SwitchHold.Unsaved, VaultsHealth.SaveFailed))
+        assertEquals(null, networkRefusal(SwitchHold.Clear, VaultsHealth.KeyGone), "a list that never opens holds nothing that a switch would lose")
+        assertEquals(reopen, networkRefusal(SwitchHold.Unsaved, VaultsHealth.KeyGone), "a phone key that is not saved still holds the switch back")
     }
 }
