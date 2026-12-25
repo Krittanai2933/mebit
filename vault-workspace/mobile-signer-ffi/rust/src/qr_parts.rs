@@ -7,6 +7,12 @@ use std::sync::Mutex;
 /// Longest fragment in a part. 140 bytes keeps a part at about QR version 10 in alphanumeric mode.
 const MAX_FRAGMENT: usize = 140;
 
+/// Most parts a scanned UR may state. The largest file the app opens, 64 KiB (`MAX_PICKED_BYTES`), fits at 65 bytes a
+/// part, and the 4 KiB descriptor `script` reads fits at 5. The `ur` crate believes the stated count, and its work on
+/// one mixed part grows with the square of it, so one QR that states a million parts would hold the scan screen for
+/// over a minute.
+const MAX_PARTS: usize = 1024;
+
 /// The text as `ur:bytes` parts, uppercased so a QR uses its alphanumeric mode. Only the plain
 /// fragments `1..=N` come back, so a screen that cycles them shows an exact "x / N". A text that
 /// fits one fragment is one single-part UR.
@@ -70,6 +76,14 @@ impl QrPartsReader {
                 Err(e) => return refused(&e.to_string()),
             }
         } else {
+            let stated = rest
+                .split('/')
+                .nth(1)
+                .and_then(|indices| indices.split_once('-'))
+                .and_then(|(_, count)| count.parse().ok());
+            if !stated.is_some_and(|count: usize| count <= MAX_PARTS) {
+                return refused("no part count, or more parts than a wallet file has");
+            }
             let mut decoder = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(e) = decoder.receive(&lower) {
                 return refused(&e.to_string());
@@ -129,8 +143,10 @@ fn unwrap_cbor_bytes(cbor: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::KeyNetwork;
-    use crate::bsms::wallet_bsms_record;
-    use crate::script::tests::{three_of_five, two_of_three};
+    use crate::bsms::{
+        WalletFileRead, wallet_bsms_record, wallet_descriptor_text, wallet_file_read,
+    };
+    use crate::script::tests::{multisig, three_of_five, two_of_three};
 
     fn read_all(parts: &[String]) -> QrScanProgress {
         let reader = QrPartsReader::new();
@@ -275,5 +291,258 @@ mod tests {
             assert_eq!(unwrap_cbor_bytes(&cbor_bytes(&bytes)), Some(bytes));
         }
         assert_eq!(unwrap_cbor_bytes(&[0x42, 1]), None);
+    }
+
+    /// One part as a crafted QR may hold it: `path` between the type and the words, and the words' own sequence,
+    /// count and checksum, which nothing makes agree with `path`.
+    fn crafted(path: &str, sequence: u32, count: u32, checksum: u32) -> String {
+        let mut cbor = vec![0x85];
+        for n in [sequence, count, 200, checksum] {
+            cbor.push(0x1a);
+            cbor.extend(n.to_be_bytes());
+        }
+        cbor.extend(cbor_bytes(&[0; 100]));
+        let words = ur::bytewords::encode(&cbor, ur::bytewords::Style::Minimal);
+        format!("ur:bytes/{path}/{words}")
+    }
+
+    /// What `reader` says to one scanned text. The sheet calls `receive` on the main thread, so an answer that takes
+    /// seconds is a frozen screen.
+    fn answer(reader: &std::sync::Arc<QrPartsReader>, part: String) -> QrScanProgress {
+        let (tell, told) = std::sync::mpsc::channel();
+        let reader = reader.clone();
+        std::thread::spawn(move || tell.send(reader.receive(part)));
+        told.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("no answer to one scanned QR after 5 s")
+    }
+
+    fn is_refused(answer: &QrScanProgress) -> bool {
+        matches!(answer, QrScanProgress::Refused { .. })
+    }
+
+    /// Parts no wallet QR holds: too many stated, no count at all, or a text and words that disagree.
+    fn hostile_parts() -> Vec<String> {
+        let million = 1_000_000;
+        let past_usize = format!("1-{}0", usize::MAX);
+        let mut parts = vec![
+            crafted("1000001-1000000", million + 1, million, 2),
+            crafted("1-1025", 1, 1025, 2),
+            crafted("1-1000000", 1, million, 2),
+            crafted("1-+1000000", 1, million, 2),
+            crafted("1-4294967295", 1, u32::MAX, 2),
+            crafted(&format!("1-{}", usize::MAX), 1, u32::MAX, 2),
+            crafted(&past_usize, 1, u32::MAX, 2),
+            // The text states 4 and the words a million, then the other way round.
+            crafted("1000001-4", million + 1, million, 2),
+            crafted("5-4", million + 1, million, 2),
+            crafted("1000001-1000000", 5, 4, 2),
+            // A second count, before or after the one that is checked.
+            crafted("1000001-4/1000001-1000000", million + 1, million, 2),
+            crafted("1000001-1000000/1000001-4", million + 1, million, 2),
+            crafted("1000001-4-1000000", million + 1, million, 2),
+            crafted("/1000001-1000000", million + 1, million, 2),
+            crafted("1000001-1000000/", million + 1, million, 2),
+        ];
+        for path in [
+            "1-0", "1-", "-4", "0-4", "1", "", "-", "1-four", "1--4", "1- 4", "1-4.0", "1-0x4",
+        ] {
+            parts.push(crafted(path, 1, 4, 2));
+        }
+        parts
+    }
+
+    /// The parts an encoder shows from part `from` on, without end, `fragment` bytes at most in each.
+    fn shown(
+        text: &str,
+        fragment: usize,
+        from: usize,
+    ) -> (usize, impl Iterator<Item = String> + use<>) {
+        let mut encoder =
+            ur::Encoder::new(&cbor_bytes(text.as_bytes()), fragment, "bytes").unwrap();
+        let count = encoder.fragment_count();
+        let parts = std::iter::from_fn(move || Some(encoder.next_part().unwrap()));
+        (count, parts.skip(from - 1))
+    }
+
+    /// Feeds `parts` until one finishes the text. Panics on a refusal or when they run out.
+    fn scan(reader: &QrPartsReader, parts: impl Iterator<Item = String>) -> String {
+        for part in parts {
+            match reader.receive(part) {
+                QrScanProgress::Done { text } => return text,
+                QrScanProgress::Part { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        panic!("the parts ran out");
+    }
+
+    /// The largest wallet the app writes: 15 keys, the most a wallet takes.
+    fn largest_wallet() -> String {
+        multisig(15, &(1..=15).collect::<Vec<u8>>())
+    }
+
+    // Checksum 2 mixes a large share of the million fragments.
+    #[test]
+    fn a_part_stating_a_million_fragments_is_answered_at_once() {
+        let part = crafted("1000001-1000000", 1_000_001, 1_000_000, 2);
+        assert!(
+            part.len() < 400,
+            "it fits one QR: {} characters",
+            part.len()
+        );
+        assert!(is_refused(&answer(&QrPartsReader::new(), part)));
+    }
+
+    #[test]
+    fn a_part_of_1024_is_taken_and_a_part_of_1025_is_refused() {
+        for sequence in [1, 1024, 1025, u32::MAX] {
+            let answer = answer(
+                &QrPartsReader::new(),
+                crafted(&format!("{sequence}-1024"), sequence, 1024, 2),
+            );
+            assert!(
+                matches!(answer, QrScanProgress::Part { expected: 1024, .. }),
+                "part {sequence} of 1024: {answer:?}"
+            );
+        }
+        for sequence in [1, 1024, 1025, 1026] {
+            let answer = answer(
+                &QrPartsReader::new(),
+                crafted(&format!("{sequence}-1025"), sequence, 1025, 2),
+            );
+            assert!(is_refused(&answer), "part {sequence} of 1025: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_in_1024_parts_reads_back() {
+        let t = text(10_237);
+        let (count, parts) = shown(&t, 10, 1);
+        assert_eq!(count, 1024);
+        assert_eq!(scan(&QrPartsReader::new(), parts.take(count)), t);
+        let (count, mut parts) = shown(&text(10_238), 10, 1);
+        assert_eq!(count, 1025);
+        assert!(is_refused(&answer(
+            &QrPartsReader::new(),
+            parts.next().unwrap()
+        )));
+    }
+
+    #[test]
+    fn a_part_with_a_hostile_count_is_refused_at_once() {
+        for part in hostile_parts() {
+            let answer = answer(&QrPartsReader::new(), part.clone());
+            assert!(is_refused(&answer), "{part}: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_part_leaves_the_scan_able_to_finish() {
+        let t = text(500);
+        let parts = wallet_qr_parts(t.clone());
+        let reader = QrPartsReader::new();
+        // Before the first good part too, so a refused part never sets the count the others must match.
+        for hostile in hostile_parts() {
+            assert!(is_refused(&answer(&reader, hostile.clone())), "{hostile}");
+        }
+        for (i, part) in parts[..3].iter().enumerate() {
+            let known = QrScanProgress::Part {
+                received: i as u32 + 1,
+                expected: 4,
+            };
+            assert_eq!(reader.receive(part.clone()), known);
+            for hostile in hostile_parts() {
+                assert!(is_refused(&answer(&reader, hostile.clone())), "{hostile}");
+            }
+            assert_eq!(reader.receive(part.clone()), known);
+        }
+        assert_eq!(reader.receive(parts[3].clone()), done(&t));
+    }
+
+    #[test]
+    fn the_largest_wallet_the_app_writes_reads_back_at_any_fragment_size() {
+        let stored = largest_wallet();
+        let files = [
+            wallet_bsms_record(stored.clone(), KeyNetwork::Test).unwrap(),
+            wallet_descriptor_text(stored.clone(), KeyNetwork::Test).unwrap(),
+        ];
+        for file in files {
+            assert_eq!(read_all(&wallet_qr_parts(file.clone())), done(&file));
+            // 10 bytes is the least a fragment of the Sparrow and Nunchuk encoders holds.
+            for fragment in [3, 10, 50, MAX_FRAGMENT] {
+                let (count, parts) = shown(&file, fragment, 1);
+                let read = scan(&QrPartsReader::new(), parts.take(count));
+                let WalletFileRead::Read { wallet } = wallet_file_read(read, KeyNetwork::Test)
+                else {
+                    panic!("{count} parts of {fragment} bytes");
+                };
+                assert_eq!(wallet.descriptor, stored);
+            }
+        }
+    }
+
+    // 64 KiB is `MAX_PICKED_BYTES` in the app's Share.kt, the most it opens as a file.
+    #[test]
+    fn the_largest_file_the_app_opens_reads_back_from_qr_parts() {
+        let stored = largest_wallet();
+        let mut file = wallet_descriptor_text(stored.clone(), KeyNetwork::Test).unwrap() + "\n# ";
+        file.push_str(&text(64 * 1024 - file.len()));
+        assert_eq!(file.len(), 64 * 1024);
+        assert_eq!(read_all(&wallet_qr_parts(file.clone())), done(&file));
+        // 80 bytes is Sparrow's low density.
+        let (count, parts) = shown(&file, 80, 1);
+        assert_eq!(scan(&QrPartsReader::new(), parts.take(count)), file);
+        let WalletFileRead::Read { wallet } = wallet_file_read(file, KeyNetwork::Test) else {
+            panic!("the app reads a file of 64 KiB");
+        };
+        assert_eq!(wallet.descriptor, stored);
+    }
+
+    // Sparrow shows parts without end at 80, 400 or 1000 bytes a fragment:
+    // https://github.com/sparrowwallet/sparrow/blob/26c6e1928413f6f8369c9325f20b468439757636/src/main/java/com/sparrowwallet/sparrow/control/QRDensity.java
+    #[test]
+    fn a_sparrow_animation_reads_back_from_plain_and_mixed_parts() {
+        let file = wallet_descriptor_text(largest_wallet(), KeyNetwork::Test).unwrap();
+        for fragment in [80, 400, 1000] {
+            let (count, _) = shown(&file, fragment, 1);
+            // From the start with every third frame missed, from the middle, and long after the last plain part.
+            for (from, missed) in [(1, 3), (count / 2 + 1, 5), (count + 1, usize::MAX)] {
+                let (_, parts) = shown(&file, fragment, from);
+                let seen = parts
+                    .take(20 * count)
+                    .enumerate()
+                    .filter(|(i, _)| i % missed != missed - 1)
+                    .map(|(_, part)| part);
+                assert_eq!(
+                    scan(&QrPartsReader::new(), seen),
+                    file,
+                    "{fragment} bytes, from part {from} of {count}"
+                );
+            }
+        }
+    }
+
+    // Nunchuk makes parts 1 to 2N + 1 in capitals and shows them in a loop, at 50, 100, 200 or 1000 bytes a fragment:
+    // https://github.com/nunchuk-io/libnunchuk/blob/a1551de7a81dca46f95d106cb93f37bc2229a1ad/src/nunchukutils.cpp#L1215-L1227
+    // https://github.com/nunchuk-io/nunchuk-android/blob/33aea54fe4702a21b37ae817037a9eb147d1c037/nunchuk-core/src/main/java/com/nunchuk/android/core/util/Util.kt#L119-L122
+    #[test]
+    fn a_nunchuk_animation_reads_back_from_plain_and_mixed_parts() {
+        let file = wallet_bsms_record(largest_wallet(), KeyNetwork::Test).unwrap();
+        for fragment in [50, 100, 200, 1000] {
+            let (count, parts) = shown(&file, fragment, 1);
+            let made: Vec<String> = parts
+                .take(2 * count + 1)
+                .map(|p| p.to_uppercase())
+                .collect();
+            for from in [0, count / 2, count] {
+                let looped = made.iter().cycle().skip(from).take(3 * made.len()).cloned();
+                assert_eq!(
+                    scan(&QrPartsReader::new(), looped),
+                    file,
+                    "{fragment} bytes, from part {} of {count}",
+                    from + 1
+                );
+            }
+        }
     }
 }
