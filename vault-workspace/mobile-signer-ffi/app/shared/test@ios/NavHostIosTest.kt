@@ -9,6 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -235,18 +238,46 @@ class NavHostIosTest {
         fun textInView(text: String): Boolean =
             nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }.run { boundsInRoot.height >= size.height - 1 && size.height > 0 }
 
-        /** Whether all of [text] is on the screen. A text that takes all the height it was given may have lost its last lines, so it is not. */
-        fun drawnWhole(text: String): Boolean {
-            val node = nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }
+        /** Whether all of [text] is on the screen. */
+        fun drawnWhole(text: String): Boolean = notCut(text) && onScreen(said(text))
+
+        /** Whether the last line of [text] is on the screen, though its first may be scrolled out. */
+        fun endsOnScreen(text: String): Boolean = notCut(text) && said(text).run { positionInWindow.y + size.height } in 0f..height.toFloat()
+
+        /** A text that takes all the height it was given may have lost its last lines. */
+        private fun notCut(text: String): Boolean {
             val layout = mutableListOf<TextLayoutResult>()
-            assertNotNull(node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action, "$text is a text").invoke(layout)
-            return onScreen(node) && layout.single().run { size.height < layoutInput.constraints.maxHeight }
+            assertNotNull(said(text).config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action, "$text is a text").invoke(layout)
+            return layout.single().run { size.height < layoutInput.constraints.maxHeight }
         }
 
-        /** Whether [tag]'s button is on the screen, tall enough for a finger. */
-        fun wholeButton(tag: String): Boolean = node(tag).run { size.height >= 48 && onScreen(this) }
+        private fun said(text: String): SemanticsNode = nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }
+
+        /** Whether [tag]'s button is on the screen in its full height. */
+        fun wholeButton(tag: String): Boolean = node(tag).run { size.height == 54 && onScreen(this) }
 
         private fun onScreen(node: SemanticsNode): Boolean = node.boundsInWindow.let { it.height >= node.size.height - 1 && it.top >= 0 && it.bottom <= height }
+
+        /** A finger that lands on [text], flicks down by [by], or up when that is negative, and lifts. */
+        suspend fun swipe(text: String, by: Float) = finger(said(text).boundsInWindow.center, by)
+
+        /** A finger's tap on [tag], which needs a button that has a size and is in view, as [tap] does not. */
+        suspend fun press(tag: String) = finger(node(tag).boundsInWindow.center, 0f)
+
+        /** The events are 16 ms apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
+        private suspend fun finger(from: Offset, by: Float) {
+            val began = frames.elapsedNow().inWholeMilliseconds
+            fun send(type: PointerEventType, step: Int) =
+                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + 16 * step, type = PointerType.Touch)
+            send(PointerEventType.Press, 0)
+            frame()
+            for (step in 1..10) {
+                send(PointerEventType.Move, step)
+                frame()
+            }
+            send(PointerEventType.Release, 10)
+            rest()
+        }
 
         fun top(tag: String): Float = node(tag).boundsInRoot.top
 
@@ -2452,28 +2483,69 @@ class NavHostIosTest {
         }
     }
 
+    /** The confirm of a new list, open on a phone whose page is [width] x [height] at [fontScale]. */
+    private suspend fun startListSheet(phone: Phone, owner: Biometrics, width: Int, height: Int, fontScale: Float, before: suspend Screen.() -> Unit = {}): Screen =
+        Screen(height = height, width = width, fontScale = fontScale) {
+            MebitNavHost(phone.wallets, Stop(MovieRoute.VaultList, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
+        }.apply {
+            until("cta_start_list")
+            settle()
+            before()
+            tap("cta_start_list")
+            until("cta_start_list_cancel")
+            rest()
+        }
+
     @Test
     fun onASmallPhoneWithLargeTextTheNoticeTheButtonAndTheSheetAreWhole(): Unit = runBlocking {
         for (fontScale in listOf(1f, 1.3f, 2f)) {
-            val (_, phone) = phoneWithAnOldListThatNeverOpens()
             val where = "at text x$fontScale"
-            smallPhone(fontScale) {
-                MebitNavHost(phone.wallets, Stop(MovieRoute.VaultList, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = OwnerCheck())
-            }.run {
-                until("cta_start_list")
-                settle()
+            startListSheet(phoneWithAnOldListThatNeverOpens().second, OwnerCheck(), width = 360, height = 568, fontScale) {
                 assertTrue(drawnWhole(text("vaults_notice")), "the notice $where")
                 if (fontScale > 1.3f) scroll(toEnd = true)
                 assertTrue(wholeButton("cta_start_list"), "the button $where")
-                tap("cta_start_list")
-                until("cta_start_list_cancel")
-                rest()
+            }.run {
                 for (line in listOf(START_LIST_TITLE, START_LIST_BODY)) assertTrue(drawnWhole(line), "$line $where")
+                if (fontScale > 1.3f) swipe(START_LIST_BODY, by = -200f)
                 for (tag in listOf("cta_start_list_confirm", "cta_start_list_cancel")) assertTrue(wholeButton(tag), "$tag $where")
                 close()
             }
         }
     }
+
+    // The largest text on the largest display size. The buttons come after the text, so a sheet cut at the page's end has none.
+    @Test
+    fun aConfirmSheetTallerThanThePageScrollsToItsButtonsAndItsConfirmWorks(): Unit = runBlocking {
+        val (_, phone) = phoneWithAnOldListThatNeverOpens()
+        startListSheet(phone, OwnerCheck(), width = 320, height = 497, fontScale = 2f).run {
+            assertTrue(drawnWhole(START_LIST_TITLE), "the sheet opens at its title")
+            swipe(START_LIST_BODY, by = -300f)
+            assertTrue(endsOnScreen(START_LIST_BODY), "the end of the text")
+            for (tag in listOf("cta_start_list_confirm", "cta_start_list_cancel")) assertTrue(wholeButton(tag), tag)
+            press("cta_start_list_confirm")
+            until("vaults_empty")
+            close()
+        }
+        assertEquals(1, phone.storage.deletes)
+    }
+
+    @Test
+    fun aSwipeDownOnAConfirmSheetsTextClosesItAndStartsNothing(): Unit = runBlocking {
+        for ((case, width, height, fontScale) in listOf(Page("the sheet fits", 360, 568, 1f), Page("the sheet is taller than the page, at its top", 320, 497, 2f))) {
+            val (_, phone) = phoneWithAnOldListThatNeverOpens()
+            val owner = OwnerCheck()
+            startListSheet(phone, owner, width, height, fontScale).run {
+                // Now and then this host sees no speed at the lift and the sheet springs back, so the finger gets a few tries.
+                repeat(5) { if ("dialog_start_list" in tags()) swipe(START_LIST_TITLE, by = 200f) }
+                assertEquals(listOf("vaults_notice", "cta_start_list"), saysOfTheOldList(), case)
+                close()
+            }
+            assertEquals(emptyList(), owner.asked, case)
+            assertEquals(0, phone.storage.deletes, case)
+        }
+    }
+
+    private data class Page(val case: String, val width: Int, val height: Int, val fontScale: Float)
 
     /** Two keys of other phones, real ones, because this host reads them with the real core. */
     private fun otherPhones(): List<SavedKey> = (1..2).map { n ->
