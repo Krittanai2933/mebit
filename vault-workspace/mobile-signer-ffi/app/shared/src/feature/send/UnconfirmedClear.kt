@@ -38,6 +38,7 @@ import com.mebit.app.data.GuardExits
 import com.mebit.app.data.HeldReplacement
 import com.mebit.app.data.HomeSource
 import com.mebit.app.data.PhoneSingleSigChain
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.Repost
 import com.mebit.app.data.SendDraft
@@ -122,7 +123,7 @@ internal fun UnconfirmedClearControl(
         PrimaryCta(
             if (repost.step == Step.Retry) copy.running else copy.label,
             "unconfirmed_repost",
-            { repost.start(scope, pending.txid, confirmRepost, draft) { exits.repost() } },
+            { repost.start(scope, pending.txid, confirmRepost, draft, cancel = pending.holdsCancel) { exits.repost() } },
             enabled = !repost.running,
             height = 44.dp,
         )
@@ -130,7 +131,7 @@ internal fun UnconfirmedClearControl(
             Repost.Unknown -> Note(copy.unknown, "unconfirmed_repost_unknown")
             Repost.Refused -> Note(copy.refused, "unconfirmed_repost_refused")
             Repost.Failed -> Note(copy.failed, "unconfirmed_repost_failed")
-            Repost.Out, null -> Unit
+            Repost.Out, Repost.Found, null -> Unit
         }
         replacements(pending)
     }
@@ -273,7 +274,7 @@ private fun PhoneReplacementControls(
             Repost.Unknown -> Note(copy.unknown, "replacement_unknown")
             Repost.Refused -> Note(copy.refused, "replacement_refused")
             Repost.Failed -> Note(copy.failed, "replacement_failed")
-            Repost.Out -> Unit
+            Repost.Out, Repost.Found -> Unit
         }
     }
     repost.signFailure?.takeIf { it.from == pending.txid && it.line != EARLIER_UNSETTLED }?.let { Note(it.line, "replacement_not_signed") }
@@ -387,17 +388,20 @@ private fun Note(line: String, tag: String) {
 }
 
 /**
- * What a screen shows once a post on it put a transaction out. After a repost or a fee bump the guard and its controls are gone, so
- * this line says where the payment went. A cancel that is out keeps its guard until a block holds it, so the line says to wait.
+ * What a screen shows once a read of the chain found the payment its form held ([SendDraft.found]), or a post on it put a transaction out.
+ * After a repost or a fee bump the guard and its controls are gone, so this line says where the payment went. A cancel that is out keeps its
+ * guard until a block holds it, so the line says to wait, and says nothing once that guard is gone.
  */
 @Composable
-internal fun RepostedNote(repost: RepostAttempt, wallet: HomeSource) {
+internal fun RepostedNote(repost: RepostAttempt, wallet: HomeSource, draft: SendDraft) {
+    draft.found?.let { return PaymentFoundNote(it) }
     val waiting = (wallet.unconfirmedSend as? UnconfirmedSend)?.takeIf { it.holdsCancel }?.txid
-    val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out }
+    val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out && (it.kind != Replacement.Cancel || it.txid == waiting) }
     val (line, txid, tag) = when {
         replaced != null -> Triple(replaced.kind.copy.out, replaced.txid, "replacement_out")
         repost.outTxid == null -> return
         repost.outTxid == waiting -> Triple(CANCEL_COPY.out, waiting, "replacement_out")
+        repost.done?.cancel == true -> return
         else -> return RepostOutNote(repost.outTxid.orEmpty())
     }
     OutNote(line, txid.orEmpty(), tag)
@@ -407,14 +411,19 @@ internal fun RepostedNote(repost: RepostAttempt, wallet: HomeSource) {
 @Composable
 internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการเดิมออกไปแล้ว", txid, "unconfirmed_repost_out")
 
+/** What a screen shows in place of a payment of unknown outcome that a read of the chain [found]: that it went out, or that its cancel did. The cancel's words are a draft awaiting design review (open item 119). */
+@Composable
+internal fun PaymentFoundNote(found: PostedPayment) =
+    if (found.cancelled) OutNote("ยกเลิกรายการนี้แล้ว", found.txid, "payment_found_cancelled") else OutNote("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
+
 @Composable
 private fun OutNote(line: String, txid: String, tag: String) {
     Spacer(modifier = Modifier.height(12.dp))
     Text("$line · txid ${shorten(txid, "…")}", color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
 }
 
-/** How one repost on a screen ended, with the [txid] of the guard it posted again. */
-internal data class Reposted(val txid: String, val outcome: Repost)
+/** How one repost on a screen ended, with the [txid] of the guard it posted again, and whether those bytes were a [cancel]. */
+internal data class Reposted(val txid: String, val outcome: Repost, val cancel: Boolean = false)
 
 /** How the post of a [kind] replacement on a screen ended. [from] is the guard it replaced and [txid] its own. */
 internal data class Replaced(val kind: Replacement, val from: String, val txid: String, val outcome: Repost)
@@ -527,11 +536,11 @@ internal class RepostAttempt {
     }
 
     /** Asks the owner through [confirm], the check that signing asks, and only then runs [post] off the main thread for the guard [txid]. */
-    suspend fun run(txid: String, confirm: suspend () -> Boolean, post: suspend () -> Repost) {
+    suspend fun run(txid: String, confirm: suspend () -> Boolean, cancel: Boolean = false, post: suspend () -> Repost) {
         if (running) return
         step = Step.Retry
         try {
-            if (confirm()) done = Reposted(txid, withContext(Dispatchers.Default) { post() })
+            if (confirm()) done = Reposted(txid, withContext(Dispatchers.Default) { post() }, cancel)
         } finally {
             step = null
         }
@@ -542,8 +551,8 @@ internal class RepostAttempt {
      * that learns it is out, because the draft may hold that payment and a second review of it would pay twice. Leaving the screen
      * cancels [scope], which can keep the post from starting but never keeps the draft of a payment that went out.
      */
-    fun start(scope: CoroutineScope, txid: String, confirm: suspend () -> Boolean, draft: SendDraft, post: suspend () -> Repost): Job =
-        scope.launch { run(txid, confirm) { postDropping(draft, post) } }
+    fun start(scope: CoroutineScope, txid: String, confirm: suspend () -> Boolean, draft: SendDraft, cancel: Boolean = false, post: suspend () -> Repost): Job =
+        scope.launch { run(txid, confirm, cancel) { postDropping(draft, post) } }
 
     /**
      * [post], then the drop of [draft] once it is out. Not cancellable, because a cancelled [post] still finishes and clears the guard, and then
@@ -552,7 +561,7 @@ internal class RepostAttempt {
     private suspend fun postDropping(draft: SendDraft, post: suspend () -> Repost): Repost = withContext(NonCancellable) {
         post().also {
             if (it == Repost.Out) {
-                sent = sent ?: draft.request
+                sent = sent ?: draft.shown
                 draft.reset()
             }
         }

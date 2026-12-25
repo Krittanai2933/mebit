@@ -733,7 +733,13 @@ class Wallets internal constructor(
         // Only a history that lists the payment settles its guard, as a one-key bind settles its own. The empty list of a failed read says nothing.
         history?.getOrNull()?.let { listed ->
             val key = vaultGuardKey(vault)
-            (vaultPayments.of(key) as? UnconfirmedSend)?.takeIf { it.settledBy(listed) }?.let { vaultPayments.settle(key, it) }
+            val guard = vaultPayments.of(key) as? UnconfirmedSend
+            val found = guard?.foundIn(listed)
+            if (guard != null && found != null) {
+                vaultPayments.found(guard, found)
+                // The send that posted it, when it still lives, takes it off its screens.
+                if (vaultPayments.settle(key, guard)) vaultPayments.letGo(key, guard)
+            }
         }
         snapshot?.scan
     }

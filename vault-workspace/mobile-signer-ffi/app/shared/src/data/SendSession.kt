@@ -39,10 +39,13 @@ enum class Replacement {
     Cancel,
 }
 
-/** How a [PhoneSingleSigChain.repost] or a [PhoneSingleSigChain.postReplacement] ended. Only [Out] drops the guard, and not one whose chain holds a cancel. */
+/** How a [PhoneSingleSigChain.repost] or a [PhoneSingleSigChain.postReplacement] ended. Only [Out] and [Found] drop the guard, and [Out] not one whose chain holds a cancel. */
 enum class Repost {
     /** The node took the bytes, or answered that it already holds or has confirmed them, so the payment is out. */
     Out,
+
+    /** A read of the chain found the payment, or another of its chain, meanwhile, whatever this post was answered. [SendDraft.found] names it. */
+    Found,
 
     /** The answer was lost again and the explorer does not list the txid. */
     Unknown,
@@ -254,6 +257,12 @@ data class FeeTile(val tier: FeeTier, val satPerVb: Long, val feeSats: Long)
  */
 data class SendRequest(val destination: String, val amountSats: Long, val rateSatVb: Long, val sendAll: Boolean)
 
+/**
+ * A payment this run posted: what the form asked ([request]) and what was signed. A fee bump of it has its own [txid], [amountSats] and
+ * [feeSats]. A cancel of it is [cancelled], with its own [txid] and the figures of the payment it takes back.
+ */
+data class PostedPayment(val txid: String, val request: SendRequest, val amountSats: Long, val feeSats: Long, val cancelled: Boolean = false)
+
 /** What Review shows for [request]: the fee, amount and folded change the core would sign for it on the chain as [quoted] read it, and whether it pays the wallet itself. */
 data class SendQuote(val request: SendRequest, val quoted: QuotedSend, val toSelf: Boolean = false) {
     val feeSats: Long get() = quoted.feeSats.toLong()
@@ -372,6 +381,28 @@ class SendDraft(val typicalVsize: Long) {
     var lastError: String? by mutableStateOf(null)
         private set
 
+    private var foundPayment: PostedPayment? by mutableStateOf(null)
+
+    /** The payment this form lost to [takeFound], while nothing is typed since, so no screen speaks of it over a new one. */
+    val found: PostedPayment? get() = foundPayment.takeIf { destination.isEmpty() && amountText.isEmpty() }
+
+    /** What a screen past the form shows: the [found] payment, which the form no longer holds, else [request]. */
+    val shown: SendRequest get() = found?.request ?: request
+
+    /**
+     * Empties the form and names [payment] in [found], because a read of the chain found it after its post got no answer, and a second review
+     * of it would pay twice. False, changing nothing, once the user typed an address or an amount that is not that payment's. The rate does
+     * not count, and neither does the amount of a send all, because both follow the fee tiers and the balance with nothing typed.
+     */
+    internal fun takeFound(payment: PostedPayment): Boolean {
+        val posted = payment.request
+        val sameAmount = if (posted.sendAll) sendAllMarked else !sendAllMarked && amountSats == posted.amountSats
+        if (destination.isNotEmpty() && destination != posted.destination || amountText.isNotEmpty() && !sameAmount) return false
+        reset()
+        foundPayment = payment
+        return true
+    }
+
     /** A new payment: nothing typed, normal fee. */
     fun reset() {
         destination = ""
@@ -380,6 +411,7 @@ class SendDraft(val typicalVsize: Long) {
         sendAllMarked = false
         chooseTier(FeeTier.Normal)
         lastError = null
+        foundPayment = null
     }
 
     /** Takes what the user typed in the amount field, in BTC. An empty or unreadable text means no amount yet. */

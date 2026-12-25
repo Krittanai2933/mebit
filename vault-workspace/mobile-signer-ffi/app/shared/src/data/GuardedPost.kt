@@ -1,5 +1,6 @@
 package com.mebit.app.data
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.KeyNetwork
@@ -25,11 +26,12 @@ data class UnconfirmedSend(
     val holdsCancel: Boolean = false,
 ) : Unsettled {
     /**
-     * Whether [history] shows this chain settled. It must list the txid or one this replaced, and once the chain holds a cancel only
-     * with a block behind it, because until a block holds one transaction of the chain the payment it cancels may still confirm.
+     * The transaction of this chain that [history] shows is out, which settles it, or null. It is the txid or one this replaced, and once the
+     * chain holds a cancel only one with a block behind it, because until a block holds one transaction of the chain the payment it cancels
+     * may still confirm.
      */
-    fun settledBy(history: List<HotTx>): Boolean =
-        history.any { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }
+    fun foundIn(history: List<HotTx>): String? =
+        history.filter { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }.maxByOrNull { it.confirmations }?.txid
 }
 
 /** The guard file is on the phone but cannot be read or decoded, so a payment may be out whose txid and time are lost. No explorer can settle it, only the user. */
@@ -91,6 +93,22 @@ internal fun postWithGuard(
     return Posted.Out
 }
 
+/**
+ * Runs [change] as one step for every screen, and again from the start when another thread wrote the same state meanwhile, so the user's
+ * typing is never lost under it. Only state may change in it, because it can run more than once.
+ */
+internal fun inOneStep(change: () -> Unit) {
+    while (true) {
+        val step = Snapshot.takeMutableSnapshot()
+        try {
+            step.enter(change)
+            if (step.apply().succeeded) return
+        } finally {
+            step.dispose()
+        }
+    }
+}
+
 /** The line a screen shows for [posted], null once it is out. */
 internal fun postedLine(posted: Posted): String? = when (posted) {
     Posted.Out -> null
@@ -123,7 +141,7 @@ interface GuardExits {
     /** Whether the clear may be offered now: once the payment is old enough by the phone clock ([clearOffered]), at once for a damaged guard. */
     fun unconfirmedClearOffered(): Boolean
 
-    /** Posts the guard's own signed bytes again, the same transaction, so it can never pay twice. Only [Repost.Out] drops the guard. */
+    /** Posts the guard's own signed bytes again, the same transaction, so it can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard. */
     suspend fun repost(): Repost
 
     /** Drops [guard] here and on the phone once the user checked it is not out. False, with it kept, when the phone could not drop it. */

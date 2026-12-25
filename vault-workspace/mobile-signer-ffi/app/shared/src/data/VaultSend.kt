@@ -58,7 +58,7 @@ sealed interface VaultSendState {
      */
     data class Collecting(val payment: VaultPayment, val stale: Boolean = false) : VaultSendState
 
-    /** The node took [payment]'s transaction, which the review still draws while it leaves, and the phone learned so at [atSeconds], 5.9's date. */
+    /** The node took [payment]'s transaction, or a read found it on the chain. The review still draws it while it leaves, and the phone learned so at [atSeconds], 5.9's date. */
     data class Sent(val payment: VaultPayment, val atSeconds: Long) : VaultSendState
 }
 
@@ -299,7 +299,8 @@ class VaultSend internal constructor(
      * as a one-key [PhoneSingleSigChain.post] does. A finished transaction of another txid than the one 5.2 showed is neither guarded nor posted.
      * A guard that already names this txid means these same bytes may be out, so they go again, which can never pay twice, and any other
      * guard refuses. Out: the guard goes and [state] is [VaultSendState.Sent]. An unknown outcome keeps the guard. The node's refusal of a
-     * first post drops the guard and makes the payment stale, with no [lastError]. Refused while a signature holds the send. Blocks.
+     * first post drops the guard and makes the payment stale, with no [lastError]. Refused while a signature holds the send. A payment that a
+     * read of the wallet found on the chain meanwhile is out whatever its post was answered. Blocks.
      */
     fun broadcast(): Boolean = synchronized(lock) {
         lastError = null
@@ -312,7 +313,8 @@ class VaultSend internal constructor(
             val ready = core.finish(descriptor, network, held.review.psbt, held.txid)
             if (ready.txid != held.txid) return@synchronized fail(PAYMENT_CHANGED)
             val pending = UnconfirmedSend(ready.txid, nowSeconds(), ready.hex.takeIf { txidOf(it) == ready.txid })
-            when (val claim = guards.claim(guardKey, pending)) {
+            val post = PostedSend(PostedPayment(held.txid, draft.request, held.amountSats.toLong(), held.feeSats.toLong()), ::takeFound)
+            when (val claim = guards.claim(guardKey, pending, post)) {
                 Claim.Written -> firstPost(held, pending, ready.hex)
                 is Claim.Taken -> if (claim.earlier.txid == ready.txid) repostSame(held, claim.earlier) else refused(claim.earlier)
                 Claim.Damaged -> refused(DamagedGuard)
@@ -328,7 +330,8 @@ class VaultSend internal constructor(
     /**
      * 5.1's way out of a payment of unknown outcome: posts the guard's own signed bytes again ([PendingPayments.repost]), which can never pay
      * twice. Out drops the guard and, in the same step, [draft] and the payment held for signatures, because either may be the payment that
-     * just went out and a second review of it would pay twice. Every other end keeps them all, a refusal included, because the payment may have confirmed. The screen asks the
+     * just went out and a second review of it would pay twice. Found drops them too, but for a form that holds another payment by then
+     * ([takeFound]). Every other end keeps them all, a refusal included, because the payment may have confirmed. The screen asks the
      * owner first. Failed while a signature holds the send, whose claim this would end. Blocks.
      */
     fun repostGuarded(): Repost = synchronized(lock) {
@@ -337,6 +340,15 @@ class VaultSend internal constructor(
         busy = VaultBusy.Posting
         try {
             val outcome = guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) } ?: Repost.Failed
+            if (guards.isFound(earlier)) {
+                if (guards.settle(guardKey, earlier)) {
+                    guards.letGo(guardKey, earlier) {
+                        guard = null
+                        lastError = null
+                    }
+                }
+                return@synchronized Repost.Found
+            }
             if (outcome == Repost.Out) {
                 if (guards.settle(guardKey, earlier)) guard = null
                 draft.reset()
@@ -373,12 +385,28 @@ class VaultSend internal constructor(
     private fun heldFor(index: Int): VaultPayment? =
         (state as? VaultSendState.Collecting)?.takeIf { !it.stale && needsKey(index) }?.payment
 
+    /**
+     * A read of the wallet found [payment], which this send posted, on the chain ([PostedSend.onFound], so this changes only state). The guard and
+     * its line go, the payment held is [VaultSendState.Sent], and it leaves [draft]. Runs on the read's thread and never takes [lock], which a
+     * post holds while it waits.
+     */
+    private fun takeFound(payment: PostedPayment) {
+        if ((guard as? UnconfirmedSend)?.txid == payment.txid) {
+            guard = null
+            lastError = null
+        }
+        draft.takeFound(payment)
+        val held = (state as? VaultSendState.Collecting)?.payment
+        if (held?.txid == payment.txid) state = VaultSendState.Sent(held, nowSeconds())
+    }
+
     private fun firstPost(held: VaultPayment, pending: UnconfirmedSend, hex: String): Boolean = try {
         core.postHex(network, hex, pending.txid)
         out(held, pending)
     } catch (e: MobileSignerException.BroadcastUnknown) {
-        unknown(pending)
+        unknown(held, pending)
     } catch (e: MobileSignerException.InvalidPsbtJson) {
+        if (guards.isFound(pending)) return out(held, pending)
         // Nothing is out: the node refused these bytes, or the core refused before it posted anything.
         guards.settle(guardKey, pending)
         if (refusedByNode(e)) {
@@ -389,27 +417,31 @@ class VaultSend internal constructor(
             fail(sendErrorThai(e.message))
         }
     } catch (e: Exception) {
-        unknown(pending)
+        unknown(held, pending)
     }
 
-    private fun repostSame(held: VaultPayment, earlier: UnconfirmedSend): Boolean =
-        when (guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) } ?: Repost.Failed) {
-            Repost.Out -> out(held, earlier)
-            Repost.Unknown -> unknown(earlier)
+    private fun repostSame(held: VaultPayment, earlier: UnconfirmedSend): Boolean {
+        val outcome = guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) } ?: Repost.Failed
+        return when (if (guards.isFound(earlier)) Repost.Found else outcome) {
+            Repost.Out, Repost.Found -> out(held, earlier)
+            Repost.Unknown -> unknown(held, earlier)
             Repost.Refused, Repost.Failed -> {
                 guard = earlier
                 fail(REPOST_NOT_TAKEN)
             }
         }
+    }
 
+    /** [held] is out, which a read that found it first may have said already ([takeFound]). */
     private fun out(held: VaultPayment, sent: UnconfirmedSend): Boolean {
         guards.settle(guardKey, sent)
         guard = null
-        state = VaultSendState.Sent(held, nowSeconds())
+        if (state !is VaultSendState.Sent) state = VaultSendState.Sent(held, nowSeconds())
         return true
     }
 
-    private fun unknown(pending: UnconfirmedSend): Boolean {
+    private fun unknown(held: VaultPayment, pending: UnconfirmedSend): Boolean {
+        if (guards.isFound(pending)) return out(held, pending)
         guard = pending
         return fail(SEND_UNKNOWN)
     }

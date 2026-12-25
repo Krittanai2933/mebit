@@ -33,6 +33,17 @@ sealed interface Swap {
 }
 
 /**
+ * What the send that posted a payment leaves for a read that finds it later: [chain], by txid each transaction this run posted that may be the
+ * one that is out, and [onFound], which takes the one found off that send's form and changes only state ([inOneStep]).
+ */
+class PostedSend private constructor(internal val chain: Map<String, PostedPayment>, internal val onFound: (PostedPayment) -> Unit) {
+    constructor(payment: PostedPayment, onFound: (PostedPayment) -> Unit) : this(mapOf(payment.txid to payment), onFound)
+
+    /** This, with [next] as another transaction of the chain. */
+    internal fun and(next: PostedPayment) = PostedSend(chain + (next.txid to next), onFound)
+}
+
+/**
  * The pay-twice guards on this phone: for each wallet, the payment that may be out. A key is 8 hex: a one-key wallet's guardKey, or the
  * master fingerprint that a build before [SingleSigRecord] used, which stops every one-key wallet of that key ([OneKeyGuard]). They live in [file], a
  * plain file in app storage that no backup copies, not in the secure store, so a phone that cannot keep a secret still keeps its
@@ -40,6 +51,8 @@ sealed interface Swap {
  * since that kept it, which the chain makes public once a payment is out and which leaves with its line.
  * Every call holds one lock for the whole process, so two live instances of one wallet never both find no guard and both post.
  * With no [file] there is nowhere to keep a guard, so every claim is [Claim.NotSaved].
+ * A guard leaves because its payment is out or because it is not, and the file says neither. Why one left is kept in memory only: that a read
+ * of the chain [found] it, which [letGo] tells the send that posted it in this run.
  *
  * The file holds one line per wallet, "fingerprint txid seconds" or "fingerprint txid seconds hex", and a newline, the txid empty or
  * 64 lowercase hex, and the hex a transaction whose txid is the line's ([txidOf]). A replacement's line ([swap]) adds the txids it
@@ -54,6 +67,12 @@ sealed interface Swap {
  * that payment settles.
  */
 class PendingPayments internal constructor(private val file: PlainFile?) : KeyGuards {
+    /** By wallet, the last payment this run posted. Read and written only under [guardLock], as [foundTxids]. */
+    private val posts = mutableMapOf<String, PostedSend>()
+
+    /** By a guard's txid, the transaction of its chain that a read found out. */
+    private val foundTxids = mutableMapOf<String, String>()
+
     /** The guard of the wallet [fingerprint]: null when it has none or there is no [file], and [DamagedGuard] while the file is damaged, or was and this wallet is not cleared. */
     override fun of(fingerprint: String): Unsettled? = synchronized(guardLock) {
         val f = file ?: return@synchronized null
@@ -61,12 +80,15 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         guards.of(fingerprint)
     }
 
-    /** Writes [send] as the guard of [fingerprint], unless that wallet already has one, or the file is damaged or cannot take it. */
-    fun claim(fingerprint: String, send: UnconfirmedSend): Claim = synchronized(guardLock) {
+    /** Writes [send] as the guard of [fingerprint], unless that wallet already has one, or the file is damaged or cannot take it. [post] is what [letGo] tells once a read [found] it. */
+    fun claim(fingerprint: String, send: UnconfirmedSend, post: PostedSend? = null): Claim = synchronized(guardLock) {
         val f = file ?: return@synchronized Claim.NotSaved
         val guards = f.guards() ?: return@synchronized Claim.Damaged
         guards.of(fingerprint)?.let { return@synchronized if (it is UnconfirmedSend) Claim.Taken(it) else Claim.Damaged }
-        if (f.add(guards, fingerprint, send)) Claim.Written else Claim.NotSaved
+        if (!f.add(guards, fingerprint, send)) return@synchronized Claim.NotSaved
+        foundTxids -= send.txid
+        if (post == null) posts -= fingerprint else posts[fingerprint] = post
+        Claim.Written
     }
 
     /**
@@ -105,15 +127,17 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      * Writes [next] as the guard of [fingerprint] in place of [earlier], while the wallet's line still names [earlier]'s txid, and
      * otherwise writes nothing and says what the file holds. [next] must keep its signed transaction, name the whole chain it
      * replaces, [earlier]'s and [earlier] itself, and keep a cancel mark the chain holds, because any payment of the chain may be the
-     * one that is out, and only a block settles a cancel.
+     * one that is out, and only a block settles a cancel. [posted] makes [next]'s payment from [earlier]'s, for a chain this run began.
      */
-    fun swap(fingerprint: String, earlier: UnconfirmedSend, next: UnconfirmedSend): Swap = synchronized(guardLock) {
+    fun swap(fingerprint: String, earlier: UnconfirmedSend, next: UnconfirmedSend, posted: (PostedPayment) -> PostedPayment = { it.copy(txid = next.txid) }): Swap = synchronized(guardLock) {
         val f = file ?: return@synchronized Swap.NotSaved
         val guards = f.guards() ?: return@synchronized Swap.Changed(DamagedGuard)
         val now = guards.of(fingerprint)
         if (now !is UnconfirmedSend || now.txid != earlier.txid) return@synchronized Swap.Changed(now)
         val follows = next.hex != null && next.replaces == earlier.replaces + earlier.txid && (next.holdsCancel || !earlier.holdsCancel)
-        if (follows && next.writable() && f.write(encode(guards.copy(lines = guards.lines + (fingerprint to next))))) Swap.Written else Swap.NotSaved
+        if (!follows || !next.writable() || !f.write(encode(guards.copy(lines = guards.lines + (fingerprint to next))))) return@synchronized Swap.NotSaved
+        posts[fingerprint]?.let { post -> post.chain[earlier.txid]?.let { posts[fingerprint] = post.and(posted(it)) } }
+        Swap.Written
     }
 
     /**
@@ -156,6 +180,34 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
                 if (guards == null || (guards.of(fingerprint) as? UnconfirmedSend)?.txid != guard.txid) return@synchronized true
                 f.keep(guards.copy(lines = guards.lines - fingerprint))
             }
+        }
+    }
+
+    /** Keeps that a read of the chain found [txid], which settles [guard]. Before the [settle] of it, so whoever finds the guard gone after that can ask [isFound] why. */
+    fun found(guard: UnconfirmedSend, txid: String): Unit = synchronized(guardLock) { foundTxids[guard.txid] = txid }
+
+    /** Whether a read [found] the payment of [guard] since it was claimed, so whatever its post was answered it is out, or its cancel is. */
+    fun isFound(guard: UnconfirmedSend): Boolean = synchronized(guardLock) { guard.txid in foundTxids }
+
+    /** Forgets the post of [send], because its own answer says it is out and its send showed so, unless [fingerprint] posted another since. */
+    fun answered(fingerprint: String, send: UnconfirmedSend): Unit = synchronized(guardLock) {
+        if (posts[fingerprint]?.chain?.containsKey(send.txid) == true) posts -= fingerprint
+    }
+
+    /**
+     * Runs [forget], in which a wallet drops [guard] from its own state after [settle], and in the same step tells the send that posted it when
+     * a read [found] it ([PostedSend.onFound]). So no screen ever shows the guard gone with the paid payment still in the form. Tells nothing
+     * while the file still names that payment or a replacement of it, because the guard has not left then.
+     */
+    fun letGo(fingerprint: String, guard: Unsettled, forget: () -> Unit = {}) {
+        val (post, payment) = synchronized(guardLock) {
+            val waits = guard is UnconfirmedSend && (file?.guards()?.of(fingerprint) as? UnconfirmedSend)?.covers(guard) == true
+            val post = posts[fingerprint]
+            post to (guard as? UnconfirmedSend)?.takeUnless { waits }?.let { foundTxids[it.txid] }?.let { post?.chain?.get(it) }
+        }
+        inOneStep {
+            forget()
+            if (payment != null) post?.onFound?.invoke(payment)
         }
     }
 }

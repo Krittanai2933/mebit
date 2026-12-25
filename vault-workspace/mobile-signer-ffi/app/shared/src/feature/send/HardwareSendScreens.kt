@@ -34,7 +34,8 @@ internal fun SpendReview.paidSats(): Long = payments.sumOf { it.sats.toLong() }
 /**
  * Penpot 4.5.2 Review & Sign of a Jade or Safe 7 one-key wallet: Review 4.5 over the payment wallet_draft builds as Review opens, with
  * "เซ็นบน Jade" or "เซ็นบน Trezor" in place of Face ID. Nothing is signed here: the button opens Sign ([onSign]), which takes the draft
- * to the device. A draft that is refused, or a payment that may be out, says why where Review 4.5 says it, and the button stays off.
+ * to the device. A draft that is refused, or a payment that may be out, says why where Review 4.5 says it, and the button stays off. So it
+ * does once a read of the chain found the payment out ([SendDraft.found]): Review then shows what was signed and drafts nothing.
  */
 @Composable
 fun HardwareReviewScreen(
@@ -48,10 +49,11 @@ fun HardwareReviewScreen(
     val quote = rememberFiatQuote(quotes)
     var retries by remember { mutableIntStateOf(0) }
     var drafting by remember { mutableStateOf(true) }
-    val request = draft.request
+    val found = draft.found
+    val request = draft.shown
     LaunchedEffect(request, retries) {
         drafting = true
-        wallet.draft(request.destination, if (request.sendAll) null else request.amountSats, request.rateSatVb)
+        if (draft.found == null) wallet.draft(request.destination, if (request.sendAll) null else request.amountSats, request.rateSatVb)
         drafting = false
     }
     val payment = wallet.payment
@@ -67,13 +69,13 @@ fun HardwareReviewScreen(
         tag = "screen_hw/review",
         onBack = leave,
         onOpenCatalog = onOpenCatalog,
-        amountSats = review?.paidSats() ?: draft.amountSats,
-        sendAll = draft.isSendAll,
+        amountSats = found?.amountSats ?: review?.paidSats() ?: request.amountSats,
+        sendAll = request.sendAll,
         // Send all before its draft: the Send screen's one-coin estimate, which the draft replaces with what leaves. Open item 76.
-        estimate = draft.isSendAll && review == null,
-        destination = draft.destination,
+        estimate = request.sendAll && review == null && found == null,
+        destination = request.destination,
         from = wallet.wallet.name,
-        fee = if (drafting) "กำลังคำนวณ…" else review?.let { realFeeText(it.feeSats.toLong(), quote) } ?: "—",
+        fee = found?.let { realFeeText(it.feeSats, quote) } ?: if (drafting) "กำลังคำนวณ…" else review?.let { realFeeText(it.feeSats.toLong(), quote) } ?: "—",
         leavingSats = payment?.let { leavingSats(it.review.paidSats(), it.review.feeSats.toLong(), it.toSelf) },
         balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown },
         quote = quote,
@@ -85,13 +87,13 @@ fun HardwareReviewScreen(
                 linkLabel = "ยกเลิก",
                 linkTag = "cta_hw_review_cancel",
                 onLink = leave,
-                enabled = !drafting && wallet.payment is DevicePayment.Drafted && wallet.unconfirmedSend == null,
+                enabled = !drafting && wallet.payment is DevicePayment.Drafted && wallet.unconfirmedSend == null && found == null,
                 linkColor = MbBody,
             )
         },
     ) {
         val notDrafted = if (!drafting && review == null) wallet.lastError else null
-        reviewIssue(refused = false, failed = false, unconfirmedSend = wallet.unconfirmedSend != null, notQuoted = notDrafted)?.let {
+        reviewIssue(refused = false, failed = false, unconfirmedSend = wallet.unconfirmedSend != null, notQuoted = notDrafted, reposted = found != null)?.let {
             Spacer(modifier = Modifier.height(20.dp))
             IssueBanner(it.title, it.message, it.tag)
             if (it.retry) {
@@ -99,6 +101,7 @@ fun HardwareReviewScreen(
                 LinkRow("ลองอีกครั้ง", "cta_hw_review_redraft") { retries++ }
             }
         }
+        found?.let { PaymentFoundNote(it) }
     }
 }
 
@@ -108,7 +111,8 @@ fun HardwareReviewScreen(
  * [DescribedWallet.sign], which refuses a device of another key before anything shows on it. A Safe 7 that asks for its code gets the field
  * of 2.3.4, or 2.3.6's when this phone kept a pairing it forgot ([pairingKept]). "ส่งธุรกรรม" posts the signed payment, and [onSent] then
  * shows the slip; until then nothing is out, and Back or "ยกเลิกการเซ็น" lets the payment go. A post that ends unknown keeps its guard, and
- * under its banner come the retry of the kept bytes behind [confirmRepost] and the clear, as under a phone wallet's on Review 4.5.
+ * under its banner come the retry of the kept bytes behind [confirmRepost] and the clear, as under a phone wallet's on Review 4.5. Once a
+ * read of the chain found that payment out ([SendDraft.found]), the details of what was signed and a line of where it went take their place.
  */
 @Composable
 fun HardwareSignScreen(
@@ -132,6 +136,8 @@ fun HardwareSignScreen(
     }
     var posting by remember { mutableStateOf(false) }
     var postFailed by remember { mutableStateOf(false) }
+    // The post lets the payment go, so the page keeps what it showed for a payment found out later.
+    var posted by remember { mutableStateOf<SpendReview?>(null) }
     // Only a drafted payment goes to the device; the debug catalog opens this screen with none.
     LaunchedEffect(Unit) { if (wallet.payment is DevicePayment.Drafted) run.start() }
     // Back waits while the payment or its kept bytes are posted, because leaving would hide one that still goes out.
@@ -150,7 +156,7 @@ fun HardwareSignScreen(
         fingerprint = hw.fingerprint,
         eyebrow = "SIGN · ${hw.name}",
         signedSubtitle = "${deviceWord(hw.kind)} เซ็นแล้ว ตรวจรายการด้านล่างอีกครั้ง ส่งแล้วยกเลิกไม่ได้",
-        review = wallet.payment?.review,
+        review = wallet.payment?.review ?: posted.takeIf { draft.found != null },
         changeTo = hw.name,
         pairingKept = pairingKept,
         tag = "screen_hw/sign",
@@ -166,8 +172,9 @@ fun HardwareSignScreen(
                         if (!posting) {
                             posting = true
                             postFailed = false
+                            posted = wallet.payment?.review
                             scope.launch {
-                                val out = wallet.post()
+                                val out = wallet.post(draft)
                                 posting = false
                                 if (out) onSent() else postFailed = true
                             }
@@ -186,12 +193,12 @@ fun HardwareSignScreen(
         },
     ) {
         if (postFailed) {
-            reviewIssue(refused = false, failed = true, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError, reposted = repost.running || repost.wentOut)?.let {
+            reviewIssue(refused = false, failed = true, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError, reposted = repost.running || repost.wentOut || draft.found != null)?.let {
                 Spacer(modifier = Modifier.height(12.dp))
                 IssueBanner(it.title, it.message, it.tag)
             }
         }
         if (!posting) UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost)
-        RepostedNote(repost, wallet)
+        RepostedNote(repost, wallet, draft)
     }
 }
