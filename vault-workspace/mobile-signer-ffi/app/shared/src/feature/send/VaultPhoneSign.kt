@@ -34,7 +34,8 @@ import org.jetbrains.compose.resources.painterResource
  * 5.3.1.1's words when the owner check failed. As a device asks on its own screen, the page asks the owner ([confirmSign]) by itself once
  * it is on screen, and signs through [VaultSend.sign], the one way a phone key signs. ดำเนินการต่อ ([onContinue]) returns to 5.2,
  * ลองอีกครั้ง asks again, and Back or ยกเลิกการเซ็น leave. A key the payment no longer needs, or a send another signature holds, returns to 5.2
- * at once ([onBack]), which says why. A [sample] shows one state of the boards with their sample data and does nothing: the debug catalog.
+ * at once ([onBack]), which says why, and [SignFound] takes the page's place once a read of the chain found the payment out. A [sample] shows
+ * one state of the boards with their sample data and does nothing: the debug catalog.
  */
 @Composable
 fun SignOnPhoneScreen(
@@ -52,6 +53,7 @@ fun SignOnPhoneScreen(
         PhoneSignPage(sample.state, words, THIS_PHONE_KEY_NAME, "SIGN · ลายเซ็นที่ 1 จาก 2", SAMPLE_REVIEW, SAMPLE_WALLET, onBack, onOpenCatalog, {}, onContinue)
         return
     }
+    send?.draft?.found?.let { return SignFound(it, PHONE_SIGN_TAG, onBack, onOpenCatalog) }
     val payment = send?.payment
     if (send == null || signer == null || payment == null) {
         MebitScreen(eyebrow = "SIGN", title = "ตรวจสอบบนอุปกรณ์", onBack = onBack, onOpenCatalog = onOpenCatalog, tag = PHONE_SIGN_TAG) {

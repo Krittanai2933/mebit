@@ -68,13 +68,23 @@ internal class OneKeyGuard(
     fun lineOf(guard: UnconfirmedSend): String =
         if ((payments.of(fingerprint) as? UnconfirmedSend)?.txid == guard.txid) fingerprint else guardKey
 
-    /** Drops [guard] from this wallet's line and from the key's, whichever holds it. A settle of a line that does not hold it changes nothing. */
-    fun settle(guard: Unsettled): Boolean = payments.settle(guardKey, guard) && when (guard) {
-        is UnconfirmedSend -> keys.settle(fingerprint, guard)
-        // The damage is the file's, not a key's. A session that a key delete empties now would write a line with no name, which damages the file again.
-        DamagedGuard -> payments.settle(fingerprint, guard)
+    /**
+     * Drops [guard] from the line that holds it, this wallet's or the key's, and in the same step hands [forget] the other guard the phone still
+     * keeps for this wallet. [txid] is the transaction a read found, which its form loses in that step ([PendingPayments.letGo]). False, with
+     * nothing dropped, when the phone could not. No form of this run asked for a payment of the key's line, and that line stops every claim
+     * until it is gone, so only this wallet's own needs the one hold of the lock.
+     */
+    fun letGo(guard: Unsettled, txid: String? = null, forget: (kept: Unsettled?) -> Unit): Boolean {
+        val dropped = when (guard) {
+            is UnconfirmedSend -> (ofKey() as? UnconfirmedSend)?.txid != guard.txid || run {
+                if (txid != null) payments.found(guard, txid)
+                keys.settle(fingerprint, guard)
+            }
+            // The damage is the file's, not a key's. A session that a key delete empties now would write a line with no name, which damages the file again.
+            DamagedGuard -> payments.settle(guardKey, guard) && payments.settle(fingerprint, guard)
+        }
+        if (!dropped) return false
+        val older = ofKey().takeUnless { it == guard }
+        return payments.letGo(guardKey, guard, txid) { forget(payments.of(guardKey) ?: older) }
     }
-
-    /** [PendingPayments.letGo] for the payments of this wallet, the only ones it posts. */
-    fun letGo(guard: Unsettled, forget: () -> Unit) = payments.letGo(guardKey, guard, forget)
 }

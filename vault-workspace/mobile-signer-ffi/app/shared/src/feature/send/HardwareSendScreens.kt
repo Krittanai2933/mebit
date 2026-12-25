@@ -3,6 +3,7 @@ package com.mebit.app.feature.send
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,7 +113,8 @@ fun HardwareReviewScreen(
  * of 2.3.4, or 2.3.6's when this phone kept a pairing it forgot ([pairingKept]). "ส่งธุรกรรม" posts the signed payment, and [onSent] then
  * shows the slip; until then nothing is out, and Back or "ยกเลิกการเซ็น" lets the payment go. A post that ends unknown keeps its guard, and
  * under its banner come the retry of the kept bytes behind [confirmRepost] and the clear, as under a phone wallet's on Review 4.5. Once a
- * read of the chain found that payment out ([SendDraft.found]), the details of what was signed and a line of where it went take their place.
+ * read of the chain found that payment out ([SendDraft.found]), the details of what was signed and a line of where it went take their place,
+ * or [SignFound] when this page posted nothing, because the device then shows the same payment a second time.
  */
 @Composable
 fun HardwareSignScreen(
@@ -138,8 +140,6 @@ fun HardwareSignScreen(
     var postFailed by remember { mutableStateOf(false) }
     // The post lets the payment go, so the page keeps what it showed for a payment found out later.
     var posted by remember { mutableStateOf<SpendReview?>(null) }
-    // Only a drafted payment goes to the device; the debug catalog opens this screen with none.
-    LaunchedEffect(Unit) { if (wallet.payment is DevicePayment.Drafted) run.start() }
     // Back waits while the payment or its kept bytes are posted, because leaving would hide one that still goes out.
     val leave = onBack?.let { back ->
         {
@@ -149,6 +149,10 @@ fun HardwareSignScreen(
             }
         }
     }
+    draft.found?.takeIf { posted == null }?.let { return SignFound(it, "screen_hw/sign", leave, onOpenCatalog) }
+    // Only a drafted payment goes to the device; the debug catalog opens this screen with none. The run ends with what it draws.
+    LaunchedEffect(Unit) { if (wallet.payment is DevicePayment.Drafted) run.start() }
+    DisposableEffect(Unit) { onDispose(run::cancel) }
     DeviceSignPage(
         run = run,
         word = deviceWord(hw.kind),

@@ -56,6 +56,9 @@ sealed interface Posted {
 
     /** The guard could not be written, so the phone may not hold it. Nothing was posted. */
     data object NotSaved : Posted
+
+    /** The form no longer holds the payment, because a read of the chain found it out. Nothing was posted. */
+    data object Gone : Posted
 }
 
 /**
@@ -76,6 +79,7 @@ internal fun postWithGuard(
         is Claim.Taken -> return Posted.Taken(claimed.earlier)
         Claim.Damaged -> return Posted.Damaged
         Claim.NotSaved -> return Posted.NotSaved
+        Claim.Gone -> return Posted.Gone
     }
     try {
         postHex(network, hex, send.txid)
@@ -97,21 +101,21 @@ internal fun postWithGuard(
  * Runs [change] as one step for every screen, and again from the start when another thread wrote the same state meanwhile, so the user's
  * typing is never lost under it. Only state may change in it, because it can run more than once.
  */
-internal fun inOneStep(change: () -> Unit) {
+internal fun <T> inOneStep(change: () -> T): T {
     while (true) {
         val step = Snapshot.takeMutableSnapshot()
         try {
-            step.enter(change)
-            if (step.apply().succeeded) return
+            val answer = step.enter(change)
+            if (step.apply().succeeded) return answer
         } finally {
             step.dispose()
         }
     }
 }
 
-/** The line a screen shows for [posted], null once it is out. */
+/** The line a screen shows for [posted], null once it is out, and for [Posted.Gone], where the form says where the payment went ([SendDraft.found]). */
 internal fun postedLine(posted: Posted): String? = when (posted) {
-    Posted.Out -> null
+    Posted.Out, Posted.Gone -> null
     Posted.Unknown -> SEND_UNKNOWN
     is Posted.Refused -> sendErrorThai(posted.message)
     is Posted.Taken, Posted.Damaged -> EARLIER_UNSETTLED
@@ -141,8 +145,14 @@ interface GuardExits {
     /** Whether the clear may be offered now: once the payment is old enough by the phone clock ([clearOffered]), at once for a damaged guard. */
     fun unconfirmedClearOffered(): Boolean
 
-    /** Posts the guard's own signed bytes again, the same transaction, so it can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard. */
-    suspend fun repost(): Repost
+    /**
+     * Posts the signed bytes of [guard], the payment the user was asked about, or else of [unconfirmedSend] again: the same transaction, so it
+     * can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard.
+     */
+    suspend fun repost(guard: UnconfirmedSend? = null): Repost
+
+    /** [PendingPayments.foundUntold]: the transaction of the chain of the guard [txid] that a read found with no form to tell, or null. */
+    fun foundUntold(txid: String): String?
 
     /** Drops [guard] here and on the phone once the user checked it is not out. False, with it kept, when the phone could not drop it. */
     fun clearUnconfirmedSend(guard: Unsettled): Boolean

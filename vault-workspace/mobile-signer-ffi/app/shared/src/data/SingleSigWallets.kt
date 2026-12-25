@@ -196,8 +196,8 @@ class SingleSigWallets internal constructor(
         val gone = all.find { it.id == id } ?: return SingleSigRemoval.Removed
         if (!ownerCheck()) return SingleSigRemoval.Refused
         if (!book.editSaved { b -> b.copy(singleSigs = b.singleSigs.filterNot { it.id == id }) }) return SingleSigRemoval.NotSaved
+        // Its form stays, as a hardware wallet's does: a payment of it may still be found, and the same wallet added again must lose that one too.
         chains.remove(gone.descriptor)
-        drafts.remove(gone.descriptor)
         return SingleSigRemoval.Removed
     }
 
@@ -348,10 +348,7 @@ class PhoneSingleSigChain internal constructor(
                 }
                 history = loaded ?: emptyList()
                 val found = if (loaded != null && judged != null) guards.foundIn(judged, loaded) { core.detail(wallet.descriptor, network, it) } else null
-                if (judged != null && found != null) {
-                    payments.found(judged, found)
-                    clearUnconfirmedSend(judged)
-                }
+                if (judged != null && found != null) letGo(judged, found)
             } catch (e: Exception) {
                 // Mode first, so no frame shows the cleared balance as a known one.
                 mode = WalletMode.Unavailable
@@ -442,7 +439,7 @@ class PhoneSingleSigChain internal constructor(
             return@withContext false
         }
         if (epoch != heldEpoch) return@withContext false
-        heldSend = HeldSend(prepared, network)
+        heldSend = HeldSend(prepared, network, SendRequest(destination, amountSats, feeRateSatVb, sendAll))
         true
     }
 
@@ -455,9 +452,9 @@ class PhoneSingleSigChain internal constructor(
     }
 
     /**
-     * Posts the payment [prepare] holds for [form], once the user confirmed it: the guard goes to the phone first, then the post
-     * ([postWithGuard]). False with nothing posted while another guard is set, which stays. True too when a [refresh] found the payment on the
-     * chain while the post waited, whatever the post was answered then.
+     * Posts the payment [prepare] holds, once the user confirmed it and only while [form] still asks for it: the guard goes to the phone first,
+     * then the post ([postWithGuard]). False with nothing posted while another guard is set, which stays, and with no error once a [refresh] took
+     * the payment off [form]. True too when a [refresh] found the payment on the chain while the post waited, whatever the post was answered then.
      */
     suspend fun post(form: SendDraft): Boolean = withContext(io) {
         lastError = null
@@ -470,13 +467,13 @@ class PhoneSingleSigChain internal constructor(
             lastError = link.cannotSend()?.line
             return@withContext false
         }
-        val (prepared, net) = heldSend ?: return@withContext false
+        val (prepared, net, request) = heldSend ?: return@withContext false
         heldSend = null
         // It keeps the signed bytes only when they are this txid's transaction. Without them the payment still goes, with no repost.
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val post = PostedSend(PostedPayment(prepared.txid, form.request, prepared.amountSats.toLong(), prepared.feeSats.toLong())) { found ->
+        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost ->
             // The same payment signed again, after the user cleared its guard, must not follow the one that is out.
-            if (form.takeFound(found)) dropHeldSend()
+            if (formLost) dropHeldSend()
             if (unconfirmedSend == null && (lastError == SEND_UNKNOWN || lastError == EARLIER_UNSETTLED)) lastError = null
         }
         val posted = postWithGuard(
@@ -510,21 +507,17 @@ class PhoneSingleSigChain internal constructor(
     /**
      * Posts the guarded payment's own bytes again: the same transaction, so it can never pay twice. Every end but [Repost.Out] and [Repost.Found]
      * keeps the guard, a refusal included, because it can mean that the payment confirmed or that another transaction spent its coins. A chain that holds a
-     * cancel keeps its guard on [Repost.Out] too, because the payment it cancels may still confirm.
+     * cancel keeps its guard on [Repost.Out] too, because the payment it cancels may still confirm, until a [refresh] finds one of the chain in a block.
      */
-    override suspend fun repost(): Repost = withContext(io) {
-        val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
+    override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
+        val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
         val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
-        if (payments.isFound(pending)) {
-            clearUnconfirmedSend(pending)
-            return@withContext Repost.Found
-        }
-        if (outcome == Repost.Out && !pending.holdsCancel) {
-            guards.settle(pending)
-            letGo(pending)
+        if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
+            // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.
+            if (!letGo(pending) && unconfirmedSend == pending) unconfirmedSend = null
             payments.answered(wallet.guardKey, pending)
         }
-        outcome
+        payments.ended(pending, outcome)
     }
 
     /**
@@ -609,7 +602,7 @@ class PhoneSingleSigChain internal constructor(
         val outcome = payments.repost(guards.lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
         if (payments.isFound(next)) {
             clearUnconfirmedSend(next)
-            return@withContext Repost.Found
+            return@withContext payments.ended(next, outcome)
         }
         if (outcome == Repost.Out && !next.holdsCancel) {
             clearUnconfirmedSend(next)
@@ -622,11 +615,9 @@ class PhoneSingleSigChain internal constructor(
         outcome
     }
 
-    override fun clearUnconfirmedSend(guard: Unsettled): Boolean {
-        if (!guards.settle(guard)) return false
-        letGo(guard)
-        return true
-    }
+    override fun foundUntold(txid: String): String? = payments.foundUntold(txid)
+
+    override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
 
     /** Whether an older guard of the key ([OneKeyGuard.ofKey]) other than [pending] stops the replacement of [pending]. It then shows in [pending]'s place, so the user can settle it. */
     private fun stoppedByKey(pending: UnconfirmedSend): Boolean {
@@ -637,9 +628,6 @@ class PhoneSingleSigChain internal constructor(
         return true
     }
 
-    /** Forgets [guard] here, then takes the other guard the phone may still hold for this wallet, and takes a payment a [refresh] found off its form, all in one step. */
-    private fun letGo(guard: Unsettled) {
-        val kept = guards.held().takeUnless { it == guard }
-        guards.letGo(guard) { if (unconfirmedSend == guard) unconfirmedSend = kept }
-    }
+    /** Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] a [refresh] found off its form, all in one step. */
+    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept -> if (unconfirmedSend == guard) unconfirmedSend = kept }
 }

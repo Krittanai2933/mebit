@@ -278,7 +278,7 @@ private fun GuardNote(line: String, tag: String) {
  * its signed row reading "เซ็นบน Jade" or "เซ็นบน Trezor" with the time, any other key an outlined เซ็น that does nothing, with its reason
  * under its line, and a key the payment no longer needs ([VaultSend.needsKey]) no เซ็น at all. Once ready the bars turn green beside ครบแล้ว ส่งได้เลย, as 5.8 draws. When
  * the node refused the payment ([postRefused]) it is 5.8.1: ส่งธุรกรรมไม่สำเร็จ over the signed keys, the banner, and ปรับค่าธรรมเนียม ([onAdjustFee]) back to 5.1. A null [send],
- * or one with nothing prepared, shows one line.
+ * or one with nothing prepared, shows one line, which says where the payment went when a read of the chain found it out.
  */
 @Composable
 fun CollectSignaturesScreen(
@@ -296,7 +296,7 @@ fun CollectSignaturesScreen(
     val payment = send?.payment
     if (send == null || payment == null) {
         MebitScreen(eyebrow = "SEND · WALLET", title = "เก็บลายเซ็น", onBack = onBack, onOpenCatalog = onOpenCatalog, tag = "screen_send/m2") {
-            Text(NO_PAYMENT, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m2_none"))
+            send?.draft?.found?.let { PaymentFoundNote(it) } ?: Text(NO_PAYMENT, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m2_none"))
         }
         return
     }
@@ -481,8 +481,7 @@ private fun SignButton(signer: KeySigner, signed: Boolean, signing: Boolean, idl
  * posts the payment ([VaultSend.broadcast]) and is on only at [VaultSend.readyToBroadcast], with no owner check of its own because each
  * signature had one. ยกเลิก and Back return to 5.2 with the signatures kept. A refusal, an unknown outcome and the second tap that posts the
  * same bytes again read as they did on 5.2. Once the payment is out it calls [onSent] once, and once the node refused it ([postRefused])
- * [onRefused], so 5.2 shows 5.8.1. A null [send], or one with nothing prepared,
- * shows one line.
+ * [onRefused], so 5.2 shows 5.8.1. A null [send], or one with nothing prepared, shows one line, as 5.2 does.
  */
 @Composable
 fun VaultReviewScreen(
@@ -501,7 +500,7 @@ fun VaultReviewScreen(
     val payment = send?.payment
     if (send == null || payment == null) {
         MebitScreen(eyebrow = "SEND · ตรวจสอบ", title = "ตรวจก่อนส่ง", onBack = onBack, onOpenCatalog = onOpenCatalog, tag = "screen_send/m8") {
-            Text(NO_REVIEW, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m8_none"))
+            send?.draft?.found?.let { PaymentFoundNote(it) } ?: Text(NO_REVIEW, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m8_none"))
         }
         return
     }

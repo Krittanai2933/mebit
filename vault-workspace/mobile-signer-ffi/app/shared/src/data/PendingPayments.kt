@@ -18,6 +18,9 @@ sealed interface Claim {
 
     /** There is no file to keep the guard in, or the write failed, so the phone may not hold the guard and the payment must not go. */
     data object NotSaved : Claim
+
+    /** The form that asked for the payment holds it no more, because a read found that payment out, so this one would pay it again. Nothing is written. */
+    data object Gone : Claim
 }
 
 /** How a [PendingPayments.swap] ended. */
@@ -33,15 +36,16 @@ sealed interface Swap {
 }
 
 /**
- * What the send that posted a payment leaves for a read that finds it later: [chain], by txid each transaction this run posted that may be the
- * one that is out, and [onFound], which takes the one found off that send's form and changes only state ([inOneStep]).
+ * What a send leaves for a read that finds its payment later: [posted], by txid each transaction this run posted for the wallet that may be out
+ * with nobody told, the [form] that asked for it, and [onFound], which takes the one found off the rest of that send, told whether [form] lost
+ * it. [onFound] changes only state ([inOneStep]).
  */
-class PostedSend private constructor(internal val chain: Map<String, PostedPayment>, internal val onFound: (PostedPayment) -> Unit) {
-    constructor(payment: PostedPayment, onFound: (PostedPayment) -> Unit) : this(mapOf(payment.txid to payment), onFound)
-
-    /** This, with [next] as another transaction of the chain. */
-    internal fun and(next: PostedPayment) = PostedSend(chain + (next.txid to next), onFound)
+data class PostedSend(val posted: Map<String, PostedPayment>, val form: SendDraft, val onFound: (PostedPayment, formLost: Boolean) -> Unit) {
+    constructor(payment: PostedPayment, form: SendDraft, onFound: (PostedPayment, formLost: Boolean) -> Unit) : this(mapOf(payment.txid to payment), form, onFound)
 }
+
+/** That a read found [txid] of a guard's chain, and whether the form that asked for it lost it then. */
+private class FoundTx(val txid: String, val formLost: Boolean = false)
 
 /**
  * The pay-twice guards on this phone: for each wallet, the payment that may be out. A key is 8 hex: a one-key wallet's guardKey, or the
@@ -52,7 +56,8 @@ class PostedSend private constructor(internal val chain: Map<String, PostedPayme
  * Every call holds one lock for the whole process, so two live instances of one wallet never both find no guard and both post.
  * With no [file] there is nowhere to keep a guard, so every claim is [Claim.NotSaved].
  * A guard leaves because its payment is out or because it is not, and the file says neither. Why one left is kept in memory only: that a read
- * of the chain [found] it, which [letGo] tells the send that posted it in this run.
+ * of the chain [found] it. [letGo] keeps that, drops the guard and takes the payment off the form that asked for it in one hold of
+ * the lock, and a [claim] asks that form in one too, so no payment leaves the phone once a read took it off its form.
  *
  * The file holds one line per wallet, "fingerprint txid seconds" or "fingerprint txid seconds hex", and a newline, the txid empty or
  * 64 lowercase hex, and the hex a transaction whose txid is the line's ([txidOf]). A replacement's line ([swap]) adds the txids it
@@ -67,11 +72,11 @@ class PostedSend private constructor(internal val chain: Map<String, PostedPayme
  * that payment settles.
  */
 class PendingPayments internal constructor(private val file: PlainFile?) : KeyGuards {
-    /** By wallet, the last payment this run posted. Read and written only under [guardLock], as [foundTxids]. */
+    /** By wallet, what this run posted that nobody was told is out. Read and written only under [guardLock], as [foundTxs]. */
     private val posts = mutableMapOf<String, PostedSend>()
 
     /** By a guard's txid, the transaction of its chain that a read found out. */
-    private val foundTxids = mutableMapOf<String, String>()
+    private val foundTxs = mutableMapOf<String, FoundTx>()
 
     /** The guard of the wallet [fingerprint]: null when it has none or there is no [file], and [DamagedGuard] while the file is damaged, or was and this wallet is not cleared. */
     override fun of(fingerprint: String): Unsettled? = synchronized(guardLock) {
@@ -80,14 +85,16 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         guards.of(fingerprint)
     }
 
-    /** Writes [send] as the guard of [fingerprint], unless that wallet already has one, or the file is damaged or cannot take it. [post] is what [letGo] tells once a read [found] it. */
+    /** Writes [send] as the guard of [fingerprint], unless that wallet already has one, the file is damaged or cannot take it, or the form of [post] holds the payment no more. [post] is what [letGo] tells once a read found it. */
     fun claim(fingerprint: String, send: UnconfirmedSend, post: PostedSend? = null): Claim = synchronized(guardLock) {
         val f = file ?: return@synchronized Claim.NotSaved
         val guards = f.guards() ?: return@synchronized Claim.Damaged
         guards.of(fingerprint)?.let { return@synchronized if (it is UnconfirmedSend) Claim.Taken(it) else Claim.Damaged }
+        if (post != null && post.posted.values.any { !post.form.holds(it.request) }) return@synchronized Claim.Gone
         if (!f.add(guards, fingerprint, send)) return@synchronized Claim.NotSaved
-        foundTxids -= send.txid
-        if (post == null) posts -= fingerprint else posts[fingerprint] = post
+        foundTxs -= send.txid
+        // An earlier payment whose guard the user cleared may still be found, and it may be this one signed again.
+        if (post == null) posts -= fingerprint else posts[fingerprint] = post.copy(posted = posts[fingerprint]?.posted.orEmpty() + post.posted)
         Claim.Written
     }
 
@@ -136,7 +143,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         if (now !is UnconfirmedSend || now.txid != earlier.txid) return@synchronized Swap.Changed(now)
         val follows = next.hex != null && next.replaces == earlier.replaces + earlier.txid && (next.holdsCancel || !earlier.holdsCancel)
         if (!follows || !next.writable() || !f.write(encode(guards.copy(lines = guards.lines + (fingerprint to next))))) return@synchronized Swap.NotSaved
-        posts[fingerprint]?.let { post -> post.chain[earlier.txid]?.let { posts[fingerprint] = post.and(posted(it)) } }
+        posts[fingerprint]?.let { post -> post.posted[earlier.txid]?.let { posts[fingerprint] = post.copy(posted = post.posted + (next.txid to posted(it))) } }
         Swap.Written
     }
 
@@ -183,39 +190,65 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         }
     }
 
-    /** Keeps that a read of the chain found [txid], which settles [guard]. Before the [settle] of it, so whoever finds the guard gone after that can ask [isFound] why. */
-    fun found(guard: UnconfirmedSend, txid: String): Unit = synchronized(guardLock) { foundTxids[guard.txid] = txid }
+    /** Keeps that a read of the chain found [txid], which settles [guard]. A second read that finds the same one changes nothing. */
+    fun found(guard: UnconfirmedSend, txid: String): Unit = synchronized(guardLock) {
+        if (foundTxs[guard.txid]?.txid != txid) foundTxs[guard.txid] = FoundTx(txid)
+    }
 
     /** Whether a read [found] the payment of [guard] since it was claimed, so whatever its post was answered it is out, or its cancel is. */
-    fun isFound(guard: UnconfirmedSend): Boolean = synchronized(guardLock) { guard.txid in foundTxids }
+    fun isFound(guard: UnconfirmedSend): Boolean = synchronized(guardLock) { guard.txid in foundTxs }
+
+    /** The transaction a read [found] of the chain of the guard [txid] when no form lost it then, so whoever posts that guard again says where it went. */
+    fun foundUntold(txid: String): String? = synchronized(guardLock) { foundTxs[txid]?.takeUnless { it.formLost }?.txid }
+
+    /** How a post for [guard] that was answered [outcome] ended: out once a read [found] it, whatever the answer was, and [Repost.Found] when its form lost it then. */
+    fun ended(guard: UnconfirmedSend, outcome: Repost): Repost = synchronized(guardLock) {
+        val found = foundTxs[guard.txid]
+        if (found == null) outcome else if (found.formLost) Repost.Found else Repost.Out
+    }
+
+    /** Runs [change] in one hold of the lock that every [claim] and every [letGo] takes, so what [change] read is still so when it wrote. */
+    internal fun <T> step(change: () -> T): T = synchronized(guardLock) { inOneStep(change) }
 
     /**
-     * Forgets the post of [send], because an answer to it, to a repost of it or to its fee bump says it is out and its send shows so, unless
-     * [fingerprint] posted another since. A read that judged the guard before that can end much later, when the form may hold a new payment to
-     * the same recipient. A refusal and the user's clear keep the post, because nobody was told that it is out and a read may still find it.
+     * Forgets the posts of [fingerprint], because an answer to the one of [send], to a repost of it or to its fee bump says it is out and its send
+     * shows so. A read that judged the guard before that can end much later, when the form may hold a new payment to the same recipient. A refusal
+     * and the user's clear keep the post, because nobody was told that it is out and a read may still find it.
      */
     fun answered(fingerprint: String, send: UnconfirmedSend): Unit = synchronized(guardLock) {
-        if (posts[fingerprint]?.chain?.containsKey(send.txid) == true) posts -= fingerprint
+        if (posts[fingerprint]?.posted?.containsKey(send.txid) == true) posts -= fingerprint
+    }
+
+    /** From now on a read that finds a payment this run posted for [fingerprint] with no answer tells [form] and [onFound], those of the send on screen, in place of the send that posted it. */
+    fun follow(fingerprint: String, form: SendDraft, onFound: (PostedPayment, formLost: Boolean) -> Unit): Unit = synchronized(guardLock) {
+        posts[fingerprint]?.let { posts[fingerprint] = it.copy(form = form, onFound = onFound) }
     }
 
     /**
-     * Runs [forget], in which a wallet drops [guard] from its own state after [settle], and in the same step tells the send that posted it when
-     * a read [found] it ([PostedSend.onFound]). So no screen ever shows the guard gone with the paid payment still in the form. Tells nothing
-     * while the file still names that payment or a replacement of it, because the guard has not left then. Tells it once: a second read that
-     * ends later may meet a new payment in the form.
+     * Drops [guard] from the file as [settle] does, and in the same step runs [forget], in which a wallet drops it from its own state. When a read
+     * [found] the payment, with [txid] now or earlier, its form loses it in that step too, so no screen ever shows the guard gone with the paid
+     * payment still in the form, and no [claim] comes between. False, with nothing run, while the file keeps the guard. Tells nothing while the
+     * file names a replacement of that payment, because the guard has not left then, and tells each payment once: a second read that ends later
+     * may meet a new payment in the form.
      */
-    fun letGo(fingerprint: String, guard: Unsettled, forget: () -> Unit = {}) {
-        val (post, payment) = synchronized(guardLock) {
-            val waits = guard is UnconfirmedSend && (file?.guards()?.of(fingerprint) as? UnconfirmedSend)?.covers(guard) == true
-            val post = posts[fingerprint]
-            post to (guard as? UnconfirmedSend)?.takeUnless { waits }?.let { foundTxids[it.txid] }?.let { post?.chain?.get(it) }
+    fun letGo(fingerprint: String, guard: Unsettled, txid: String? = null, forget: () -> Unit = {}): Boolean = synchronized(guardLock) {
+        val send = guard as? UnconfirmedSend
+        if (send != null && txid != null) found(send, txid)
+        if (!settle(fingerprint, guard)) return@synchronized false
+        val waits = send != null && (file?.guards()?.of(fingerprint) as? UnconfirmedSend)?.covers(send) == true
+        val post = posts[fingerprint]
+        val payment = send?.takeUnless { waits }?.let { foundTxs[it.txid] }?.let { post?.posted?.get(it.txid) }
+        if (send == null || post == null || payment == null) {
+            inOneStep(forget)
+            return@synchronized true
         }
-        inOneStep {
+        val formLost = inOneStep {
             forget()
-            if (payment != null) post?.onFound?.invoke(payment)
+            post.form.takeFound(payment).also { post.onFound(payment, it) }
         }
-        // After the step, so a second caller in the same moment never drops the guard ahead of the form.
-        if (payment != null) synchronized(guardLock) { if (posts[fingerprint] === post) posts -= fingerprint }
+        foundTxs[send.txid] = FoundTx(payment.txid, formLost)
+        posts[fingerprint] = post.copy(posted = post.posted - payment.txid)
+        true
     }
 }
 

@@ -24,8 +24,8 @@ enum class WalletMode {
     Unavailable,
 }
 
-/** A payment the core signed that nothing has posted: what [PhoneSingleSigChain.prepare] holds until [PhoneSingleSigChain.post] sends it or [PhoneSingleSigChain.dropHeldSend] lets it go. [network] is the one it was signed for, so it cannot go anywhere else. */
-data class HeldSend(val prepared: PreparedSend, val network: KeyNetwork)
+/** A payment the core signed that nothing has posted: what [PhoneSingleSigChain.prepare] holds until [PhoneSingleSigChain.post] sends it or [PhoneSingleSigChain.dropHeldSend] lets it go. [network] is the one it was signed for, so it cannot go anywhere else, and [request] what it was signed for, so it cannot go for a form that asks for something else. */
+data class HeldSend(val prepared: PreparedSend, val network: KeyNetwork, val request: SendRequest)
 
 /** A [kind] replacement of the guard [replaces] that the core signed and nothing has posted. [PhoneSingleSigChain.prepareReplacement] holds it until [PhoneSingleSigChain.postReplacement] sends it or [PhoneSingleSigChain.dropHeldReplacement] lets it go. [network] is the one it was signed for, and [rateSatVb] the rate it was asked for. */
 data class HeldReplacement(val prepared: PreparedSend, val network: KeyNetwork, val replaces: UnconfirmedSend, val kind: Replacement, val rateSatVb: Long)
@@ -39,12 +39,12 @@ enum class Replacement {
     Cancel,
 }
 
-/** How a [PhoneSingleSigChain.repost] or a [PhoneSingleSigChain.postReplacement] ended. Only [Out] and [Found] drop the guard, and [Out] not one whose chain holds a cancel. */
+/** How a [PhoneSingleSigChain.repost] or a [PhoneSingleSigChain.postReplacement] ended. Only [Out] and [Found] drop the guard, and [Out] not one whose chain holds a cancel that no block holds yet. */
 enum class Repost {
-    /** The node took the bytes, or answered that it already holds or has confirmed them, so the payment is out. */
+    /** The payment is out: the node took the bytes or answered that it already has them, or a read found it and no form lost it then. So whoever posted it empties the form. */
     Out,
 
-    /** A read of the chain found the payment, or another of its chain, meanwhile, whatever this post was answered. [SendDraft.found] names it. */
+    /** A read of the chain found the payment, or another of its chain, meanwhile, and took it off the form that asked for it, whatever this post was answered. [SendDraft.found] names it, and what the form holds now was typed since. */
     Found,
 
     /** The answer was lost again and the explorer does not list the txid. */
@@ -255,7 +255,12 @@ data class FeeTile(val tier: FeeTier, val satPerVb: Long, val feeSats: Long)
  * One payment as Review quotes and signs it, as the draft asked when Review opened. With [sendAll], [amountSats] is the Send screen's
  * estimate, which the core replaces with the balance less the real fee.
  */
-data class SendRequest(val destination: String, val amountSats: Long, val rateSatVb: Long, val sendAll: Boolean)
+data class SendRequest(val destination: String, val amountSats: Long, val rateSatVb: Long, val sendAll: Boolean) {
+    /** Whether [other] asks for the same payment. The rate does not count, and neither does the amount of a send all, because both follow the fee tiers and the balance with nothing typed. */
+    internal fun samePayment(other: SendRequest): Boolean = destination == other.destination && sameAmount(other)
+
+    internal fun sameAmount(other: SendRequest): Boolean = sendAll == other.sendAll && (sendAll || amountSats == other.amountSats)
+}
 
 /**
  * A payment this run posted: what the form asked ([request]) and what was signed. A fee bump of it has its own [txid], [amountSats] and
@@ -350,98 +355,97 @@ class SendDraft(val typicalVsize: Long) {
     /** One payment from a one-key wallet of [addressType]. */
     constructor(addressType: AddressType = AddressType.NATIVE_SEGWIT) : this(hotTypicalVsize(addressType).toLong())
 
-    var amountSats: Long by mutableStateOf(0L)
-        private set
+    /** All that the form holds, in one state. A change reads and writes the whole of it, so none is half done for another thread or lost under its write ([inOneStep]). */
+    private data class Form(
+        val destination: String = "",
+        val amountText: String = "",
+        val amountSats: Long = 0L,
+        val sendAllMarked: Boolean = false,
+        val tier: FeeTier = FeeTier.Normal,
+        val tiers: LiveFeeTiers? = null,
+        val found: PostedPayment? = null,
+    ) {
+        private val rates: LiveFeeTiers get() = tiers ?: LiveFeeTiers.DEFAULT
+        val isBlank: Boolean get() = destination.isEmpty() && amountText.isEmpty()
+        val request: SendRequest get() = SendRequest(destination, amountSats, rates.rate(tier), sendAllMarked && amountSats > 0)
+
+        fun feeSats(vsize: Long): Long = rates.estimate(tier, vsize)
+
+        fun amount(sats: Long) = copy(amountSats = sats, amountText = if (sats == 0L) "" else formatBtc(sats).trimEnd('0').trimEnd('.'), sendAllMarked = false)
+
+        fun sendAllOf(balanceSats: Long, vsize: Long) = amount((balanceSats - feeSats(vsize)).coerceAtLeast(0)).copy(sendAllMarked = true)
+
+        /** After a fee change: the amount of a send all worked out again from [balanceSats], when it is given. */
+        fun refitted(balanceSats: Long?, vsize: Long) = if (sendAllMarked && balanceSats != null) sendAllOf(balanceSats, vsize) else this
+    }
+
+    private var form by mutableStateOf(Form())
+
+    private fun change(next: Form.() -> Form) = inOneStep { form = form.next() }
+
+    val amountSats: Long get() = form.amountSats
 
     /** The Send screen's estimate for [tier], its rate times [typicalVsize], which its tiles show and its balance check uses. Review shows a [SendQuote] instead. */
-    var feeSats: Long by mutableStateOf(LiveFeeTiers.DEFAULT.estimate(FeeTier.Normal, typicalVsize))
-        private set
-    var tier: FeeTier by mutableStateOf(FeeTier.Normal)
-        private set
+    val feeSats: Long get() = form.feeSats(typicalVsize)
+    val tier: FeeTier get() = form.tier
 
     /** The rates the tiles show: null until the Send screen's fetch answers, and then what it answered. [reset] keeps them, so a payment after another opens with the last known rates while the fetch runs again. */
-    var tiers: LiveFeeTiers? by mutableStateOf(null)
-        private set
+    val tiers: LiveFeeTiers? get() = form.tiers
 
     /** The rate of [tier] in sat/vB, which the broadcast pays. */
-    val rateSatVb: Long get() = (tiers ?: LiveFeeTiers.DEFAULT).rate(tier)
+    val rateSatVb: Long get() = request.rateSatVb
 
-    /** True while the amount is what [setSendAll] set, zero included, so a fee change can work it out again. Any other amount ends it. */
-    var sendAllMarked: Boolean by mutableStateOf(false)
-        private set
+    /** True while the amount is what [setSendAll] or [sendAllOf] set, zero included, so a fee change can work it out again. Any other amount ends it. */
+    val sendAllMarked: Boolean get() = form.sendAllMarked
 
     /** True while the amount is send all and above zero. The payment then spends every coin and the core sets the amount from the real fee, so [amountSats] is an estimate. */
-    val isSendAll: Boolean get() = sendAllMarked && amountSats > 0
+    val isSendAll: Boolean get() = request.sendAll
 
     /** What Review quotes and signs for this draft now. */
-    val request: SendRequest get() = SendRequest(destination, amountSats, rateSatVb, isSendAll)
-    var destination: String by mutableStateOf("")
-    var amountText: String by mutableStateOf("")
-        private set
-    var lastError: String? by mutableStateOf(null)
-        private set
-
-    private var foundPayment: PostedPayment? by mutableStateOf(null)
+    val request: SendRequest get() = form.request
+    var destination: String
+        get() = form.destination
+        set(value) = change { copy(destination = value) }
+    val amountText: String get() = form.amountText
 
     /** The payment this form lost to [takeFound], while nothing is typed since, so no screen speaks of it over a new one. */
-    val found: PostedPayment? get() = foundPayment.takeIf { destination.isEmpty() && amountText.isEmpty() }
+    val found: PostedPayment? get() = form.run { found.takeIf { isBlank } }
 
     /** What a screen past the form shows: the [found] payment, which the form no longer holds, else [request]. */
     val shown: SendRequest get() = found?.request ?: request
 
+    /** Whether the form still asks for the payment [request] asked for. What was quoted, signed or confirmed for a payment that left the form may not go out, so each step past the form asks this. */
+    internal fun holds(request: SendRequest): Boolean = this.request.samePayment(request)
+
     /**
      * Empties the form and names [payment] in [found], because a read of the chain found it after its post got no answer, and a second review
-     * of it would pay twice. False, changing nothing, once the user typed an address or an amount that is not that payment's. The rate does
-     * not count, and neither does the amount of a send all, because both follow the fee tiers and the balance with nothing typed.
+     * of it would pay twice. False, changing nothing, once the user typed an address or an amount that is not that payment's.
      */
-    internal fun takeFound(payment: PostedPayment): Boolean {
-        val posted = payment.request
-        val sameAmount = if (posted.sendAll) sendAllMarked else !sendAllMarked && amountSats == posted.amountSats
-        if (destination.isNotEmpty() && destination != posted.destination || amountText.isNotEmpty() && !sameAmount) return false
-        reset()
-        foundPayment = payment
-        return true
+    internal fun takeFound(payment: PostedPayment): Boolean = inOneStep {
+        val now = form.request
+        val ofPayment = (now.destination.isEmpty() || now.destination == payment.request.destination) && (form.amountText.isEmpty() || now.sameAmount(payment.request))
+        if (ofPayment) form = Form(tiers = form.tiers, found = payment)
+        ofPayment
     }
 
     /** A new payment: nothing typed, normal fee. */
-    fun reset() {
-        destination = ""
-        amountText = ""
-        amountSats = 0L
-        sendAllMarked = false
-        chooseTier(FeeTier.Normal)
-        lastError = null
-        foundPayment = null
-    }
+    fun reset() = change { Form(tiers = tiers) }
 
     /** Takes what the user typed in the amount field, in BTC. An empty or unreadable text means no amount yet. */
-    fun setAmountBtc(text: String) {
-        sendAllMarked = false
-        amountText = text
-        amountSats = parseBtc(text) ?: 0L
-    }
+    fun setAmountBtc(text: String) = change { copy(amountText = text, amountSats = parseBtc(text) ?: 0L, sendAllMarked = false) }
 
-    /** Sets the amount to exactly [sats] and writes the BTC text from it, so 500_000 gives "0.005". Zero leaves the text empty. Not `setAmountSats`: that is the private setter's name on the JVM. */
-    fun setAmountInSats(sats: Long) {
-        sendAllMarked = false
-        amountSats = sats
-        amountText = if (sats == 0L) "" else formatBtc(sats).trimEnd('0').trimEnd('.')
-    }
+    /** Sets the amount to exactly [sats] and writes the BTC text from it, so 500_000 gives "0.005". Zero leaves the text empty. */
+    fun setAmountInSats(sats: Long) = change { amount(sats) }
 
     /** [setAmountInSats] with the amount marked as send all. */
-    fun setSendAll(sats: Long) {
-        setAmountInSats(sats)
-        sendAllMarked = true
-    }
+    fun setSendAll(sats: Long) = change { amount(sats).copy(sendAllMarked = true) }
 
-    fun chooseTier(next: FeeTier) {
-        tier = next
-        feeSats = (tiers ?: LiveFeeTiers.DEFAULT).estimate(next, typicalVsize)
-    }
+    /** Sets the amount to [balanceSats] less the fee estimate, marked as send all. */
+    fun sendAllOf(balanceSats: Long) = change { sendAllOf(balanceSats, typicalVsize) }
 
-    /** Takes the fetched rates and works the estimate for the chosen tier out again. Not `setTiers`: that is the private setter's name on the JVM. */
-    fun takeTiers(next: LiveFeeTiers) {
-        tiers = next
-        chooseTier(tier)
-    }
+    /** Picks the fee tier. While the amount is send all and [balanceSats] is given, it is worked out again for the new fee. */
+    fun chooseTier(next: FeeTier, balanceSats: Long? = null) = change { copy(tier = next).refitted(balanceSats, typicalVsize) }
+
+    /** Takes the fetched rates, with the amount of a send all worked out again as [chooseTier] does. */
+    fun takeTiers(next: LiveFeeTiers, balanceSats: Long? = null) = change { copy(tiers = next).refitted(balanceSats, typicalVsize) }
 }

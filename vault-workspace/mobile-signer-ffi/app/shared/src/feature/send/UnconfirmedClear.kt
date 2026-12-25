@@ -36,7 +36,6 @@ import com.mebit.app.data.EARLIER_UNSETTLED
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GuardExits
 import com.mebit.app.data.HeldReplacement
-import com.mebit.app.data.HomeSource
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.Replacement
@@ -123,7 +122,7 @@ internal fun UnconfirmedClearControl(
         PrimaryCta(
             if (repost.step == Step.Retry) copy.running else copy.label,
             "unconfirmed_repost",
-            { repost.start(scope, pending.txid, confirmRepost, draft, cancel = pending.holdsCancel) { exits.repost() } },
+            { repost.start(scope, pending.txid, confirmRepost, draft, cancel = pending.holdsCancel) { exits.repost(pending) } },
             enabled = !repost.running,
             height = 44.dp,
         )
@@ -388,33 +387,36 @@ private fun Note(line: String, tag: String) {
 }
 
 /**
- * What a screen shows once a read of the chain found the payment its form held ([SendDraft.found]), or a post on it put a transaction out.
- * After a repost or a fee bump the guard and its controls are gone, so this line says where the payment went. A cancel that is out keeps its
- * guard until a block holds it, so the line says to wait, and says nothing once that guard is gone.
+ * What a screen shows once a read of the chain found the payment its form held ([SendDraft.found]), or a post on it ended with the payment out.
+ * After a repost or a fee bump the guard and its controls are gone, so this line says where the payment went. What a read found with no form to
+ * tell ([GuardExits.foundUntold]) is named here in place of what was posted. A cancel that is out keeps its guard until a block holds it, so
+ * the line says to wait, and says nothing once that guard is gone.
  */
 @Composable
-internal fun RepostedNote(repost: RepostAttempt, wallet: HomeSource, draft: SendDraft) {
+internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: SendDraft) {
     draft.found?.let { return PaymentFoundNote(it) }
-    val waiting = (wallet.unconfirmedSend as? UnconfirmedSend)?.takeIf { it.holdsCancel }?.txid
-    val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out && (it.kind != Replacement.Cancel || it.txid == waiting) }
-    val (line, txid, tag) = when {
-        replaced != null -> Triple(replaced.kind.copy.out, replaced.txid, "replacement_out")
-        repost.outTxid == null -> return
-        repost.outTxid == waiting -> Triple(CANCEL_COPY.out, waiting, "replacement_out")
-        repost.done?.cancel == true -> return
-        else -> return RepostOutNote(repost.outTxid.orEmpty())
+    val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out }
+    val posted = replaced?.txid ?: repost.outTxid ?: return
+    val cancel = if (replaced != null) replaced.kind == Replacement.Cancel else repost.done?.cancel == true
+    val found = wallet.foundUntold(posted)
+    when {
+        found != null -> if (cancel && found == posted) CancelledNote(found) else RepostOutNote(found)
+        !cancel -> if (replaced != null) OutNote(FEE_BUMP_COPY.out, posted, "replacement_out") else RepostOutNote(posted)
+        posted == (wallet.unconfirmedSend as? UnconfirmedSend)?.txid -> OutNote(CANCEL_COPY.out, posted, "replacement_out")
     }
-    OutNote(line, txid.orEmpty(), tag)
 }
 
-/** What a screen shows once a repost on it put the payment [txid] out. */
+/** What a screen shows once a repost on it ended with the payment [txid] out. */
 @Composable
 internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการเดิมออกไปแล้ว", txid, "unconfirmed_repost_out")
 
 /** What a screen shows in place of a payment of unknown outcome that a read of the chain [found]: that it went out, or that its cancel did. The cancel's words are a draft awaiting design review (open item 119). */
 @Composable
 internal fun PaymentFoundNote(found: PostedPayment) =
-    if (found.cancelled) OutNote("ยกเลิกรายการนี้แล้ว", found.txid, "payment_found_cancelled") else OutNote("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
+    if (found.cancelled) CancelledNote(found.txid) else OutNote("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
+
+@Composable
+private fun CancelledNote(txid: String) = OutNote("ยกเลิกรายการนี้แล้ว", txid, "payment_found_cancelled")
 
 @Composable
 private fun OutNote(line: String, txid: String, tag: String) {

@@ -123,6 +123,9 @@ internal fun leavingSats(amountSats: Long, feeSats: Long, toSelf: Boolean): Long
 
 /** A payment of a [DescribedWallet], from Review to the post. */
 sealed interface DevicePayment {
+    /** What it was drafted for, so it cannot go for a form that asks for something else. */
+    val request: SendRequest
+
     /** The payment as wallet_draft built it, and as the device will show it. */
     val review: SpendReview
 
@@ -130,10 +133,10 @@ sealed interface DevicePayment {
     val toSelf: Boolean
 
     /** Review 4.5's payment. Nothing is signed. */
-    data class Drafted(override val review: SpendReview, override val toSelf: Boolean = false) : DevicePayment
+    data class Drafted(override val request: SendRequest, override val review: SpendReview, override val toSelf: Boolean = false) : DevicePayment
 
     /** The device signed it and the core finished it into [prepared], the bytes [DescribedWallet.post] sends. */
-    data class Signed(override val review: SpendReview, val prepared: PreparedSend, override val toSelf: Boolean = false) : DevicePayment
+    data class Signed(override val request: SendRequest, override val review: SpendReview, val prepared: PreparedSend, override val toSelf: Boolean = false) : DevicePayment
 }
 
 /**
@@ -241,10 +244,7 @@ class DescribedWallet internal constructor(
                 }
                 history = loaded ?: emptyList()
                 val found = if (loaded != null && judged != null) guards.foundIn(judged, loaded) { core.detail(wallet.descriptor, network, it) } else null
-                if (judged != null && found != null) {
-                    payments.found(judged, found)
-                    clearUnconfirmedSend(judged)
-                }
+                if (judged != null && found != null) letGo(judged, found)
             } catch (e: Exception) {
                 // Mode first, so no frame shows the cleared balance as a known one.
                 mode = WalletMode.Unavailable
@@ -304,7 +304,8 @@ class DescribedWallet internal constructor(
         val drafted = try {
             withContext(io) {
                 val review = core.draft(wallet.descriptor, network, destination, amountSats?.toULong(), rateSatVb.toULong())
-                DevicePayment.Drafted(review, core.toSelf(wallet.descriptor, network, destination))
+                val request = SendRequest(destination, amountSats ?: review.payments.sumOf { it.sats }.toLong(), rateSatVb, sendAll = amountSats == null)
+                DevicePayment.Drafted(request, review, core.toSelf(wallet.descriptor, network, destination))
             }
         } catch (e: CancellationException) {
             throw e
@@ -334,7 +335,7 @@ class DescribedWallet internal constructor(
         }
         val prepared = withContext(io) { core.finish(wallet.descriptor, network, signed.psbt, review.unsignedTxid) }
         if (epoch != paymentEpoch) return false
-        payment = DevicePayment.Signed(review, prepared, drafted.toSelf)
+        payment = DevicePayment.Signed(drafted.request, review, prepared, drafted.toSelf)
         return true
     }
 
@@ -345,9 +346,10 @@ class DescribedWallet internal constructor(
     }
 
     /**
-     * Posts the signed payment of [form] once the user confirmed it, through [postWithGuard] under this wallet's guard key. Once it is out,
-     * or a [refresh] found it on the chain while the post waited, [lastTxid], [lastFeeSats], [lastAmountSats] and [lastSentAtSeconds] hold
-     * what the slip shows. False with a Thai [lastError] whenever it is not out, and false with nothing posted when no payment is signed.
+     * Posts the signed payment once the user confirmed it and only while [form] still asks for it, through [postWithGuard] under this wallet's
+     * guard key. Once it is out, or a [refresh] found it on the chain while the post waited, [lastTxid], [lastFeeSats], [lastAmountSats] and
+     * [lastSentAtSeconds] hold what the slip shows. False with a Thai [lastError] whenever it is not out, and false with nothing posted and no
+     * error when no payment is signed or a [refresh] took it off [form].
      */
     suspend fun post(form: SendDraft): Boolean = withContext(io) {
         lastError = null
@@ -356,12 +358,12 @@ class DescribedWallet internal constructor(
             lastError = EARLIER_UNSETTLED
             return@withContext false
         }
-        val prepared = (payment as? DevicePayment.Signed)?.prepared ?: return@withContext false
+        val (request, _, prepared) = payment as? DevicePayment.Signed ?: return@withContext false
         payment = null
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val post = PostedSend(PostedPayment(prepared.txid, form.request, prepared.amountSats.toLong(), prepared.feeSats.toLong())) { found ->
+        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost ->
             // The same payment signed again, after the user cleared its guard, must not follow the one that is out.
-            if (form.takeFound(found)) dropPayment()
+            if (formLost) dropPayment()
             if (unconfirmedSend == null && (lastError == SEND_UNKNOWN || lastError == EARLIER_UNSETTLED)) lastError = null
         }
         val posted = postWithGuard(
@@ -393,34 +395,25 @@ class DescribedWallet internal constructor(
     }
 
     /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard. */
-    override suspend fun repost(): Repost = withContext(io) {
-        val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
+    override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
+        val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
         val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
-        if (payments.isFound(pending)) {
-            clearUnconfirmedSend(pending)
-            return@withContext Repost.Found
-        }
-        if (outcome == Repost.Out && !pending.holdsCancel) {
-            guards.settle(pending)
-            letGo(pending)
+        if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
+            // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.
+            if (!letGo(pending) && unconfirmedSend == pending) unconfirmedSend = null
             payments.answered(wallet.guardKey, pending)
         }
-        outcome
+        payments.ended(pending, outcome)
     }
+
+    override fun foundUntold(txid: String): String? = payments.foundUntold(txid)
 
     /**
      * The payment of [guard] is out, refused or listed, or the user checked the explorer and found none: drops that guard here and on
      * the phone, and only that one. False, with it kept, when the phone could not drop it.
      */
-    override fun clearUnconfirmedSend(guard: Unsettled): Boolean {
-        if (!guards.settle(guard)) return false
-        letGo(guard)
-        return true
-    }
+    override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
 
-    /** Takes [settled] off this screen's state, as [PhoneSingleSigChain.letGo] does: another guard the phone still keeps for this wallet shows in its place, and a payment a [refresh] found leaves its form in the same step. */
-    private fun letGo(settled: Unsettled) {
-        val kept = guards.held().takeUnless { it == settled }
-        guards.letGo(settled) { if (unconfirmedSend == settled) unconfirmedSend = kept }
-    }
+    /** As [PhoneSingleSigChain.letGo]: another guard the phone still keeps for this wallet shows in place of [guard], and the payment [txid] a [refresh] found leaves its form in the same step. */
+    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept -> if (unconfirmedSend == guard) unconfirmedSend = kept }
 }

@@ -150,7 +150,7 @@ fun S5ReviewSignScreen(
         bottom = {
             BottomActions(
                 primaryLabel = when {
-                    attempt.running -> "กำลังส่ง…"
+                    attempt.running && found == null -> "กำลังส่ง…"
                     appLockEnabled -> LockWords(getPlatform().biometricName).signCta
                     else -> "เซ็นและส่ง"
                 },
@@ -159,7 +159,8 @@ fun S5ReviewSignScreen(
                     shown?.let { quoted ->
                         attemptTo {
                             refused = !confirm()
-                            if (refused) return@attemptTo false
+                            // A read can find the payment while the owner is asked, and what was quoted for it then is never signed.
+                            if (refused || !draft.holds(quoted.request)) return@attemptTo false
                             val r = quoted.request
                             notSigned = !wallet.prepare(r.amountSats, r.rateSatVb, r.destination, sendAll = r.sendAll)
                             if (notSigned) return@attemptTo false
