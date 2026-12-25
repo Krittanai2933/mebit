@@ -82,6 +82,7 @@ import com.mebit.app.feature.send.S5ReviewSignScreen
 import com.mebit.app.feature.send.SignOnDeviceScreen
 import com.mebit.app.feature.send.VaultReviewScreen
 import com.mebit.app.feature.send.VaultSendScreen
+import com.mebit.app.ui.theme.MebitTheme
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.BleException
 import com.mebit.ffi.signer.FoundWallet
@@ -2483,10 +2484,12 @@ class NavHostIosTest {
         }
     }
 
-    /** The confirm of a new list, open on a phone whose page is [width] x [height] at [fontScale]. */
+    /** The confirm of a new list, open on a phone whose page is [width] x [height] at [fontScale], in the app's own font and line heights. */
     private suspend fun startListSheet(phone: Phone, owner: Biometrics, width: Int, height: Int, fontScale: Float, before: suspend Screen.() -> Unit = {}): Screen =
         Screen(height = height, width = width, fontScale = fontScale) {
-            MebitNavHost(phone.wallets, Stop(MovieRoute.VaultList, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
+            MebitTheme {
+                MebitNavHost(phone.wallets, Stop(MovieRoute.VaultList, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
+            }
         }.apply {
             until("cta_start_list")
             settle()
@@ -2506,7 +2509,6 @@ class NavHostIosTest {
                 assertTrue(wholeButton("cta_start_list"), "the button $where")
             }.run {
                 for (line in listOf(START_LIST_TITLE, START_LIST_BODY)) assertTrue(drawnWhole(line), "$line $where")
-                if (fontScale > 1.3f) swipe(START_LIST_BODY, by = -200f)
                 for (tag in listOf("cta_start_list_confirm", "cta_start_list_cancel")) assertTrue(wholeButton(tag), "$tag $where")
                 close()
             }
@@ -2529,14 +2531,19 @@ class NavHostIosTest {
         assertEquals(1, phone.storage.deletes)
     }
 
+    // A sheet that fits closes on a gentle flick. One that is taller than the page scrolls, and closes on a quick one.
     @Test
     fun aSwipeDownOnAConfirmSheetsTextClosesItAndStartsNothing(): Unit = runBlocking {
-        for ((case, width, height, fontScale) in listOf(Page("the sheet fits", 360, 568, 1f), Page("the sheet is taller than the page, at its top", 320, 497, 2f))) {
+        for ((case, width, height, fontScale, by) in listOf(
+            Flick("the sheet fits, 30 dp", 360, 568, 1f, by = 30f),
+            Flick("the sheet fits, 60 dp", 360, 568, 1f, by = 60f),
+            Flick("the sheet is taller than the page, at its top", 320, 497, 2f, by = 200f),
+        )) {
             val (_, phone) = phoneWithAnOldListThatNeverOpens()
             val owner = OwnerCheck()
             startListSheet(phone, owner, width, height, fontScale).run {
                 // Now and then this host sees no speed at the lift and the sheet springs back, so the finger gets a few tries.
-                repeat(5) { if ("dialog_start_list" in tags()) swipe(START_LIST_TITLE, by = 200f) }
+                repeat(5) { if ("dialog_start_list" in tags()) swipe(START_LIST_TITLE, by) }
                 assertEquals(listOf("vaults_notice", "cta_start_list"), saysOfTheOldList(), case)
                 close()
             }
@@ -2545,7 +2552,7 @@ class NavHostIosTest {
         }
     }
 
-    private data class Page(val case: String, val width: Int, val height: Int, val fontScale: Float)
+    private data class Flick(val case: String, val width: Int, val height: Int, val fontScale: Float, val by: Float)
 
     /** Two keys of other phones, real ones, because this host reads them with the real core. */
     private fun otherPhones(): List<SavedKey> = (1..2).map { n ->
