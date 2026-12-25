@@ -141,6 +141,10 @@ class VaultSend internal constructor(
     var guard: Unsettled? by mutableStateOf(null)
         private set
 
+    /** The payment [repostGuarded] put out, for 5.1's line, until the next [prepare]. */
+    var repostedTxid: String? by mutableStateOf(null)
+        private set
+
     /** What a payment could spend, null until [load] read a scan that reached the end of both chains. 5.1's ใช้ได้ and ส่งทั้งหมด. */
     var spendableSats: Long? by mutableStateOf(null)
         private set
@@ -191,6 +195,7 @@ class VaultSend internal constructor(
      */
     fun prepare(): Boolean = synchronized(lock) {
         lastError = null
+        repostedTxid = null
         if (busy != null) return@synchronized fail(BUSY)
         guard = guards.of(guardKey)
         if (guard != null) return@synchronized fail(EARLIER_UNSETTLED)
@@ -322,7 +327,8 @@ class VaultSend internal constructor(
 
     /**
      * 5.1's way out of a payment of unknown outcome: posts the guard's own signed bytes again ([PendingPayments.repost]), which can never pay
-     * twice. Out drops the guard. Every other end keeps it, a refusal included, because the payment may have confirmed. The screen asks the
+     * twice. Out drops the guard and, in the same step, [draft] and the payment held for signatures, because either may be the payment that
+     * just went out and a second review of it would pay twice. Every other end keeps them all, a refusal included, because the payment may have confirmed. The screen asks the
      * owner first. Failed while a signature holds the send, whose claim this would end. Blocks.
      */
     fun repostGuarded(): Repost = synchronized(lock) {
@@ -331,7 +337,14 @@ class VaultSend internal constructor(
         busy = VaultBusy.Posting
         try {
             val outcome = guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) } ?: Repost.Failed
-            if (outcome == Repost.Out && guards.settle(guardKey, earlier)) guard = null
+            if (outcome == Repost.Out) {
+                if (guards.settle(guardKey, earlier)) guard = null
+                draft.reset()
+                state = VaultSendState.Form
+                signedAt = emptyMap()
+                lastError = null
+                repostedTxid = earlier.txid
+            }
             outcome
         } finally {
             busy = null

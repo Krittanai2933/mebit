@@ -195,6 +195,7 @@ fun VaultSendScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m1_error"))
             }
+            send.repostedTxid?.let { RepostOutNote(it) }
         }
     }
 }
