@@ -655,6 +655,7 @@ class OlderGuardLookupTest {
         for (network in KeyNetwork.entries) {
             val asked = mutableListOf<Pair<KeyNetwork, String>>()
             val core = DescribedCore(
+                lastReceive = { _, _ -> "next" },
                 snapshot = { _, n -> HotWalletSnapshot("next", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
                 detail = { _, n, txid ->

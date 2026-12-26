@@ -265,7 +265,7 @@ class PhoneSingleSigChain internal constructor(
     /** What a payment could spend now, from the same coin lists the core spends: the Send screen's figure. At most [balanceSats]. */
     override var spendableSats: Long by mutableStateOf(0L)
         private set
-    override var receiveAddress: String by mutableStateOf(wallet.address)
+    override var receiveAddress: String by mutableStateOf("")
         private set
     override var history: List<HotTx> by mutableStateOf(emptyList())
         private set
@@ -324,7 +324,7 @@ class PhoneSingleSigChain internal constructor(
 
     override fun unconfirmedClearOffered(): Boolean = clearOffered(unconfirmedSend, nowSeconds())
 
-    suspend fun refresh(): Unit = refreshLock.withLock {
+    override suspend fun refresh(): Unit = refreshLock.withLock {
         withContext(io) {
             lastError = null
             lastFailure = null
@@ -332,6 +332,8 @@ class PhoneSingleSigChain internal constructor(
             val shown = unconfirmedSend
             val held = guards.heldAfter(shown)
             if (unconfirmedSend == shown) unconfirmedSend = held
+            // Before the read, which can wait on a host for minutes, and which holds the scan this asks.
+            if (receiveAddress.isEmpty()) receiveAddress = core.keptReceive(wallet.descriptor, network, wallet.address)
             try {
                 show(core.snapshot(wallet.descriptor, network))
                 // The history can speak only for the guard held as it begins to load. A replacement posted during the load came after it.
@@ -352,11 +354,7 @@ class PhoneSingleSigChain internal constructor(
                 balanceSats = 0L
                 spendableSats = 0L
                 history = emptyList()
-                receiveAddress = try {
-                    core.lastReceive(wallet.descriptor, network)
-                } catch (_: Exception) {
-                    wallet.address
-                }
+                receiveAddress = core.keptReceive(wallet.descriptor, network, wallet.address)
             }
             lastBoundSeconds = nowSeconds()
         }

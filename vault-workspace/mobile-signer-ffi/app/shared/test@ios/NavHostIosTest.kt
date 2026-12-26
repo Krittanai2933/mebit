@@ -25,6 +25,7 @@ import com.mebit.app.Biometrics
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
+import com.mebit.app.toNSData
 import com.mebit.app.Why
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.CustodyPolicy
@@ -65,6 +66,13 @@ import com.mebit.app.data.SelfPaymentRig
 import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallets
+import com.mebit.app.data.SlowCore
+import com.mebit.app.data.HomeSource
+import com.mebit.app.data.PhoneSingleSigChain
+import com.mebit.app.data.PhoneKeyLink
+import com.mebit.app.data.WalletMode
+import com.mebit.app.data.awaitSoon
+import com.mebit.app.data.phoneWallet
 import com.mebit.app.data.VaultSend
 import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.Wallets
@@ -77,6 +85,7 @@ import com.mebit.app.feature.send.CollectSignaturesScreen
 import com.mebit.app.feature.send.HardwareReviewScreen
 import com.mebit.app.feature.send.HardwareSendScreen
 import com.mebit.app.feature.send.HardwareSignScreen
+import com.mebit.app.feature.send.S3ReceiveScreen
 import com.mebit.app.feature.send.S4SendScreen
 import com.mebit.app.feature.send.S5ReviewSignScreen
 import com.mebit.app.feature.send.SignOnDeviceScreen
@@ -91,6 +100,7 @@ import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.MobileSignerException
+import com.mebit.ffi.signer.NodeChoice
 import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.QuotedSend
 import com.mebit.ffi.signer.SpendOutput
@@ -98,14 +108,25 @@ import com.mebit.ffi.signer.SpendReview
 import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
 import com.mebit.ffi.signer.WalletShape
+import com.mebit.ffi.signer.chainUseNode
 import com.mebit.ffi.signer.generateSoftwareMultisigKey
 import com.mebit.ffi.signer.hotAccountXpub
 import com.mebit.ffi.signer.hotReceiveAddress
+import com.mebit.ffi.signer.hotUseStateDir
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.readBytes
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.value
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.jetbrains.compose.resources.ExperimentalResourceApi
@@ -115,6 +136,17 @@ import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.dataWithContentsOfFile
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSUUID
+import platform.darwin.inet_addr
+import platform.posix.AF_INET
+import platform.posix.SOCK_STREAM
+import platform.posix.bind
+import platform.posix.getsockname
+import platform.posix.listen
+import platform.posix.sockaddr_in
+import platform.posix.socket
+import platform.posix.socklen_tVar
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -951,6 +983,183 @@ class NavHostIosTest {
         return phone.relaunch().second.also { it.book.sync() }
     }
 
+    /** One Receive page of a phone key's wallet and one of a Jade's, each over a [SlowCore], as `phone` and `jade`. */
+    private fun receivePages(kept: () -> String): List<Triple<String, SlowCore, HomeSource>> {
+        val ofThePhone = SlowCore(kept)
+        val phone = PhoneSingleSigChain(phoneWallet(), keyLink = { PhoneKeyLink.Missing }, payments = PendingPayments(null), core = ofThePhone.core)
+        val ofTheJade = SlowCore(kept)
+        val jade = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(null), HardwareLink(null, KeyNetwork.TEST) { error("no device") }, ofTheJade.core) { NOW }
+        return listOf(Triple("a phone key's wallet", ofThePhone, phone), Triple("a Jade's wallet", ofTheJade, jade))
+    }
+
+    @Composable
+    private fun Receive(wallet: HomeSource) = S3ReceiveScreen(wallet, "กระเป๋า", {}, null, {})
+
+    private fun Screen.showsTheAddress(address: String, where: String) {
+        assertEquals(address, text("ss_receive_address").replace(" ", ""), where)
+        assertTrue("ss_receive_qr" in tags() && takesATap("cta_s3_copy") && takesATap("cta_s3_share"), "$where: ${tags()}")
+    }
+
+    private suspend fun Screen.untilTheAddressIs(address: String, where: String) {
+        val began = TimeSource.Monotonic.markNow()
+        while (text("ss_receive_address").replace(" ", "") != address && began.elapsedNow() < 10.seconds) frame()
+        showsTheAddress(address, where)
+    }
+
+    /** GitHub issue #152. Before the core says which address this phone handed out last, there is none to scan, copy or share. */
+    @Test
+    fun receiveOffersNothingUntilTheAddressIsKnownThenTheKeptOneWhileTheReadHangs(): Unit = runBlocking {
+        val asked = List(2) { CompletableDeferred<Unit>() }
+        val free = List(2) { CompletableDeferred<Unit>() }
+        for ((i, page) in receivePages { "" }.withIndex()) {
+            val (name, slow, wallet) = page
+            slow.kept = {
+                asked[i].complete(Unit)
+                runBlocking { free[i].awaitSoon() }
+                RAW_KEY_ADDRESS
+            }
+            val screen = Screen(height = SMALL_PAGE) { Receive(wallet) }
+            screen.until("screen_send/s3")
+            asked[i].awaitSoon()
+            screen.settle()
+            assertEquals("", screen.text("ss_receive_address"), name)
+            for (tag in listOf("ss_receive_qr", "cta_s3_share", "offline_address_note")) assertFalse(tag in screen.tags(), "$name with no address shows $tag: ${screen.tags()}")
+            assertTrue("cta_s3_copy" in screen.tags(), "$name: ${screen.tags()}")
+            assertFalse(screen.takesATap("cta_s3_copy"), "$name: no address to copy")
+
+            free[i].complete(Unit)
+            screen.until("ss_receive_qr")
+            slow.reads[0].began.awaitSoon()
+            screen.showsTheAddress(RAW_KEY_ADDRESS, "$name, while the read hangs")
+            slow.reads[0].answer.complete { HotWalletSnapshot(ADDRESS, 1uL, 1uL, KeyNetwork.TEST, HotScan.COMPLETE) }
+            screen.untilTheAddressIs(ADDRESS, "$name, once the read ended")
+            screen.settle()
+            assertFalse(slow.reads[1].began.isCompleted, "$name: one visit reads once")
+            screen.close()
+        }
+    }
+
+    @Test
+    fun receiveLeftDuringTheReadAndOpenedAgainIsRight(): Unit = runBlocking {
+        for ((name, slow, wallet) in receivePages { RAW_KEY_ADDRESS }) {
+            var open by mutableStateOf(true)
+            val screen = Screen { if (open) Receive(wallet) }
+            screen.until("ss_receive_qr")
+            slow.reads[0].began.awaitSoon()
+            open = false
+            screen.settle()
+            assertFalse("screen_send/s3" in screen.tags(), name)
+            open = true
+            screen.until("ss_receive_qr")
+            screen.showsTheAddress(RAW_KEY_ADDRESS, "$name, back while the read hangs")
+            slow.reads[0].answer.complete { HotWalletSnapshot(ADDRESS, 1uL, 1uL, KeyNetwork.TEST, HotScan.COMPLETE) }
+            screen.untilTheAddressIs(ADDRESS, "$name, once the read that the first visit began ended")
+            slow.reads[1].began.awaitSoon()
+            open = false
+            screen.settle()
+            slow.reads[1].answer.complete { HotWalletSnapshot(ADDRESS, 1uL, 1uL, KeyNetwork.TEST, HotScan.COMPLETE) }
+            open = true
+            screen.until("ss_receive_qr")
+            screen.settle()
+            screen.showsTheAddress(ADDRESS, "$name, a third visit")
+            assertFalse(slow.reads[2].began.isCompleted, "$name: a wallet that was read is not read again")
+            screen.close()
+        }
+    }
+
+    /** The list stops at a scan cut short and waits for one that hangs, so it never reads the wallets after it: Receive must do that itself. */
+    @Test
+    fun receiveReadsAWalletTheListDidNotReachForAnEarlierOne(): Unit = runBlocking {
+        val other = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT)
+        for (hangs in listOf(true, false)) for (kind in listOf("phone", "hardware")) {
+            val where = "$kind, the earlier wallet ${if (hangs) "hangs" else "came back Continuing"}"
+            val phone = Phone()
+            val slow = SlowCore { RAW_KEY_ADDRESS }
+            val first = phoneWallet(PUBLIC_FINGERPRINT)
+            val second = SingleSigRecord("sig_2", "ที่สอง", AddressType.TAPROOT, PUBLIC_FINGERPRINT, other.xpub, other.receive0, network = KeyNetwork.TEST)
+            val jade = PUBLIC_JADE_WALLET.copy(id = "hw_2", addressType = AddressType.TAPROOT, xpub = other.xpub, address = other.receive0)
+            val list: suspend () -> Unit
+            val earlier: HomeSource
+            val later: HomeSource
+            if (kind == "phone") {
+                phone.book.edit { it.copy(singleSigs = listOf(first, second), lastSingleSigNumber = 2) }
+                val wallets = SingleSigWallets(phone.book, phoneKeys = { emptyList() }, notKept = { null }, unopened = { emptyMap() }, core = slow.core)
+                list = wallets::refreshBalances
+                earlier = wallets.chain(first)
+                later = wallets.chain(second)
+            } else {
+                phone.book.edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET, jade), lastHardwareNumber = 2) }
+                val wallets = HardwareWallets(phone.book, core = slow.core, keyGuards = PendingPayments(null))
+                list = wallets::refreshBalances
+                earlier = wallets.chain(PUBLIC_JADE_WALLET)
+                later = wallets.chain(jade)
+            }
+            val reading = launch(Dispatchers.Default) { list() }
+            slow.reads[0].began.awaitSoon()
+            if (!hangs) {
+                slow.reads[0].answer.complete { HotWalletSnapshot(ADDRESS, 1uL, 0uL, KeyNetwork.TEST, HotScan.CONTINUING) }
+                reading.join()
+                assertEquals(HotScan.CONTINUING, earlier.scan, where)
+            }
+            assertEquals(WalletMode.Demo to "", later.mode to later.receiveAddress, "$where: the list did not reach the second")
+
+            val screen = Screen { Receive(later) }
+            screen.until("ss_receive_qr")
+            slow.reads[1].began.awaitSoon()
+            assertTrue("tr(" in slow.asked.last(), "$where: the read is of the second wallet, not ${slow.asked}")
+            screen.showsTheAddress(RAW_KEY_ADDRESS, where)
+            slow.reads[1].answer.complete { HotWalletSnapshot(ADDRESS, 1uL, 1uL, KeyNetwork.TEST, HotScan.COMPLETE) }
+            screen.untilTheAddressIs(ADDRESS, "$where, once its own read ended")
+            screen.close()
+            if (hangs) {
+                reading.cancel()
+                slow.reads[0].answer.complete { HotWalletSnapshot(ADDRESS, 1uL, 0uL, KeyNetwork.TEST, HotScan.COMPLETE) }
+                reading.join()
+            }
+        }
+    }
+
+    /**
+     * The phone round that reopened #152, over the whole app and the real core: scan files of an earlier run in which each wallet handed out
+     * index 4, a node that takes connections and never answers, and Receive opened from the รับ / ส่ง list with no other page before it.
+     */
+    @OptIn(ExperimentalForeignApi::class)
+    @Test
+    fun afterARestartWithANodeThatHangsTheListOpensReceiveOnTheAddressHandedOutLast(): Unit = runBlocking {
+        val folder = NSTemporaryDirectory() + "scans-" + NSUUID().UUIDString
+        assertTrue(NSFileManager.defaultManager.createDirectoryAtPath(folder, true, null, null))
+        for (wallet in KEPT_WALLETS) wallet.keepScanIn(folder)
+        val phone = phoneWithAKeyAndNoWallet()
+        val (one, two, jade) = KEPT_WALLETS
+        phone.book.edit { book ->
+            book.copy(
+                singleSigs = listOf(one, two).mapIndexed { i, w -> SingleSigRecord("sig_${i + 1}", "กระเป๋า ${i + 1}", AddressType.NATIVE_SEGWIT, w.fingerprint, w.xpub, w.receive0, network = KeyNetwork.TEST) },
+                lastSingleSigNumber = 2,
+                hardware = listOf(PUBLIC_JADE_WALLET.copy(fingerprint = jade.fingerprint, xpub = jade.xpub, address = jade.receive0)),
+                lastHardwareNumber = 1,
+            )
+        }
+        SilentNode().use { node ->
+            hotUseStateDir(folder)
+            chainUseNode(NodeChoice.Own(node.base), KeyNetwork.TEST)
+            try {
+                // The first is the wallet that the list itself is reading. A new page each time, because a hanging read keeps its wallet.
+                for ((row, page, wallet) in listOf(Triple("choose_sig_sig_1", "screen_send/s3", one), Triple("choose_sig_sig_2", "screen_send/s3", two), Triple("choose_hw_hw_1", "screen_hw/receive", jade))) {
+                    Screen(phone, Stop(MovieRoute.ChooseWalletReceive, Place.FIRST)).run {
+                        tap(row)
+                        until(page)
+                        until("ss_receive_qr")
+                        showsTheAddress(wallet.receive4, "$row, while the node hangs")
+                        assertFalse("offline_address_note" in tags(), "$row: no read has ended")
+                        close()
+                    }
+                }
+            } finally {
+                chainUseNode(NodeChoice.Auto, KeyNetwork.TEST)
+            }
+        }
+    }
+
     /** What a wallet whose key did not open must not say, because the key is still on the phone: the badge, lines and banners of a deleted key. */
     private fun Screen.neverCallsTheKeyGone(where: String) {
         for (gone in listOf("ไม่มีกุญแจ", "ไม่พบกุญแจ", "ไม่มีในคลังกุญแจ")) assertFalse(texts().any { gone in it }, "$where says $gone: ${texts()}")
@@ -1080,6 +1289,7 @@ class NavHostIosTest {
         val singleSigs = SingleSigWallets(
             phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, unopened = { phone.wallets.unopened },
             core = DescribedCore(
+                lastReceive = { _, _ -> RAW_KEY_ADDRESS },
                 snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
                 feeTiers = { error("no network") },
@@ -1224,6 +1434,7 @@ class NavHostIosTest {
     /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. [post] is the node's answer to a post, and with one the owner passes every check before it. */
     private suspend fun sendCases(online: Boolean = true, post: ((txid: String) -> HotSendResult)? = null, guard: (guardKey: String) -> String): List<SendCase> {
         val core = DescribedCore(
+            lastReceive = { _, _ -> RAW_KEY_ADDRESS },
             snapshot = { _, n -> if (online) HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) else error("no network") },
             history = { _, _ -> emptyList() },
             detail = { _, _, _ -> null },
@@ -1752,6 +1963,7 @@ class NavHostIosTest {
                 phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, unopened = { phone.wallets.unopened },
                 payments = PendingPayments(file),
                 core = DescribedCore(
+                    lastReceive = { _, _ -> RAW_KEY_ADDRESS },
                     snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
                     history = { _, _ -> emptyList() },
                     detail = { _, _, _ -> null },
@@ -2031,6 +2243,7 @@ class NavHostIosTest {
     /** A one-key Jade wallet's sign page with a payment ready, whose device [search] finds. */
     private suspend fun oneKeySignPage(search: Search): @Composable () -> Unit {
         val core = DescribedCore(
+            lastReceive = { _, _ -> RAW_KEY_ADDRESS },
             snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
             history = { _, _ -> emptyList() },
             draft = { _, _, _, _, _ -> reviewed },
@@ -2087,6 +2300,7 @@ class NavHostIosTest {
         val keys = listOf(PUBLIC_FINGERPRINT.uppercase(), "BBBB0000")
         val saved = CreatedVault("vault_1", "Wallet 1", m = 2, n = 2, CustodyPolicy.PersonalCustody, "tb1qvaultreceive0", bsms = "", keyFingerprints = keys)
         fun core(needed: UByte) = DescribedCore(
+            lastReceive = { _, _ -> RAW_KEY_ADDRESS },
             snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
             history = { _, _ -> emptyList() },
             detail = { _, _, _ -> null },
@@ -2580,6 +2794,68 @@ private object SourceResources : ResourceReader {
 
     override fun getUri(path: String): String = "file://$folder/$path"
 }
+
+/** A node that takes every connection and answers none, as the host of the phone round did, until it is closed. */
+@OptIn(ExperimentalForeignApi::class)
+private class SilentNode : AutoCloseable {
+    private val listener = socket(AF_INET, SOCK_STREAM, 0)
+    val base: String
+
+    init {
+        val port = memScoped {
+            val at = alloc<sockaddr_in>()
+            at.sin_family = AF_INET.convert()
+            at.sin_addr.s_addr = inet_addr("127.0.0.1")
+            check(bind(listener, at.ptr.reinterpret(), sizeOf<sockaddr_in>().convert()) == 0) { "no port" }
+            check(listen(listener, 64) == 0) { "no listener" }
+            val size = alloc<socklen_tVar>()
+            size.value = sizeOf<sockaddr_in>().convert()
+            check(getsockname(listener, at.ptr.reinterpret(), size.ptr) == 0) { "no name" }
+            at.sin_port.toInt().let { (it and 0xff shl 8) or (it shr 8) } // the port is in network order
+        }
+        base = "https://127.0.0.1:$port/api"
+    }
+
+    override fun close() {
+        platform.posix.close(listener)
+    }
+}
+
+/** The testnet Native SegWit account of a public test phrase that no other test reads through the core, and [scanFile], the core's name for its scan. */
+private class KeptWallet(val fingerprint: String, val xpub: String, val receive0: String, val receive4: String, private val scanFile: String) {
+    /** Writes the scan that an earlier run left in [folder]: receive 0 to 3 were paid, and 4 is the address it handed out. */
+    fun keepScanIn(folder: String) {
+        val used = List(4) { 3 }
+        val unused = List(20) { 0 }
+        val text = """{"version":2,"wallet":"$scanFile","full":null,"handedOut":4,"chains":[{"proof":3,"seen":${used + unused}},{"proof":null,"seen":$unused}]}"""
+        assertTrue(NSFileManager.defaultManager.createFileAtPath("$folder/$scanFile.json", text.encodeToByteArray().toNSData(), null))
+    }
+}
+
+/** Derived outside this app from "legal winner thank ... yellow", "letter advice cage ... above" and "zoo zoo ... wrong". */
+private val KEPT_WALLETS = listOf(
+    KeptWallet(
+        "b8688df1",
+        "tpubDDA3frU31t8hSUKpX7UmhvJuDGG1r7UNzx85fQ49Xa15ax6Yby2sLQYCwCDWgdXQeb4iK8EZGKwRHDdKZTgvpHNi5WeUQn5ZBpEFSnM8FkE",
+        "tb1qjgx204hxfwuse548jc34fjzg6ffq8pvrqwlex4",
+        "tb1q5tqmjggqq6ea5f6mdsmr0lmal3ugz30npm3d89",
+        "fe8228a5007656bdb954282b9e40f83dc98c2b38e44024e53dcc3e071c8e4e6a",
+    ),
+    KeptWallet(
+        "28645006",
+        "tpubDCnW3YAJzfsKCEVFC7an5tM48aqZnU7Ti2grDC8axwCrJSccWzYT3LDF5sNC5fcPpdcCU2LjKVLuPBB59AqEsbX1B1SfM9Jc46SaCizgixu",
+        "tb1q8ks2gl5934232qeg44g2en0u948akr2umws9tv",
+        "tb1q89a7peq04twd573v78eykxkw5u884527awlt08",
+        "908b774ae36378d921bfddf59d44f7490854bf090d0281099228703a39758931",
+    ),
+    KeptWallet(
+        "3f635a63",
+        "tpubDCgYNDYFCZpc5H8LExm81BQd8YcpJndx14YXjFV5XZrFxexwZKMVAycjDvmdLJELb6NgeVAM4UyGbqVqqdATXQh5FnYkS4C9DkzmFc9A86Z",
+        "tb1qc74th7kymdhva56ntt26yzzsn5ujz2wtqcyjz8",
+        "tb1qkdqktnm0uplqap8zx8x7t29x499muhcm7s3n2g",
+        "c67679fb73ffd6b1c96c7ec60d13c95617f7a033397a0438f09cfae7877a35d6",
+    ),
+)
 
 private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
 

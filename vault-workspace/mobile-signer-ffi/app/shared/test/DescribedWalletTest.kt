@@ -72,6 +72,10 @@ class DescribedWalletTest {
     fun aWalletReadsAndPaysOnTheNetworkOfItsBook(): Unit = runBlocking {
         val seen = mutableListOf<Pair<String, KeyNetwork>>()
         val core = DescribedCore(
+            lastReceive = { _, n ->
+                seen += "lastReceive" to n
+                "bc1qkept"
+            },
             snapshot = { _, n ->
                 seen += "snapshot" to n
                 HotWalletSnapshot("bc1qnext", 50_000uL, 40_000uL, n, HotScan.COMPLETE)
@@ -112,7 +116,7 @@ class DescribedWalletTest {
         assertTrue(chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
         assertTrue(chain.post())
         assertEquals(KeyNetwork.MAIN, device.connectedOn)
-        assertEquals(setOf("snapshot", "history", "detail", "feeTiers", "draft", "finish", "post"), seen.map { it.first }.toSet())
+        assertEquals(setOf("lastReceive", "snapshot", "history", "detail", "feeTiers", "draft", "finish", "post"), seen.map { it.first }.toSet())
         assertEquals(setOf(KeyNetwork.MAIN), seen.map { it.second }.toSet(), "every call of a mainnet wallet is on mainnet")
         assertTrue("accountXpub m/84'/0'/0'" in device.calls, device.calls.toString())
     }
@@ -123,7 +127,7 @@ class DescribedWalletTest {
         val chain = rig.chain
         assertEquals(WalletMode.Demo, chain.mode, "no refresh has ended")
         assertFalse(chain.balanceKnown)
-        assertEquals(PUBLIC_JADE_WALLET.address, chain.receiveAddress)
+        assertEquals("", chain.receiveAddress, "receive address 0 may be a used one")
 
         chain.refresh()
         assertEquals(listOf("snapshot ${PUBLIC_JADE_WALLET.descriptor}"), rig.calls)
@@ -354,7 +358,7 @@ class DescribedWalletTest {
         book.edit { it.copy(hardware = listOf(PUBLIC_JADE_WALLET, second)) }
         val read = mutableListOf<String>()
         var scan = HotScan.CONTINUING
-        val core = DescribedCore(snapshot = { d, _ ->
+        val core = DescribedCore(lastReceive = { _, _ -> "tb1q" }, snapshot = { d, _ ->
             read += d
             HotWalletSnapshot("tb1q", 1uL, 1uL, KeyNetwork.TEST, scan)
         }, history = { _, _ -> emptyList() })
