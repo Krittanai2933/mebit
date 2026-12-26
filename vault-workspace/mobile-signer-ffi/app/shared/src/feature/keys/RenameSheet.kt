@@ -6,13 +6,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +54,7 @@ import com.mebit.app.ui.components.CoverableSheet
 import com.mebit.app.ui.components.MenuAction
 import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.components.SecondaryCta
+import com.mebit.app.ui.components.SheetColumn
 import com.mebit.app.ui.components.rememberFullSheetState
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbNavy
@@ -116,7 +115,7 @@ internal fun RenameSheet(target: NameTarget, name: String, onSave: (String) -> S
         modifier = Modifier.testTag("sheet_rename"),
     ) {
         LaunchedEffect(Unit) { focus.requestFocus() }
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp).imePadding()) {
+        SheetColumn {
             Text(if (isKey) "เปลี่ยนชื่อกุญแจ" else "เปลี่ยนชื่อ Wallet", color = MbNavyInk, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(16.dp))
             Text(label, color = MbBody, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)

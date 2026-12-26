@@ -1,11 +1,9 @@
 package com.mebit.app.feature.onboarding
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +30,7 @@ import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.components.CoverableSheet
 import com.mebit.app.ui.components.MebitScreen
 import com.mebit.app.ui.components.PrimaryCta
+import com.mebit.app.ui.components.SheetColumn
 import com.mebit.app.ui.components.rememberFullSheetState
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbNavy
@@ -218,7 +217,7 @@ private fun ForgetSheet(newerApp: Boolean, onConfirm: () -> Unit, onCancel: () -
         containerColor = MbWhite,
         modifier = Modifier.testTag("dialog_forget"),
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
+        SheetColumn {
             Text("ลบกระเป๋าทั้งหมดออกจากเครื่องนี้ไหม", color = MbNavyInk, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(12.dp))
             Text(

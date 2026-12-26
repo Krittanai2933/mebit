@@ -1,6 +1,11 @@
 package com.mebit.app.ui.components
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -11,6 +16,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
@@ -57,6 +63,23 @@ fun CoverableSheet(
         containerColor = containerColor,
         scrimColor = scrimColor,
         dragHandle = dragHandle,
+        content = content,
+    )
+}
+
+/**
+ * A sheet's text and buttons. Where they are taller than the room the sheet has, they scroll as one, so the last button can always be
+ * reached. The sheet itself keeps clear of the keyboard, outside this scroll, so no content here pads for it.
+ */
+@Composable
+fun SheetColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            // Off while everything fits. A scroll with nowhere to go still takes the drag before the sheet does, and iOS then drops a gentle flick's speed, so the sheet springs back.
+            .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+            .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
         content = content,
     )
 }

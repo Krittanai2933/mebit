@@ -3,16 +3,11 @@ package com.mebit.app.feature.send
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +25,7 @@ import com.mebit.app.ui.components.CoverableSheet
 import com.mebit.app.ui.components.DeleteItem
 import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.components.SecondaryCta
+import com.mebit.app.ui.components.SheetColumn
 import com.mebit.app.ui.components.rememberFullSheetState
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbIconWash
@@ -133,7 +129,6 @@ internal fun removeVaultBody(m: Int, n: Int) = "เหรียญยังอ�
 /**
  * Penpot 4.1.1.2's sheet, which every delete from a card's menu confirms in: [title], [body], then [buttons]. A swipe down or a tap outside is [onCancel].
  * An [icon] is drawn on a tile above the title, as 7.1.1's warning is.
- * Where the sheet is taller than the page, the text and the buttons scroll as one, so the buttons come after the text.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,14 +139,7 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
         containerColor = MbWhite,
         modifier = Modifier.testTag(tag),
     ) {
-        val scroll = rememberScrollState()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                // Off while everything fits. A scroll with nowhere to go still takes the drag before the sheet does, and iOS then drops a gentle flick's speed, so the sheet springs back.
-                .verticalScroll(scroll, enabled = scroll.maxValue > 0)
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
-        ) {
+        SheetColumn {
             if (icon != null) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(MbIconWash), contentAlignment = Alignment.Center) {
                     Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(28.dp))
