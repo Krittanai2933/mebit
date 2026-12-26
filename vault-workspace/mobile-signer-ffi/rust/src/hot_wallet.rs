@@ -1288,7 +1288,7 @@ const BELIEVED_DEPTH: u64 = 6;
 /// source's word stands for a block it gave no id for, a block above `tip`, a height it answers it has no block at (a
 /// backend behind a load balancer can lag a block behind the one that gave the tip), and every block when the look
 /// fails, so the look never costs the history it checks.
-fn forget_lost_blocks<'a>(
+pub(crate) fn forget_lost_blocks<'a>(
     source: &dyn ChainSource,
     txs: impl IntoIterator<Item = &'a mut TxView>,
     tip: u64,

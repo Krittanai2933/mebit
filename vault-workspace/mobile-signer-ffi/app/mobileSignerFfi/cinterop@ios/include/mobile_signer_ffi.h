@@ -217,6 +217,8 @@ RustBuffer uniffi_mobile_signer_ffi_fn_func_bip39_suggest(RustBuffer prefix, int
 );
 RustBuffer uniffi_mobile_signer_ffi_fn_func_chain_check_node(RustBuffer base, RustBuffer network, UniffiRustCallStatus *_Nonnull out_status
 );
+RustBuffer uniffi_mobile_signer_ffi_fn_func_chain_find_tx(RustBuffer txid, RustBuffer network, UniffiRustCallStatus *_Nonnull out_status
+);
 RustBuffer uniffi_mobile_signer_ffi_fn_func_chain_node_status(RustBuffer network, UniffiRustCallStatus *_Nonnull out_status
 );
 void uniffi_mobile_signer_ffi_fn_func_chain_use_node(RustBuffer choice, RustBuffer network, UniffiRustCallStatus *_Nonnull out_status
@@ -427,6 +429,9 @@ int16_t uniffi_mobile_signer_ffi_checksum_func_bip39_suggest(void
     
 );
 int16_t uniffi_mobile_signer_ffi_checksum_func_chain_check_node(void
+    
+);
+int16_t uniffi_mobile_signer_ffi_checksum_func_chain_find_tx(void
     
 );
 int16_t uniffi_mobile_signer_ffi_checksum_func_chain_node_status(void

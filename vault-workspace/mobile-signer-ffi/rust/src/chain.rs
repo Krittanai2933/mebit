@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitcoin::block::Header;
@@ -15,7 +15,7 @@ use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::{Address, BlockHash, Transaction, TxMerkleNode, Txid};
 use serde_json::Value;
 
-use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE};
+use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, forget_lost_blocks};
 use crate::proof::NotProven;
 use crate::{KeyNetwork, MobileSignerError};
 
@@ -1217,6 +1217,149 @@ pub fn chain_node_status(network: KeyNetwork) -> NodeStatus {
     }
 }
 
+/// What the nodes in use say of one transaction, the answer that says less of it first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+pub enum TxSeen {
+    /// At least one node of this network answered that it does not know it, and none that answered knows it.
+    NotKnown,
+    /// A node knows it, and no block on the best chain of a node that does holds it.
+    Unconfirmed,
+    /// A block on a node's best chain holds it.
+    InBlock,
+}
+
+/// Asks every node in use on `network` for `txid`. Fails when none gave a usable answer, which says nothing of the
+/// transaction. Blocks up to 20 seconds.
+#[uniffi::export]
+pub fn chain_find_tx(txid: String, network: KeyNetwork) -> Result<TxSeen, MobileSignerError> {
+    let txid = Txid::from_str(&txid)
+        .map_err(|e| tx_error(format!("txid is not 64 hex characters: {e}")))?;
+    check_network(network)?;
+    let (hosts, _) = net_of(network).chosen.hosts_and_generation();
+    let hosts = hosts
+        .iter()
+        .map(|host| OneHost::new(*host, network))
+        .collect();
+    find_on(hosts, network, txid, FIND_TIMEOUT)
+}
+
+/// `chain_find_tx` over `hosts`, asked side by side, in at most `limit`. A host that knows `txid` wins over every host that
+/// does not, because each keeps its own mempool and only one of them may have been given the payment. A host still silent
+/// at `limit` gave no answer, and its thread ends by itself later.
+pub(crate) fn find_on<T: Transport + Send + 'static>(
+    hosts: Vec<T>,
+    network: KeyNetwork,
+    txid: Txid,
+    limit: Duration,
+) -> Result<TxSeen, MobileSignerError> {
+    let end = Instant::now() + limit;
+    let (answered, answers) = mpsc::channel();
+    for host in hosts {
+        let answered = answered.clone();
+        std::thread::spawn(move || {
+            // Nobody listens any more once `limit` passed.
+            let _ = answered.send(seen_on(&host, network, &txid));
+        });
+    }
+    drop(answered);
+    let mut best = None;
+    let mut failures = Vec::new();
+    while let Ok(answer) = answers.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        match answer {
+            Ok(seen) => best = best.max(Some(seen)),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    best.ok_or_else(|| {
+        tx_error(format!(
+            "transaction {txid}: no host gave a usable answer ({})",
+            failures.join("; ")
+        ))
+    })
+}
+
+/// What `host` says of `txid`. An error is no answer. Only the transaction itself says that the host knows it, as for
+/// `shows`, and it says so even when the rest of the answer, the tip or the look at its block fails, because a payment that
+/// is out must never read as one that is not. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says
+/// that the host does not know it. Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
+fn seen_on(
+    host: &dyn Transport,
+    network: KeyNetwork,
+    txid: &Txid,
+) -> Result<TxSeen, MobileSignerError> {
+    let get = |path: &str| host.get(&format!("{}{path}", host.canonical()));
+    let bad = |what: String| tx_error(format!("transaction {txid}: {what}"));
+    // `answered_404` looks for the path as it was asked, with its query.
+    let path = unseen_by_caches(format!("/tx/{txid}"));
+    let body = match get(&path) {
+        Err(e) if answered_404(&e, &path) => {
+            let (genesis, name) = genesis_of(network);
+            if get("/block-height/0")?.trim() == genesis {
+                return Ok(TxSeen::NotKnown);
+            }
+            return Err(bad(format!("404 from a host that is not on {name}")));
+        }
+        answer => answer?,
+    };
+    let tx: Value = serde_json::from_str(&body).map_err(|e| bad(format!("not JSON: {e}")))?;
+    if tx["txid"] != txid.to_string().as_str() {
+        return Err(bad("the answer is another transaction".into()));
+    }
+    let Ok(mut tx) = tx_view(&tx) else {
+        return Ok(TxSeen::Unconfirmed);
+    };
+    if tx.confirmed.is_some() {
+        match get("/blocks/tip/height").map(|text| tip_height(&text)) {
+            Ok(Ok(tip)) => forget_lost_blocks(&EsploraSource(host), [&mut tx], tip),
+            _ => tx.confirmed = None,
+        }
+    }
+    Ok(match tx.confirmed {
+        Some(_) => TxSeen::InBlock,
+        None => TxSeen::Unconfirmed,
+    })
+}
+
+/// One host asked by itself, for `chain_find_tx`: no pick, no retry and no verdict, so the question changes nothing of
+/// which host the wallet uses. Its request limit counts here as everywhere, and each request gets as long as its probe.
+struct OneHost {
+    base: &'static str,
+    network: KeyNetwork,
+    agent: ureq::Agent,
+}
+
+impl OneHost {
+    fn new(host: HostSpec, network: KeyNetwork) -> Self {
+        let limit = host.probe_timeout();
+        OneHost {
+            base: host.base,
+            network,
+            agent: agent(limit, limit, limit),
+        }
+    }
+}
+
+impl Transport for OneHost {
+    fn canonical(&self) -> &'static str {
+        self.base
+    }
+
+    fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+        Ok(attempt_unless_limited(
+            self.base,
+            &|| classify(self.agent.get(url).call()),
+            &net_of(self.network).limits,
+            &Instant::now,
+        )?)
+    }
+
+    fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+        Err(MobileSignerError::InvalidPsbtJson(
+            "broadcast: a question to one host posts nothing".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn hosts_with(own: Option<&'static str>) -> Vec<HostSpec> {
     hosts_with_on(KeyNetwork::Test, own)
@@ -1255,6 +1398,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// The own node answers in under 100 ms when Tailscale is up and not at all when it is down, so a
 /// phone off the tailnet loses at most this once per `HOST_TRUST` before the public hosts.
 const OWN_NODE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// The longest `chain_find_tx` waits for its hosts, whatever they do.
+const FIND_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a round in which no host passed is answered from memory. It counts from when that round's
 /// pick began, so a caller that began its pick inside it gets the same error with no probe, but one
 /// that queued more than this far into a slow round probes again.
@@ -1701,15 +1846,20 @@ pub(crate) fn on_host_from(canonical: &str, url: &str, base: &str) -> String {
     }
 }
 
-/// `url` with a query no earlier read used when it asks about an address, so the answer is the host's and not a
-/// cache's. blockstream.info keeps such an answer for 10 seconds in several caches that expire apart, so just after a
-/// payment one address could answer from before it and the next from after it. Measured on 2026-12-23: a request header
-/// `Cache-Control: no-cache` still got cached answers, and a new query got none in 12 reads.
+/// `url` through `unseen_by_caches` when it asks about an address. blockstream.info keeps such an answer for 10 seconds in
+/// several caches that expire apart, so just after a payment one address could answer from before it and the next from
+/// after it.
 fn past_caches(url: String) -> String {
-    static READS: AtomicU64 = AtomicU64::new(0);
-    if !url.contains("/address/") {
-        return url;
+    match url.contains("/address/") {
+        true => unseen_by_caches(url),
+        false => url,
     }
+}
+
+/// `url` with a query no earlier read used, so the answer is the host's and not a cache's. Measured on 2026-12-23 on
+/// blockstream.info: a request header `Cache-Control: no-cache` still got cached answers, and a new query got none in 12 reads.
+fn unseen_by_caches(url: String) -> String {
+    static READS: AtomicU64 = AtomicU64::new(0);
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
