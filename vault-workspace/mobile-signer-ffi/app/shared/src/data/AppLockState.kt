@@ -11,10 +11,9 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /**
- * When the app asks for the owner again: after it has been in the background for more than a minute, and before it signs a send.
- * Only matters once the user turned the lock on, except that a phone whose own lock is gone signs nothing. In memory only: a cold
- * start begins at the wallet gate, which asks for the owner itself when a wallet is saved, and this lock starts unlocked with the nav
- * host that owns it.
+ * When the app asks for the owner again: after it has been in the background for more than a minute, and before money leaves. App Lock
+ * has no off. In memory only: a cold start begins at the wallet gate, which asks for the owner itself when a wallet is saved, and this
+ * lock starts unlocked with the nav host that owns it.
  */
 class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
     var locked: Boolean by mutableStateOf(false)
@@ -38,15 +37,15 @@ class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
     }
 
     /**
-     * Asks for the owner before spending while App Lock is in force. A phone whose own lock is gone is asked even with it off,
-     * and its check answers Unavailable, so it signs nothing. Fails closed, so anything but a match refuses.
+     * Asks for the owner before money leaves, every time: no setting and nothing the phone stored skips it. The check of a phone whose
+     * own lock is gone answers Unavailable, so it signs nothing. Fails closed, so anything but a match refuses.
      */
-    suspend fun confirm(biometrics: Biometrics, enabled: Boolean, reason: String): Boolean =
-        (!enabled && biometrics.available()) || biometrics.authenticate(reason, allowPasscode = true) == BiometricResult.Success
+    suspend fun confirm(biometrics: Biometrics, reason: String): Boolean =
+        biometrics.authenticate(reason, allowPasscode = true) == BiometricResult.Success
 
     /**
-     * Asks for the owner before the 24 words open once first setup is over, with App Lock on or off. A phone whose own lock is gone
-     * is not asked and shows no words. Fails closed, so anything but a match keeps them shut.
+     * Asks for the owner before the 24 words open once first setup is over. A phone whose own lock is gone is not asked and shows no
+     * words. Fails closed, so anything but a match keeps them shut.
      */
     suspend fun confirmWords(biometrics: Biometrics): Boolean =
         biometrics.available() && biometrics.authenticate("ยืนยันตัวตนเพื่อดู 24 คำ", allowPasscode = true) == BiometricResult.Success

@@ -130,11 +130,19 @@ class Wallets internal constructor(
             heldBack = ::heldBackGuard,
             hardwareWith = { fingerprint, type -> bookHardware().firstOrNull { it.fingerprint.equals(fingerprint, ignoreCase = true) && it.addressType == type }?.name },
             givenName = { bookKeyName(place) },
+            onSetupEnd = { pastAppLockStep = true },
         ),
     )
 
     var all: List<OpenWallet> by mutableStateOf(listOf(empty(Place.FIRST)))
         private set
+
+    /**
+     * This run is past the App Lock step: it opened past it ([appLockAnswered]), or a key's setup ended in it. Not every way there saves an
+     * answer: a key's setup that did not begin on Welcome has no such step, and a book that could not be read at the unlock may turn out
+     * to hold none. So [appLockInForce] asks this too.
+     */
+    private var pastAppLockStep = false
 
     /** Places that hold something this run could not open. Occupied, so never reused and never written. */
     var unopened: Map<Place, UnlockResult> by mutableStateOf(emptyMap())
@@ -322,12 +330,13 @@ class Wallets internal constructor(
 
     /**
      * Whether this phone's first setup got past App Lock, its last step, asked once an unlock installed the keys. The answer is kept in the
-     * book, and in the record of a key whose App Lock was turned on there, as every build before the book held it wrote. A saved book alone
-     * proves nothing, because naming the key on Key Created saves one before App Lock shows. Neither holding an answer means the app stopped
-     * before App Lock, for example killed on Key Created, so it opens there. A phone with no key to set up is past it.
+     * book, on or an earlier build's off, and in the record of a key whose owner that step verified, as every build before the book held it
+     * wrote. A saved book alone proves nothing, because naming the key on Key Created saves one before App Lock shows. Neither holding an
+     * answer means the app stopped before App Lock, for example killed on Key Created, so it opens there. A phone with no key to set up is
+     * past it.
      */
     internal suspend fun appLockAnswered(): Boolean = withContext(Dispatchers.Default) {
-        listed.isEmpty() || listed.any { it.session.appLockEnabled } || bookAnswersAppLock()
+        (listed.isEmpty() || listed.any { it.session.appLockEnabled } || bookAnswersAppLock()).also { if (it) pastAppLockStep = true }
     }
 
     /** Pure. An unfinished wallet opens at Address Type before anything else, then the last used, then the lowest place. */
@@ -524,9 +533,9 @@ class Wallets internal constructor(
     }
 
     /**
-     * Copies App Lock from the key records into the book, its home, so it outlives every key. A book that holds a value keeps it
-     * ([SavedVaults.takeAppLock]), so a record's flag never turns back on an App Lock the book turned off, and the flags stay in the
-     * records. Only once the book is saved to the store: one kept in memory only would lose it at the next launch. After each book sync.
+     * Copies App Lock from the key records into the book, its home, so it outlives every key. A book that holds an answer keeps it
+     * ([SavedVaults.takeAppLock]), and the flags stay in the records. Only once the book is saved to the store: one kept in memory only
+     * would lose it at the next launch. After each book sync.
      */
     internal fun moveAppLockInto(book: SavedVaults) {
         if (listed.none { it.session.appLockEnabled } || book.saving != BookSaving.Ready) return
@@ -534,11 +543,15 @@ class Wallets internal constructor(
     }
 
     /**
-     * Whether App Lock is in force: the book's value once it holds one, and while it holds none, any listed key's flag. On while the book
-     * cannot be [SavedVaults.judged]: a book this run has not read, could not read, or read as damaged or newer may hold on, and the key
-     * records' flags prove nothing about a value only the book holds, as after its key was removed.
+     * Whether App Lock is in force, which covers the app after a minute away. Nothing turns it off. In force when the book cannot be
+     * [SavedVaults.judged], as it may hold any of what follows; when it holds an answer to App Lock, an earlier build's off too, or a
+     * device's key or a wallet; when a listed key's record carries the flag; and when this run is [pastAppLockStep] with a key out of its
+     * setup. So it is not in force only on an empty phone and in a first setup before its App Lock step, where a phone that cannot check
+     * its owner would shut the user out of 24 words that may exist nowhere else.
      */
-    fun appLockInForce(book: SavedVaults): Boolean = !book.judged || (book.current.appLock ?: listed.any { it.session.appLockEnabled })
+    fun appLockInForce(book: SavedVaults): Boolean = !book.judged ||
+        with(book.current) { appLock != null || keys.isNotEmpty() || vaults.isNotEmpty() || hardware.isNotEmpty() || singleSigs.isNotEmpty() } ||
+        listed.any { it.session.appLockEnabled || pastAppLockStep && !it.session.inFirstSetup }
 
     /**
      * The book's owners. Allows 0 phone keys when [canPersistBook] holds and the shelf was read or probed empty. A key this run cannot name,

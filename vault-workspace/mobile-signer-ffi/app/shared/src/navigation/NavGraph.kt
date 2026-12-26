@@ -300,10 +300,9 @@ internal fun MebitNavHost(
     var unsupportedModel by remember { mutableStateOf<String?>(null) }
     // The row a tap opened, whole, so the detail draws at once. The catalog opens the demo row until a tap.
     var openedTx by remember { mutableStateOf(DEMO_TX) }
-    val appLockEnabled = wallets.appLockInForce(vaults)
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { appLock.onBackground() }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { appLock.onForeground(appLockEnabled) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { appLock.onForeground(wallets.appLockInForce(vaults)) }
 
     LaunchedEffect(current) {
         addLine = null
@@ -635,7 +634,7 @@ internal fun MebitNavHost(
     val shownSingleSig = if (current.singleSig == null) singleSigs.all.firstOrNull() else singleSigs.find(current.singleSig)
 
     // Posting a guarded payment's bytes again asks the owner as signing does, so a stranger cannot push out a payment the owner gave up on.
-    val confirmRepost: suspend () -> Boolean = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการส่งรายการเดิมอีกครั้ง") }
+    val confirmRepost: suspend () -> Boolean = { appLock.confirm(biometrics, "ยืนยันการส่งรายการเดิมอีกครั้ง") }
 
     // A fee bump or a cancel signs a new transaction, so it asks the owner as signing does, with its own reason.
     val confirmReplacement: suspend (Replacement) -> Boolean = { kind ->
@@ -643,7 +642,7 @@ internal fun MebitNavHost(
             Replacement.FeeBump -> "ยืนยันการเพิ่มค่าธรรมเนียมแล้วส่งใหม่"
             Replacement.Cancel -> "ยืนยันการยกเลิกรายการ"
         }
-        appLock.confirm(biometrics, appLockEnabled, reason)
+        appLock.confirm(biometrics, reason)
     }
 
     val onBack: (() -> Unit)? = if (backStack.size > 1) ({ goBack() }) else null
@@ -739,11 +738,13 @@ internal fun MebitNavHost(
                         session = session,
                         biometrics = biometrics,
                         mode = LockMode.Enable,
-                        onDone = { finishAdd(endSetup(session)) },
+                        // On, whether or not the phone could check its owner now. In the book it also marks first setup as past App Lock
+                        // (Wallets.appLockAnswered).
+                        onDone = {
+                            vaults.edit { it.copy(appLock = true) }
+                            finishAdd(endSetup(session))
+                        },
                         onOpenCatalog = openCatalog,
-                        // Either answer goes into the book, where it marks first setup as past App Lock (Wallets.appLockAnswered).
-                        // Off is written only over a book this run could read, so it never replaces an on it has not seen.
-                        onAnswer = { lockOn -> if (lockOn) vaults.edit { it.copy(appLock = true) } else vaults.editSaved { it.copy(appLock = false) } },
                     )
                     MovieRoute.AddKey -> AddKeyScreen(
                         line = addLine,
@@ -1224,10 +1225,9 @@ internal fun MebitNavHost(
                     MovieRoute.S5ReviewSign -> shownSingleSig?.let { w ->
                         S5ReviewSignScreen(
                             wallet = singleSigs.chain(w),
-                            appLockEnabled = appLockEnabled,
                             draft = singleSigs.sendDraft(w),
                             quotes = quotes,
-                            confirm = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการเซ็นส่งเงิน") },
+                            confirm = { appLock.confirm(biometrics, "ยืนยันการเซ็นส่งเงิน") },
                             confirmRepost = confirmRepost,
                             confirmReplacement = confirmReplacement,
                             onSigned = { land(stackAfterSent(backStack, MovieRoute.S6SentSlip)) },
@@ -1336,7 +1336,7 @@ internal fun MebitNavHost(
                         send = vaultSend,
                         signer = phoneSigner,
                         keyring = keyring.keys,
-                        confirmSign = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการเซ็นส่งเงิน") },
+                        confirmSign = { appLock.confirm(biometrics, "ยืนยันการเซ็นส่งเงิน") },
                         sample = phoneSample,
                         onContinue = { goBack() },
                         onBack = onBack,

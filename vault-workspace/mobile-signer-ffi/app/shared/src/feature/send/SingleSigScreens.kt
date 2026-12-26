@@ -76,7 +76,6 @@ import com.mebit.app.ui.theme.MbWhite
 @Composable
 fun S5ReviewSignScreen(
     wallet: PhoneSingleSigChain,
-    appLockEnabled: Boolean,
     draft: SendDraft,
     quotes: QuoteCache,
     confirm: suspend () -> Boolean,
@@ -149,11 +148,7 @@ fun S5ReviewSignScreen(
         quote = quote,
         bottom = {
             BottomActions(
-                primaryLabel = when {
-                    attempt.running && found == null -> "กำลังส่ง…"
-                    appLockEnabled -> LockWords(getPlatform().biometricName).signCta
-                    else -> "เซ็นและส่ง"
-                },
+                primaryLabel = if (attempt.running && found == null) "กำลังส่ง…" else LockWords(getPlatform().biometricName).signCta,
                 primaryTag = "cta_s5_sign",
                 onPrimary = {
                     shown?.let { quoted ->
