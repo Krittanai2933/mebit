@@ -1,8 +1,5 @@
 package com.mebit.app.data
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.mebit.ffi.signer.FeeTiers
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
@@ -162,40 +159,40 @@ class DescribedWallet internal constructor(
     /** The network of the book that holds [wallet], which every read, post and device call of it is on. */
     val network: KeyNetwork get() = wallet.network
 
-    override var mode: WalletMode by mutableStateOf(WalletMode.Demo)
+    override var mode: WalletMode by SteppedState(WalletMode.Demo)
         private set
-    override var scan: HotScan by mutableStateOf(HotScan.COMPLETE)
+    override var scan: HotScan by SteppedState(HotScan.COMPLETE)
         private set
-    override var balanceSats: Long by mutableStateOf(0L)
+    override var balanceSats: Long by SteppedState(0L)
         private set
-    override var spendableSats: Long by mutableStateOf(0L)
+    override var spendableSats: Long by SteppedState(0L)
         private set
 
-    override var receiveAddress: String by mutableStateOf("")
+    override var receiveAddress: String by SteppedState("")
         private set
-    override var history: List<HotTx> by mutableStateOf(emptyList())
+    override var history: List<HotTx> by SteppedState(emptyList())
         private set
-    override var lastError: String? by mutableStateOf(null)
+    override var lastError: String? by SteppedState(null)
         private set
 
     /** The Rust text of what the last refresh could not load, for a debug build's line. */
-    override var lastFailure: String? by mutableStateOf(null)
+    override var lastFailure: String? by SteppedState(null)
         private set
 
     /** The payment that may be out, as [PhoneSingleSigChain.unconfirmedSend] is for a phone wallet: set before the post, so no second payment can start. */
-    override var unconfirmedSend: Unsettled? by mutableStateOf(null)
+    override var unconfirmedSend: Unsettled? by SteppedState(null)
         private set
-    override var lastTxid: String by mutableStateOf("")
+    override var lastTxid: String by SteppedState("")
         private set
-    override var lastFeeSats: Long by mutableStateOf(0L)
+    override var lastFeeSats: Long by SteppedState(0L)
         private set
-    override var lastAmountSats: Long by mutableStateOf(0L)
+    override var lastAmountSats: Long by SteppedState(0L)
         private set
-    override var lastSentAtSeconds: Long by mutableStateOf(0L)
+    override var lastSentAtSeconds: Long by SteppedState(0L)
         private set
 
     /** The payment between Review and the post, or null. Nothing of it is guarded or out. */
-    var payment: DevicePayment? by mutableStateOf(null)
+    var payment: DevicePayment? by SteppedState(null)
         private set
 
     override val balanceKnown: Boolean get() = figuresKnown(mode, scan)
@@ -204,7 +201,7 @@ class DescribedWallet internal constructor(
     override val addressIsReal: Boolean get() = receiveAddress.isNotEmpty()
 
     /** Counts the drops of [payment], so a draft or a sign that returns after [dropPayment] holds nothing. */
-    private var paymentEpoch: Int by mutableStateOf(0)
+    private var paymentEpoch: Int by SteppedState(0)
 
     /** Runs Home's refresh and a list's refresh one after the other, so an older one can never end last. */
     private val refreshLock = Mutex()

@@ -1,10 +1,14 @@
 package com.mebit.app.data
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.MobileSignerException
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlin.reflect.KProperty
 
 /** A payment that may be out, which stops every new one: [UnconfirmedSend] when the phone's guard names it, [DamagedGuard] when the guard file is damaged. */
 sealed interface Unsettled
@@ -100,11 +104,20 @@ internal fun postWithGuard(
     return Posted.Out
 }
 
+/** Held by the one step that runs. A thread takes it last, after a several-key send's own lock and after the guard file's. */
+private val stepLock = SynchronizedObject()
+
 /**
- * Runs [change] as one step for every screen, and again from the start when another thread wrote the same state meanwhile, so the user's
- * typing is never lost under it. Only state may change in it, because it can run more than once.
+ * Runs [change] as one step for every screen, and again from the start when something else wrote the same state meanwhile, so the user's
+ * typing is never lost under it. Only state may change in it, because it can run more than once. It takes no lock that its thread does not
+ * hold already, and throws only before its first write.
+ * No two steps of the process overlap, and a state that a step writes is written in no other way, which [SteppedState] sees to. Two writers of
+ * one state at once make a step fail, and Compose drops a failed step in two moves. A thread that ends its own step between them can throw
+ * away the last good value, and then every read and write of that state throws until the app closes.
  */
-internal fun <T> inOneStep(change: () -> T): T {
+internal fun <T> inOneStep(change: () -> T): T = synchronized(stepLock) { appliedStep(change) }
+
+private fun <T> appliedStep(change: () -> T): T {
     while (true) {
         val step = Snapshot.takeMutableSnapshot()
         try {
@@ -114,6 +127,15 @@ internal fun <T> inOneStep(change: () -> T): T {
             step.dispose()
         }
     }
+}
+
+/** A state of a wallet or a send, which threads of reads, posts and screens write: every write of it is a step of its own, or part of the one around it ([inOneStep]). */
+internal class SteppedState<T>(initial: T) {
+    private val state = mutableStateOf(initial)
+
+    operator fun getValue(owner: Any?, property: KProperty<*>): T = state.value
+
+    operator fun setValue(owner: Any?, property: KProperty<*>, value: T) = inOneStep { state.value = value }
 }
 
 /** The line a screen shows for [posted], null once it is out, and for [Posted.Gone], where the form says where the payment went ([SendDraft.found]). */

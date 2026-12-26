@@ -286,7 +286,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
             inOneStep(forget)
             return@synchronized true
         }
-        val formLost = post.form.step {
+        val formLost = inOneStep {
             forget()
             post.form.takeFound(payment).also { post.onFound(payment, it) }
         }

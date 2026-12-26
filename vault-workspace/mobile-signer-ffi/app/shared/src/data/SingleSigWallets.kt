@@ -1,8 +1,5 @@
 package com.mebit.app.data
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.mebit.app.Place
 import com.mebit.app.sha256
 import com.mebit.ffi.signer.AddressType
@@ -254,23 +251,23 @@ class PhoneSingleSigChain internal constructor(
     }
     private val guards = OneKeyGuard(payments, keyGuards, wallet.guardKey, wallet.fingerprint)
 
-    override var mode: WalletMode by mutableStateOf(WalletMode.Demo)
+    override var mode: WalletMode by SteppedState(WalletMode.Demo)
         private set
-    override var scan: HotScan by mutableStateOf(HotScan.COMPLETE)
+    override var scan: HotScan by SteppedState(HotScan.COMPLETE)
         private set
-    override var balanceSats: Long by mutableStateOf(0L)
+    override var balanceSats: Long by SteppedState(0L)
         private set
 
     /** What a payment could spend now, from the same coin lists the core spends: the Send screen's figure. At most [balanceSats]. */
-    override var spendableSats: Long by mutableStateOf(0L)
+    override var spendableSats: Long by SteppedState(0L)
         private set
-    override var receiveAddress: String by mutableStateOf("")
+    override var receiveAddress: String by SteppedState("")
         private set
-    override var history: List<HotTx> by mutableStateOf(emptyList())
+    override var history: List<HotTx> by SteppedState(emptyList())
         private set
-    override var lastError: String? by mutableStateOf(null)
+    override var lastError: String? by SteppedState(null)
         private set
-    override var lastFailure: String? by mutableStateOf(null)
+    override var lastFailure: String? by SteppedState(null)
         private set
 
     /**
@@ -281,17 +278,17 @@ class PhoneSingleSigChain internal constructor(
      * Never by the clock. A chain that holds a cancel clears only by the user or by a block. Every clear names the guard it settles, so a
      * replacement's guard that took that one's place meanwhile stays.
      */
-    override var unconfirmedSend: Unsettled? by mutableStateOf(null)
+    override var unconfirmedSend: Unsettled? by SteppedState(null)
         private set
-    override var lastTxid: String by mutableStateOf("")
+    override var lastTxid: String by SteppedState("")
         private set
 
     /** What the last payment that went out pays: the signed transaction's fee and amount, not the Send screen's estimate. */
-    override var lastFeeSats: Long by mutableStateOf(0L)
+    override var lastFeeSats: Long by SteppedState(0L)
         private set
-    override var lastAmountSats: Long by mutableStateOf(0L)
+    override var lastAmountSats: Long by SteppedState(0L)
         private set
-    override var lastSentAtSeconds: Long by mutableStateOf(0L)
+    override var lastSentAtSeconds: Long by SteppedState(0L)
         private set
 
     /**
@@ -299,18 +296,18 @@ class PhoneSingleSigChain internal constructor(
      * the user confirmed, and [post] posts only once that write succeeded, so no guard names a payment the user did not confirm, and no payment
      * is posted without its guard on the phone first.
      */
-    var heldSend: HeldSend? by mutableStateOf(null)
+    var heldSend: HeldSend? by SteppedState(null)
         private set
 
     /** Counts the drops of a held payment, so a [prepare] that returns after [dropHeldSend] ran holds nothing. */
-    private var heldEpoch: Int by mutableStateOf(0)
+    private var heldEpoch: Int by SteppedState(0)
 
     /** The replacement [prepareReplacement] signed and holds for the screen's card, or null. Nothing of it is written or out. */
-    var heldReplacement: HeldReplacement? by mutableStateOf(null)
+    var heldReplacement: HeldReplacement? by SteppedState(null)
         private set
 
     /** Counts the drops of a held replacement, as [heldEpoch] does for a payment. */
-    private var replacementEpoch: Int by mutableStateOf(0)
+    private var replacementEpoch: Int by SteppedState(0)
 
     override val balanceKnown: Boolean get() = figuresKnown(mode, scan)
 

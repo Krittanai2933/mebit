@@ -1,8 +1,5 @@
 package com.mebit.app.data
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.mebit.app.sha256
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
@@ -124,30 +121,30 @@ class VaultSend internal constructor(
     /** 5.1's form, blank at the normal tier and priced at the wallet's own size, 201 vB for a 2-of-3. */
     val draft: SendDraft = SendDraft(shape.typicalVsize.toLong())
 
-    var state: VaultSendState by mutableStateOf(VaultSendState.Form)
+    var state: VaultSendState by SteppedState(VaultSendState.Form)
         private set
 
     /** When this phone signed the payment held, in epoch seconds by uppercase fingerprint: the time on 5.2's rows, which counts no signer. */
-    var signedAt: Map<String, Long> by mutableStateOf(emptyMap())
+    var signedAt: Map<String, Long> by SteppedState(emptyMap())
         private set
 
-    var busy: VaultBusy? by mutableStateOf(null)
+    var busy: VaultBusy? by SteppedState(null)
         private set
 
     /** Thai: why the last call did not go through, or null. */
-    var lastError: String? by mutableStateOf(null)
+    var lastError: String? by SteppedState(null)
         private set
 
     /** This wallet's payment that may be out, as the guard file last said. While it is set no new payment starts and 5.1 says why. */
-    var guard: Unsettled? by mutableStateOf(null)
+    var guard: Unsettled? by SteppedState(null)
         private set
 
     /** The payment that was out once [repostGuarded] ended, for 5.1's line, until the next [prepare]. */
-    var repostedTxid: String? by mutableStateOf(null)
+    var repostedTxid: String? by SteppedState(null)
         private set
 
     /** What a payment could spend, null until [load] read a scan that reached the end of both chains. 5.1's ใช้ได้ and ส่งทั้งหมด. */
-    var spendableSats: Long? by mutableStateOf(null)
+    var spendableSats: Long? by SteppedState(null)
         private set
 
     init {
