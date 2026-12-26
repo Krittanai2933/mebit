@@ -39,8 +39,11 @@ internal class OneKeyGuard(
         return if (still) shown else kept.firstOrNull()
     }
 
-    fun claim(send: UnconfirmedSend, post: PostedSend): Claim = when (val earlier = ofKey()) {
-        null -> payments.claim(guardKey, send, post)
+    /** The cleared payments that the nodes are asked about before this wallet's next one goes ([earlierStops]): its own and those of the key's line. None while a guard refuses that payment anyway. */
+    fun unseen(nowSeconds: Long): List<Unseen> = if (held() != null) emptyList() else payments.unseen(guardKey, nowSeconds, older = fingerprint)
+
+    fun claim(send: UnconfirmedSend, post: PostedSend, asked: List<Unseen>): Claim = when (val earlier = ofKey()) {
+        null -> payments.claim(guardKey, send, post, asked, older = fingerprint)
         is UnconfirmedSend -> Claim.Taken(earlier)
         DamagedGuard -> Claim.Damaged
     }

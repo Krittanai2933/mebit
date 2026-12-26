@@ -65,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
+import com.mebit.app.data.EARLIER_NOT_ASKED
+import com.mebit.app.data.EARLIER_WAITS
 import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.components.IssueBanner
 import com.mebit.app.ui.theme.MbBody
@@ -276,6 +278,9 @@ internal data class ReviewIssue(val title: String, val message: String, val tag:
         // Not "failed", because the payment may be out.
         val BroadcastUnknown = ReviewIssue("ยังไม่ทราบผลการส่ง", "ไม่ทราบว่าการส่งล่าสุดออกไปแล้วหรือยัง อย่าส่งซ้ำ · เปิดหน้าแรกเพื่อตรวจยอดคงเหลือและรายการ", "send_unknown")
 
+        /** Nothing was posted, because an earlier payment that the user cleared may be out. [line] says what is missing ([EARLIER_WAITS], [EARLIER_NOT_ASKED]). */
+        fun earlierPayment(line: String) = ReviewIssue("ยังไม่ได้ส่ง", line, "earlier_payment")
+
         /** A sign the core or the wallet refused, nothing signed or posted, with the wallet's [line] for why, a limit of the network included. */
         fun notSigned(line: String) = ReviewIssue("ยังไม่ได้ส่ง", line, "not_signed")
 
@@ -341,8 +346,8 @@ private fun HighFeeConfirm(held: PreparedSend, question: FeeQuestion, quote: Fia
 /**
  * A payment that may be out ([unconfirmedSend]) wins over everything, because sending again could pay twice. A refusal wins over a
  * failed broadcast, because nothing was signed. [failure] is the wallet's line for the failed attempt, so a guard the phone could not
- * keep ([GUARD_NOT_SAVED]) names its own reason, and so does a sign that [notSigned] refused. That one has no line when the user left
- * while it ran, and then there is nothing to say. A quote that failed ([notQuoted], its line) comes last, because nothing was signed.
+ * keep ([GUARD_NOT_SAVED]) names its own reason, and so do an earlier payment that may be out ([ReviewIssue.earlierPayment]) and a sign that
+ * [notSigned] refused. That one has no line when the user left while it ran, and then there is nothing to say. A quote that failed ([notQuoted], its line) comes last, because nothing was signed.
  * Once a repost, a replacement or a read that found it settled the payment ([reposted]), only a guard that is still set has anything to say.
  */
 internal fun reviewIssue(refused: Boolean, failed: Boolean, unconfirmedSend: Boolean = false, failure: String? = null, notSigned: Boolean = false, notQuoted: String? = null, reposted: Boolean = false): ReviewIssue? = when {
@@ -351,6 +356,7 @@ internal fun reviewIssue(refused: Boolean, failed: Boolean, unconfirmedSend: Boo
     refused -> ReviewIssue.SignRefused
     notSigned && failure != null -> ReviewIssue.notSigned(failure)
     failed && failure == GUARD_NOT_SAVED -> ReviewIssue.GuardNotSaved
+    failed && (failure == EARLIER_WAITS || failure == EARLIER_NOT_ASKED) -> ReviewIssue.earlierPayment(failure)
     failed -> ReviewIssue.BroadcastFailed
     notQuoted != null -> ReviewIssue.notQuoted(notQuoted)
     else -> null

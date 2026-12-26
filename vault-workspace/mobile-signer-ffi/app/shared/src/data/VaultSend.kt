@@ -319,7 +319,8 @@ class VaultSend internal constructor(
      * guard refuses. Out: the guard goes and [state] is [VaultSendState.Sent]. An unknown outcome keeps the guard. The node's refusal of a
      * first post drops the guard and makes the payment stale, with no [lastError]. Refused while a signature holds the send, and with no error
      * once a read took the payment off [draft]. A payment that a read of the wallet found on the chain meanwhile is out whatever its post was
-     * answered. Blocks.
+     * answered. Before a first post the nodes are asked about each payment the user cleared here ([earlierStops]). Once one is out, [draft] and the
+     * signatures go and [SendDraft.found] names it. While nobody can say, [lastError] says so and the signatures stay for the next try. Blocks.
      */
     fun broadcast(): Boolean = synchronized(lock) {
         lastError = null
@@ -331,9 +332,14 @@ class VaultSend internal constructor(
         try {
             val ready = core.finish(descriptor, network, held.review.psbt, held.txid)
             if (ready.txid != held.txid) return@synchronized fail(PAYMENT_CHANGED)
+            val payment = PostedPayment(held.txid, held.request, held.amountSats.toLong(), held.feeSats.toLong())
+            // A guard refuses another payment anyway, and the same bytes may go again whatever the nodes say.
+            val unseen = if (guards.of(guardKey) == null) guards.unseen(guardKey, nowSeconds()) else emptyList()
+            val stop = core.earlierStops(network, unseen) { earlier, txid -> guards.tell(guardKey, earlier, txid, payment, draft, ::dropHeld) }
+            if (stop != null) return@synchronized postedLine(stop)?.let(::fail) ?: false
             val pending = UnconfirmedSend(ready.txid, nowSeconds(), ready.hex.takeIf { txidOf(it) == ready.txid })
-            val post = PostedSend(PostedPayment(held.txid, held.request, held.amountSats.toLong(), held.feeSats.toLong()), draft, ::lost)
-            val out = when (val claim = guards.claim(guardKey, pending, post)) {
+            val post = PostedSend(payment, draft, ::lost)
+            val out = when (val claim = guards.claim(guardKey, pending, post, unseen)) {
                 Claim.Written -> firstPost(held, pending, ready.hex)
                 is Claim.Taken -> if (claim.earlier.txid == ready.txid) repostSame(held, claim.earlier) else return@synchronized stopped(claim.earlier, EARLIER_UNSETTLED)
                 Claim.Damaged -> return@synchronized stopped(DamagedGuard, EARLIER_UNSETTLED)
@@ -445,7 +451,13 @@ class VaultSend internal constructor(
     }
 
     private fun firstPost(held: VaultPayment, pending: UnconfirmedSend, hex: String): Boolean = try {
-        guards.posting(guardKey, pending.txid) { core.postHex(network, hex, pending.txid) }?.let { out(held, pending) } ?: fail(GUARD_NOT_SAVED)
+        if (guards.posting(guardKey, pending.txid) { core.postHex(network, hex, pending.txid) } != null) {
+            out(held, pending)
+        } else {
+            // Its guard left the phone again before the post, so nothing was posted.
+            guards.settle(guardKey, pending)
+            fail(GUARD_NOT_SAVED)
+        }
     } catch (e: MobileSignerException.BroadcastUnknown) {
         unknown(held, pending)
     } catch (e: MobileSignerException.InvalidPsbtJson) {

@@ -104,3 +104,30 @@ internal suspend fun DescribedCore.clearAsked(
         }
     }
 }
+
+/**
+ * What stops a new payment because of [unseen], the payments of its wallet that the user cleared, or null when it may go. The nodes are asked
+ * again about each, right before the post, because one that no node knew at the clear may have reached a node since. Once one is out, [known]
+ * hears of it and the new payment is [Posted.Gone]. While one waits for a block, or no node could say, it is [Posted.Stopped], and the next
+ * try asks again. With nothing cleared there is no request. Blocks, and [goOn] is [askNodes]'.
+ */
+internal fun DescribedCore.earlierStops(
+    network: KeyNetwork,
+    unseen: List<Unseen>,
+    goOn: () -> Unit = {},
+    known: (earlier: UnconfirmedSend, txid: String) -> Unit,
+): Posted? {
+    val lines = unseen.map { (send, needsBlock) ->
+        when (val seen = askNodes(network, send, needsBlock, goOn)) {
+            is ChainSeen.Out -> {
+                known(send, seen.txid)
+                return Posted.Gone
+            }
+            is ChainSeen.Waits -> EARLIER_WAITS
+            ChainSeen.NoAnswer -> EARLIER_NOT_ASKED
+            ChainSeen.NotKnown -> null
+        }
+    }
+    val line = lines.firstOrNull { it == EARLIER_WAITS } ?: lines.firstNotNullOfOrNull { it } ?: return null
+    return Posted.Stopped(line)
+}

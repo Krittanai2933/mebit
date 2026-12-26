@@ -93,7 +93,10 @@ internal fun postWithGuard(
         Claim.Unasked -> return Posted.Stopped(EARLIER_NOT_ASKED)
     }
     try {
-        postHex(network, hex, send.txid) ?: return Posted.NotSaved
+        if (postHex(network, hex, send.txid) == null) {
+            clear(send)
+            return Posted.NotSaved
+        }
     } catch (e: MobileSignerException.BroadcastUnknown) {
         return Posted.Unknown
     } catch (e: MobileSignerException.InvalidPsbtJson) {

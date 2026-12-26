@@ -20,6 +20,7 @@ import com.mebit.ffi.signer.walletDescribe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -449,6 +450,8 @@ class PhoneSingleSigChain internal constructor(
      * Posts the payment [prepare] holds, once the user confirmed it and only while [form] still asks for it: the guard goes to the phone first,
      * then the post ([postWithGuard]). False with nothing posted while another guard is set, which stays, and with no error once a [refresh] took
      * the payment off [form]. True too when a [refresh] found the payment on the chain while the post waited, whatever the post was answered then.
+     * Before all that the nodes are asked about each payment the user cleared here ([earlierStops]), and nothing is posted once one is out, which
+     * empties [form], or while nobody can say. A caller cancelled meanwhile posts nothing.
      */
     suspend fun post(form: SendDraft): Boolean = withContext(io) {
         lastError = null
@@ -463,15 +466,23 @@ class PhoneSingleSigChain internal constructor(
         }
         val (prepared, net, request) = heldSend ?: return@withContext false
         heldSend = null
+        val payment = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
+        val unseen = guards.unseen(nowSeconds())
+        val stop = core.earlierStops(net, unseen, { ensureActive() }) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        ensureActive()
+        if (stop != null) {
+            lastError = postedLine(stop)
+            return@withContext false
+        }
         // It keeps the signed bytes only when they are this txid's transaction. Without them the payment still goes, with no repost.
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost -> guardLeft(formLost) }
+        val post = PostedSend(payment, form) { _, formLost -> guardLeft(formLost) }
         val posted = postWithGuard(
             pending,
             prepared.hex,
             net,
             postHex = { net, hex, txid -> payments.posting(wallet.guardKey, txid) { core.postHex(net, hex, txid) } },
-            claim = { send -> guards.claim(send, post).also { if (it == Claim.Written) unconfirmedSend = send } },
+            claim = { send -> guards.claim(send, post, unseen).also { if (it == Claim.Written) unconfirmedSend = send } },
             clear = { letGo(it) },
         )
         when (posted) {
