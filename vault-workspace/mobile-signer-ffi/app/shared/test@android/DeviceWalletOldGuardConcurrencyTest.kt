@@ -70,7 +70,7 @@ class DeviceWalletOldGuardConcurrencyTest {
             val p = TwoWallets().open()
             p.bothSigned()
             p.phone.guards.text = line
-            atOnce({ assertFalse(p.phoneChain.post(formOf("tb1qdest", 10_000L))) }, { assertFalse(p.jadeChain.post(formOf("tb1qdest", 10_000L))) })
+            atOnce({ assertNull(p.phoneChain.post(formOf("tb1qdest", 10_000L))) }, { assertNull(p.jadeChain.post(formOf("tb1qdest", 10_000L))) })
             assertEquals(emptyList(), p.posts.toList())
             assertEquals(line, p.phone.guards.text)
         }
@@ -81,7 +81,7 @@ class DeviceWalletOldGuardConcurrencyTest {
         repeat(ROUNDS) {
             val p = TwoWallets().open()
             p.bothSigned()
-            atOnce({ assertTrue(p.phoneChain.post(formOf("tb1qdest", 10_000L))) }, { assertTrue(p.jadeChain.post(formOf("tb1qdest", 10_000L))) })
+            atOnce({ assertNotNull(p.phoneChain.post(formOf("tb1qdest", 10_000L))) }, { assertNotNull(p.jadeChain.post(formOf("tb1qdest", 10_000L))) })
             assertEquals(2, p.posts.size)
             assertNull(p.phone.guards.text)
         }

@@ -116,7 +116,7 @@ class DescribedWalletTest {
         chain.feeTiers()
         assertTrue(chain.draft("bc1qdestination", 10_000, 2))
         assertTrue(chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
-        assertTrue(chain.post(formOf("bc1qdestination", 10_000)))
+        assertNotNull(chain.post(formOf("bc1qdestination", 10_000)))
         assertEquals(KeyNetwork.MAIN, device.connectedOn)
         assertEquals(setOf("lastReceive", "snapshot", "history", "detail", "feeTiers", "draft", "finish", "post"), seen.map { it.first }.toSet())
         assertEquals(setOf(KeyNetwork.MAIN), seen.map { it.second }.toSet(), "every call of a mainnet wallet is on mainnet")
@@ -168,16 +168,17 @@ class DescribedWalletTest {
         assertEquals(listOf("connect", "unlock", "accountXpub m/84'/1'/0'", "signWalletPsbt $DRAFT_TXID", "disconnect", "close"), rig.device.calls)
         assertEquals(PreparedSend(SIGNED_TXID, SIGNED_HEX, 500uL, 10_000uL), assertIs<DevicePayment.Signed>(chain.payment).prepared)
 
-        assertTrue(chain.post(formOf("tb1qdestination", 10_000)))
+        val sent = PostedPayment(SIGNED_TXID, SendRequest("tb1qdestination", 10_000, 2, sendAll = false), 10_000, 500, sinceSeconds = 1_000)
+        assertEquals(sent, chain.post(formOf("tb1qdestination", 10_000)), "what its slip shows")
         assertEquals(
             listOf("draft tb1qdestination 10000 2", "finish unsigned+signed $DRAFT_TXID", "post $SIGNED_TXID", "snapshot ${PUBLIC_JADE_WALLET.descriptor}"),
             rig.calls.drop(1),
         )
-        assertEquals(listOf(SIGNED_TXID, 500L, 10_000L, 1_000L), listOf(chain.lastTxid, chain.lastFeeSats, chain.lastAmountSats, chain.lastSentAtSeconds))
+        assertEquals(sent, chain.lastSent)
         assertNull(chain.unconfirmedSend)
         assertNull(PendingPayments(rig.guards).of(PUBLIC_JADE_WALLET.guardKey), "the guard went once the payment was out")
         assertNull(chain.payment)
-        assertFalse(chain.post(formOf("tb1qdestination", 10_000)), "nothing is held, so a second tap posts nothing")
+        assertNull(chain.post(formOf("tb1qdestination", 10_000)), "nothing is held, so a second tap posts nothing")
         assertEquals(1, rig.calls.count { it.startsWith("post") })
     }
 
@@ -222,7 +223,7 @@ class DescribedWalletTest {
         assertTrue(chain.draft("tb1qdestination", 10_000, 2))
         assertTrue(chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
         rig.post = { throw MobileSignerException.BroadcastUnknown("answer lost") }
-        assertFalse(chain.post(formOf("tb1qdestination", 10_000)))
+        assertNull(chain.post(formOf("tb1qdestination", 10_000)))
         assertEquals(SEND_UNKNOWN, chain.lastError)
         val guard = UnconfirmedSend(SIGNED_TXID, 1_000L, SIGNED_HEX)
         assertEquals(guard, chain.unconfirmedSend)
@@ -246,7 +247,7 @@ class DescribedWalletTest {
         assertTrue(rig.chain.draft("tb1qdestination", 10_000, 2))
         assertTrue(rig.chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
         rig.post = { throw MobileSignerException.InvalidPsbtJson("esplora post: 400 bad-txns-inputs-missingorspent") }
-        assertFalse(rig.chain.post(formOf("tb1qdestination", 10_000)))
+        assertNull(rig.chain.post(formOf("tb1qdestination", 10_000)))
         assertEquals(sendErrorThai("invalid PSBT json: esplora post: 400 bad-txns-inputs-missingorspent"), rig.chain.lastError)
         assertNull(rig.chain.unconfirmedSend)
         assertNull(PendingPayments(rig.guards).of(PUBLIC_JADE_WALLET.guardKey))
@@ -259,7 +260,7 @@ class DescribedWalletTest {
         rig.post = { throw MobileSignerException.BroadcastUnknown(SIGNED_TXID) }
         rig.chain.refresh()
         assertTrue(rig.chain.draft("tb1qdestination", 10_000, 2) && rig.chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
-        assertFalse(rig.chain.post(formOf("tb1qdestination", 10_000)), "offline, the post ends unknown")
+        assertNull(rig.chain.post(formOf("tb1qdestination", 10_000)), "offline, the post ends unknown")
         val guard = assertIs<UnconfirmedSend>(exits.unconfirmedSend)
         assertEquals(SIGNED_HEX, guard.hex, "the guard keeps the signed bytes, so the retry is offered at once")
         assertFalse(rig.chain.draft("tb1qdestination", 10_000, 2), "and no new payment starts while it may be out")
@@ -275,7 +276,7 @@ class DescribedWalletTest {
 
         rig.post = { throw MobileSignerException.BroadcastUnknown(SIGNED_TXID) }
         assertTrue(rig.chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
-        assertFalse(rig.chain.post(formOf("tb1qdestination", 10_000)), "a payment that never left the phone")
+        assertNull(rig.chain.post(formOf("tb1qdestination", 10_000)), "a payment that never left the phone")
         val stuck = assertIs<UnconfirmedSend>(exits.unconfirmedSend)
         assertFalse(exits.unconfirmedClearOffered(), "no clear while it may still land")
         rig.now += UNCONFIRMED_CLEAR_OFFER_SECONDS
@@ -294,7 +295,7 @@ class DescribedWalletTest {
         rig.chain.refresh()
         assertTrue(rig.chain.draft("tb1qdestination", 10_000, 2) && rig.chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
         rig.post = { throw MobileSignerException.BroadcastUnknown(SIGNED_TXID) }
-        assertFalse(rig.chain.post(formOf("tb1qdestination", 10_000)), "the first post ends unknown")
+        assertNull(rig.chain.post(formOf("tb1qdestination", 10_000)), "the first post ends unknown")
         val draft = SendDraft().apply { destination = "tb1qdestination" }
         rig.calls.clear()
 
@@ -349,7 +350,7 @@ class DescribedWalletTest {
         rig.chain.dropPayment()
         assertFalse(rig.chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
         assertTrue(rig.device.calls.isEmpty(), "nothing reached the device")
-        assertFalse(rig.chain.post(formOf("tb1qdestination", 10_000)))
+        assertNull(rig.chain.post(formOf("tb1qdestination", 10_000)))
         assertTrue(rig.calls.none { it.startsWith("post") })
     }
 

@@ -27,8 +27,9 @@ internal class SignedTx(val txid: String, val hex: String)
 internal val FIRST_TX = SignedTx(SIGNED_TXID, SIGNED_HEX)
 internal val SECOND_TX = SignedTx(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX)
 
-/** What the core signs to cancel [FIRST_TX]. */
+/** What the core signs to cancel [FIRST_TX], and to pay it again at a higher fee. */
 internal val CANCEL_TX = relocked(0x20).let { (txid, hex) -> SignedTx(txid, hex) }
+internal val BUMP_TX = relocked(0x10).let { (txid, hex) -> SignedTx(txid, hex) }
 
 internal const val FIRST_PAYEE = "tb1qthepayee"
 internal const val OTHER_PAYEE = "tb1qsomeoneelse"
@@ -106,11 +107,15 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
     /** What a way into Send leaves of the last one. */
     abstract fun opensSend()
 
-    /** The slip's txid, amount and fee. */
-    protected abstract fun slipOf(): Triple<String, Long, Long>
+    /** The last payment this wallet knows is out, or null. */
+    abstract val sent: PostedPayment?
 
-    /** The slip's txid, amount, fee, recipient and rate. */
-    fun slip(): List<Any> = slipOf().toList() + listOf(form.shown.destination, form.shown.rateSatVb)
+    /** What the last [post] answered for the slip to show, or null when it answered that nothing is out. */
+    var handed: PostedPayment? = null
+        protected set
+
+    /** The slip's txid, amount, fee, recipient, rate and time. */
+    fun slip(): List<Any?> = checkNotNull(sent) { "$name sent nothing" }.run { listOf(txid, amountSats, feeSats, request.destination, rateSatVb, sinceSeconds) }
 
     fun fills(payee: String = FIRST_PAYEE, sats: Long = PAID_SATS) {
         form.destination = payee
@@ -235,6 +240,12 @@ internal class PayingPhoneWallet(
 
     /** What the core signs as the next cancel. */
     var cancel = CANCEL_TX
+
+    /** What the core signs as the next fee bump pays, less than [PAID_SATS] when its fee came out of the amount. */
+    var bumpSats = PAID_SATS
+
+    /** Runs while the core signs the next fee bump or cancel. */
+    var onReplace: () -> Unit = {}
     val chain = PhoneSingleSigChain(
         phoneWallet(fingerprint, network),
         keyLink = linkTo { key },
@@ -244,7 +255,14 @@ internal class PayingPhoneWallet(
         prepareAtRate = { _, _, _, _, to, sats, rate -> prepared(next(to), sats.toLong(), rate) },
         prepareAll = { _, _, _, _, to, rate -> prepared(next(to), ALL_SATS, rate) },
         quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, sats ?: ALL_SATS.toULong(), 0uL, 141uL) },
-        cancelAtRate = { _, _, _, _, _, rate -> prepared(cancel, PAID_SATS, rate) },
+        bumpAtRate = { _, _, _, _, _, rate ->
+            onReplace()
+            prepared(BUMP_TX, bumpSats, rate)
+        },
+        cancelAtRate = { _, _, _, _, _, rate ->
+            onReplace()
+            prepared(cancel, PAID_SATS, rate)
+        },
     )
 
     init {
@@ -257,7 +275,11 @@ internal class PayingPhoneWallet(
 
     override suspend fun review() = form.destination.isNotEmpty() && form.amountSats > 0
     override suspend fun sign() = form.request.let { chain.prepare(it.amountSats, it.rateSatVb, it.destination, it.sendAll) }
-    override suspend fun post() = chain.post(form)
+    override suspend fun post(): Boolean {
+        handed = chain.post(form)
+        return handed != null
+    }
+
     override suspend fun read() = chain.refresh()
     override suspend fun postAgain() = chain.repost()
     override fun clearGuard() = chain.clearNow(checkNotNull(guard), form)
@@ -266,7 +288,7 @@ internal class PayingPhoneWallet(
         chain.dropHeldSend()
     }
 
-    override fun slipOf() = Triple(chain.lastTxid, chain.lastAmountSats, chain.lastFeeSats)
+    override val sent get() = chain.lastSent
 }
 
 /** The path of a Jade and of a Safe 7 alike: [DescribedWallet] knows them apart only by the link. [wallet] may be the one a [PayingPhoneWallet] was. */
@@ -297,7 +319,11 @@ internal class PayingDeviceWallet(
         form.request.let { chain.draft(it.destination, it.amountSats.takeUnless { _ -> it.sendAll }, it.rateSatVb) }
 
     override suspend fun sign() = chain.sign(JADE_FOUND, NO_CODES, NO_STEPS)
-    override suspend fun post() = chain.post(form)
+    override suspend fun post(): Boolean {
+        handed = chain.post(form)
+        return handed != null
+    }
+
     override suspend fun read() = chain.refresh()
     override suspend fun postAgain() = chain.repost()
     override fun clearGuard() = chain.clearNow(checkNotNull(guard), form)
@@ -306,7 +332,7 @@ internal class PayingDeviceWallet(
         chain.dropPayment()
     }
 
-    override fun slipOf() = Triple(chain.lastTxid, chain.lastAmountSats, chain.lastFeeSats)
+    override val sent get() = chain.lastSent
 }
 
 /**
@@ -351,7 +377,7 @@ internal class PayingVault(
 
     override suspend fun review() = form.destination.isNotEmpty() && form.amountSats > 0 && send.prepare()
     override suspend fun sign() = (0..1).all { send.sign(words(it)) { true } }
-    override suspend fun post() = send.broadcast()
+    override suspend fun post(): Boolean = send.broadcast().also { handed = sent.takeIf { _ -> it } }
     override suspend fun read() = wallets.readVaultDetail(vault, force = true)
     override suspend fun postAgain() = send.repostGuarded()
     override fun clearGuard() = runBlocking { send.clearGuard() }
@@ -361,7 +387,7 @@ internal class PayingVault(
         send = newSend().also { it.load() }
     }
 
-    override fun slipOf() = (send.state as VaultSendState.Sent).payment.let { Triple(it.txid, it.amountSats.toLong(), it.feeSats.toLong()) }
+    override val sent get() = (send.state as? VaultSendState.Sent)?.let { PostedPayment(it.payment.txid, it.payment.request, it.payment.amountSats.toLong(), it.payment.feeSats.toLong(), sinceSeconds = it.atSeconds) }
 }
 
 /** A wallet of each kind that posts a payment its own way, each on its own phone. */

@@ -38,7 +38,8 @@ internal fun formOf(destination: String, amountSats: Long, sendAll: Boolean = fa
     if (sendAll) setSendAll(amountSats) else setAmountInSats(amountSats)
 }
 
-internal fun PhoneSingleSigChain.postNow(form: SendDraft): Boolean = runBlocking { post(form) }
+/** Whether the payment is out. The one a slip then shows is what [PhoneSingleSigChain.post] answers, and here [PhoneSingleSigChain.lastSent] too. */
+internal fun PhoneSingleSigChain.postNow(form: SendDraft): Boolean = runBlocking { post(form) } != null
 
 /** Prepare, then post with no question between, as the Review screen does when the fee needs none ([feeQuestion]), from [form], a screen's own or one filled with just this payment. */
 internal fun PhoneSingleSigChain.payNow(amountSats: Long, feeRateSatVb: Long, destination: String, sendAll: Boolean = false, form: SendDraft = formOf(destination, amountSats, sendAll)): Boolean =

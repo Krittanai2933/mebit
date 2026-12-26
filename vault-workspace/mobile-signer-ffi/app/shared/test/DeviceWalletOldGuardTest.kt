@@ -157,7 +157,7 @@ class DeviceWalletOldGuardTest {
                 else -> "garbage\n"
             }
             val before = run.phone.guards.text
-            assertFalse(chain.post(formOf("tb1qdest", 10_000L)), story)
+            assertNull(chain.post(formOf("tb1qdest", 10_000L)), story)
             assertEquals(emptyList(), run.posts, story)
             assertEquals(before, run.phone.guards.text, "and no guard of its own is left behind, $story")
             assertEquals(old.damaged, chain.unconfirmedSend == DamagedGuard, story)
@@ -328,7 +328,7 @@ class DeviceWalletOldGuardTest {
         val chain = run.chain()
         assertTrue(run.app.signOnDevice(run.jadeOrSafe7))
         run.keyDeletedInRead(1)
-        assertFalse(chain.post(formOf("tb1qdest", 10_000L)))
+        assertNull(chain.post(formOf("tb1qdest", 10_000L)))
         run.assertKeyWasDeletedInTheRead()
         assertEquals(emptyList(), run.posts)
         assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(chain.unconfirmedSend, "Send says why").txid)

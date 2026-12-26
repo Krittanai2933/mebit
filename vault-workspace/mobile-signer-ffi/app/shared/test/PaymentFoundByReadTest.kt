@@ -22,10 +22,10 @@ class PaymentFoundByReadTest {
 
     /** The payment [wallet]'s form lost, with the figures that were signed at the normal rate of a form that read no tiers. */
     private fun found(wallet: PayingWallet, tx: SignedTx = FIRST_TX, payee: String = FIRST_PAYEE, sats: Long = PAID_SATS) =
-        PostedPayment(tx.txid, SendRequest(payee, sats, NORMAL_RATE, sendAll = false), sats, NORMAL_RATE * wallet.form.typicalVsize)
+        PostedPayment(tx.txid, SendRequest(payee, sats, NORMAL_RATE, sendAll = false), sats, NORMAL_RATE * wallet.form.typicalVsize, sinceSeconds = wallet.clock)
 
-    private fun slip(wallet: PayingWallet, tx: SignedTx = FIRST_TX, payee: String = FIRST_PAYEE, sats: Long = PAID_SATS): List<Any> =
-        listOf(tx.txid, sats, NORMAL_RATE * wallet.form.typicalVsize, payee, NORMAL_RATE)
+    private fun slip(wallet: PayingWallet, tx: SignedTx = FIRST_TX, payee: String = FIRST_PAYEE, sats: Long = PAID_SATS): List<Any?> =
+        listOf(tx.txid, sats, NORMAL_RATE * wallet.form.typicalVsize, payee, NORMAL_RATE, wallet.clock)
 
     @Test
     fun aFoundPaymentLeavesWithItsGuardAndNothingIsLeftToPayAgain() {

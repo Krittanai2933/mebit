@@ -66,10 +66,14 @@ private data class QuoteCall(val words: List<String>, val passphrase: String, va
 private fun quoteOf(held: PreparedSend, rateSatVb: Long = 8, sendAll: Boolean = false) =
     SendQuote(SendRequest(DESTINATION, held.amountSats.toLong(), rateSatVb, sendAll), QuotedSend(held.feeSats, held.amountSats, held.dustChangeSats, 141uL))
 
+/** The payment to [DESTINATION] as its slip shows it, for which the form asked [askedSats] at [rateSatVb]. */
+private fun paid(amountSats: Long = 100_000, feeSats: Long = 1_128, rateSatVb: Long = 8, sendAll: Boolean = false, askedSats: Long = amountSats) =
+    PostedPayment(TXID, SendRequest(DESTINATION, askedSats, rateSatVb, sendAll), amountSats, feeSats, sinceSeconds = SENT_AT)
+
 /** What the send screens read after a broadcast. */
 private data class Seen(val returned: Boolean, val txid: String, val error: String?, val balanceSats: Long, val receiveAddress: String)
 
-private fun PhoneSingleSigChain.seen(returned: Boolean) = Seen(returned, lastTxid, lastError, balanceSats, receiveAddress)
+private fun PhoneSingleSigChain.seen(returned: Boolean) = Seen(returned, lastSent?.txid.orEmpty(), lastError, balanceSats, receiveAddress)
 
 /**
  * Fakes for the hot_* calls. A test swaps [prepareResult], [postResult] or [snapshotResult] to change what the next call does.
@@ -234,6 +238,7 @@ class PhoneSingleSigChainPayTest {
         hot.snapshotResult = { HotWalletSnapshot("tb1qafter", 898_872uL, 800_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
         val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(true, TXID, null, 898_872L, "tb1qafter"), hot.wallet.seen(returned))
+        assertEquals(paid(), hot.wallet.lastSent, "what the slip shows")
         assertEquals(800_000L, hot.wallet.spendableSats, "the spendable figure from the refresh")
         assertEquals(snapshots + 1, hot.snapshots, "one refresh after the send")
     }
@@ -254,8 +259,7 @@ class PhoneSingleSigChainPayTest {
         val refused = PhoneKeyLink.Missing.cannotSend()!!.line
         assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(refused, hot.wallet.lastError)
-        assertEquals("", hot.wallet.lastTxid, "no mock txid")
-        assertEquals(0L, hot.wallet.lastSentAtSeconds)
+        assertNull(hot.wallet.lastSent, "no mock payment")
         assertEquals(QuoteLoad.Failed(refused), hot.wallet.quoteNow(SendRequest(DESTINATION, 100_000, 8, sendAll = false)), "no quote without a seed")
         assertEquals(emptyList<PrepareCall>(), hot.prepares)
         assertEquals(emptyList<QuoteCall>(), hot.quotes)
@@ -270,12 +274,12 @@ class PhoneSingleSigChainPayTest {
         hot.open(sessionWithWords(WORDS, PASSPHRASE))
         assertFalse(hot.wallet.mode == WalletMode.Live)
         assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION), "no payment from a balance nobody knows")
-        assertEquals("", hot.wallet.lastTxid, "no mock txid")
+        assertNull(hot.wallet.lastSent, "no mock payment")
         assertEquals(1, hot.snapshots, "only the first read asked for a snapshot")
     }
 
     @Test
-    fun aLiveSendRecordsWhenThePostReturnedNotWhenItBeganOrWhenASlowRefreshEnded() {
+    fun aLiveSendRecordsWhenItsPostBeganNotWhenItReturnedOrWhenASlowRefreshEnded() {
         val hot = FakeHot()
         hot.goLive()
         hot.postResult = {
@@ -286,9 +290,10 @@ class PhoneSingleSigChainPayTest {
             hot.clock += 5
             HotWalletSnapshot("tb1qafter", 898_872uL, 898_872uL, KeyNetwork.TEST, HotScan.COMPLETE)
         }
-        assertEquals(0L, hot.wallet.lastSentAtSeconds, "nothing sent yet")
+        assertNull(hot.wallet.lastSent, "nothing sent yet")
         assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
-        assertEquals(SENT_AT + 7, hot.wallet.lastSentAtSeconds)
+        assertEquals(paid(), hot.wallet.lastSent)
+        assertTrue(hot.clock > SENT_AT + 7, "the clock went on")
     }
 
     @Test
@@ -297,7 +302,7 @@ class PhoneSingleSigChainPayTest {
         hot.goLive()
         hot.snapshotResult = { throw IllegalStateException("esplora answer unreadable") }
         assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
-        assertEquals(SENT_AT, hot.wallet.lastSentAtSeconds)
+        assertEquals(paid(), hot.wallet.lastSent)
     }
 
     @Test
@@ -306,7 +311,7 @@ class PhoneSingleSigChainPayTest {
         hot.goLive()
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("esplora post: status code 400: bad-txns-inputs-missingorspent") }
         assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION))
-        assertEquals(0L, hot.wallet.lastSentAtSeconds)
+        assertNull(hot.wallet.lastSent)
     }
 
     @Test
@@ -328,7 +333,7 @@ class PhoneSingleSigChainPayTest {
         hot.open(sessionWithWords(WORDS, PASSPHRASE))
         val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(false, "", NOT_LIVE, 0L, "tb1qoffline"), hot.wallet.seen(returned))
-        assertEquals(0L, hot.wallet.lastSentAtSeconds)
+        assertNull(hot.wallet.lastSent)
         assertEquals(emptyList<PrepareCall>(), hot.prepares)
     }
 
@@ -339,7 +344,7 @@ class PhoneSingleSigChainPayTest {
         val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertFalse(returned, "a wallet never read")
         assertEquals(Seen(false, "", NOT_LIVE, 0L, ""), hot.wallet.seen(returned), "no balance or address is known before the first read")
-        assertEquals(0L, hot.wallet.lastSentAtSeconds)
+        assertNull(hot.wallet.lastSent)
         assertEquals(emptyList<PrepareCall>(), hot.prepares)
     }
 
@@ -350,7 +355,7 @@ class PhoneSingleSigChainPayTest {
         hot.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
         val returned = hot.wallet.payNow(100_000, 8, DESTINATION)
         assertEquals(Seen(false, "", UNKNOWN_SHOWN, 1_000_000L, "tb1qbefore"), hot.wallet.seen(returned), "no txid of a sent payment")
-        assertEquals(0L, hot.wallet.lastSentAtSeconds, "no send time of a sent payment")
+        assertNull(hot.wallet.lastSent, "no payment that went out")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the prepared txid and the clock when the post began")
     }
 
@@ -393,7 +398,7 @@ class PhoneSingleSigChainPayTest {
         assertNull(hot.wallet.unconfirmedSend, "the wallet's guard once the payment is out")
         assertNull(hot.guard(), "the guard file once the payment is out")
         assertNull(hot.afterRestart(), "the phone's copy once the payment is out")
-        assertEquals(TXID, hot.wallet.lastTxid)
+        assertEquals(paid(), hot.wallet.lastSent)
     }
 
     // The screen that asked for the payment is left while the node is slow, which cancels its call. The post still ends whole: a payment that
@@ -419,7 +424,7 @@ class PhoneSingleSigChainPayTest {
             val guard = if (lost) UnconfirmedSend(TXID, SENT_AT) else null
             assertEquals(guard, hot.wallet.unconfirmedSend, "the wallet, answer lost $lost")
             assertEquals(guard, hot.guard(), "the phone, answer lost $lost")
-            assertEquals(if (lost) "" else TXID, hot.wallet.lastTxid, "the last payment, answer lost $lost")
+            assertEquals(if (lost) null else paid(), hot.wallet.lastSent, "the last payment, answer lost $lost")
         }
     }
 
@@ -674,7 +679,7 @@ class PhoneSingleSigChainPayTest {
         hot.goLive()
         hot.prepareResult = { PreparedSend(TXID, "hex-1", 1_672uL, 100_000uL) }
         assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
-        assertEquals(1_672L, hot.wallet.lastFeeSats, "two coins at 8 sat/vB, not 8 x 141")
+        assertEquals(paid(feeSats = 1_672), hot.wallet.lastSent, "two coins at 8 sat/vB, not 8 x 141")
     }
 
     // Open item 73: send all over two coins. The core spends every coin and sets the amount, so the app's estimate never reaches it.
@@ -686,10 +691,8 @@ class PhoneSingleSigChainPayTest {
         assertEquals(listOf(PrepareAllCall(WORDS, PASSPHRASE, KeyNetwork.TEST, DESTINATION, 1uL)), hot.prepareAlls)
         assertEquals(emptyList<PrepareCall>(), hot.prepares, "the fixed-amount path never ran")
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-all", TXID)), hot.posts, "the post got what send all prepared")
-        assertEquals(999_822L, hot.wallet.lastAmountSats, "the balance less the two-coin fee, not the 141 vB estimate")
-        assertEquals(178L, hot.wallet.lastFeeSats)
+        assertEquals(paid(999_822, 178, 1, sendAll = true, askedSats = 999_859), hot.wallet.lastSent, "the balance less the two-coin fee, not the 141 vB estimate")
         assertNull(hot.wallet.unconfirmedSend)
-        assertEquals(TXID, hot.wallet.lastTxid)
     }
 
     @Test
@@ -699,7 +702,7 @@ class PhoneSingleSigChainPayTest {
         assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(emptyList<PrepareAllCall>(), hot.prepareAlls)
         assertEquals(1, hot.prepares.size)
-        assertEquals(100_000L, hot.wallet.lastAmountSats)
+        assertEquals(paid(), hot.wallet.lastSent)
     }
 
     @Test
@@ -720,7 +723,7 @@ class PhoneSingleSigChainPayTest {
         assertTrue(hot.wallet.payNow(100_000, 8, DESTINATION))
         hot.postResult = { throw MobileSignerException.InvalidPsbtJson("esplora post: status code 400: bad-txns-inputs-missingorspent") }
         assertFalse(hot.wallet.payNow(100_000, 15, DESTINATION))
-        assertEquals(1_128L, hot.wallet.lastFeeSats)
+        assertEquals(paid(), hot.wallet.lastSent)
     }
 
     // Open item 77. A fee the core charges for many coins is held for the user's word, with nothing written and nothing posted.
@@ -750,9 +753,7 @@ class PhoneSingleSigChainPayTest {
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-1", TXID)), hot.posts)
         assertNull(hot.wallet.heldSend, "the held payment once it is out")
         assertNull(hot.wallet.unconfirmedSend, "the guard once the payment is out")
-        assertEquals(TXID, hot.wallet.lastTxid)
-        assertEquals(2_760L, hot.wallet.lastFeeSats)
-        assertEquals(10_000L, hot.wallet.lastAmountSats)
+        assertEquals(paid(10_000, 2_760), hot.wallet.lastSent)
     }
 
     @Test
@@ -775,7 +776,7 @@ class PhoneSingleSigChainPayTest {
         hot.prepareResult = { rate -> PreparedSend(TXID, "hex-1", rate * 345uL, 10_000uL) }
         assertTrue(hot.wallet.payNow(10_000, 1, DESTINATION))
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-1", TXID)), hot.posts)
-        assertEquals(345L, hot.wallet.lastFeeSats)
+        assertEquals(paid(10_000, 345, 1), hot.wallet.lastSent)
     }
 
     @Test

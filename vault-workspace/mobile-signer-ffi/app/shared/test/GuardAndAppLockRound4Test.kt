@@ -133,7 +133,7 @@ class GuardAndAppLockRound4Test {
         val chain = singles.chain(wallet)
         chain.refresh()
         val prepared = chain.prepare(10_000, 5, "tb1qdest")
-        val posted = chain.post(formOf("tb1qdest", 10_000))
+        val posted = chain.post(formOf("tb1qdest", 10_000)) != null
         return Sent(chain.keyPresent, prepared, posted, chain.lastError, (chain.unconfirmedSend as? UnconfirmedSend)?.txid, posts.size)
     }
 
@@ -553,7 +553,7 @@ class GuardAndAppLockRound4Test {
         assertEquals(TEST_TXID, (chain.unconfirmedSend as? UnconfirmedSend)?.txid, "the held guard shows in its place")
         assertTrue(p.guards.text.orEmpty().contains(TEST_TXID), "and it moved into the file now that the file could take it")
         val prepared = chain.prepare(10_000, 5, "tb1qdest")
-        val posted = chain.post(formOf("tb1qdest", 10_000))
+        val posted = chain.post(formOf("tb1qdest", 10_000)) != null
         assertFalse(prepared && posted, "no payment goes while the old payment may be out")
         assertEquals(0, posts.size, "nothing reached the network")
         assertEquals(EARLIER_UNSETTLED, chain.lastError)
@@ -591,7 +591,7 @@ class GuardAndAppLockRound4Test {
         assertEquals(ClearAnswer.NotSaved, chain.clearNow(held), "the wallet cannot clear it")
         assertEquals(TEST_TXID, (chain.unconfirmedSend as? UnconfirmedSend)?.txid, "it still shows after the refused clear")
         val prepared = chain.prepare(10_000, 5, "tb1qdest")
-        val posted = chain.post(formOf("tb1qdest", 10_000))
+        val posted = chain.post(formOf("tb1qdest", 10_000)) != null
         assertFalse(prepared && posted)
         assertEquals(0, posts.size, "nothing reached the network")
         assertEquals(StoreProbe.Present, p.shelf.places.getValue(p2).probe, "the record that holds the guard is still there")

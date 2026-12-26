@@ -151,7 +151,7 @@ class PhoneSingleSigChainStateTest {
             chain.wallet.shown(),
         )
         assertFalse(chain.wallet.payNow(100_000, 8, "tb1qdestinationthatneverleaves"), "the old balance pays for no mock payment")
-        assertEquals("", chain.wallet.lastTxid, "no mock txid")
+        assertNull(chain.wallet.lastSent, "no mock payment")
     }
 
     @Test
