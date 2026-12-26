@@ -38,9 +38,15 @@ sealed interface Swap {
 /**
  * What a send leaves for a read that finds its payment later: [posted], by txid each transaction this run posted for the wallet that may be out
  * with nobody told, the [form] that asked for it, and [onFound], which takes the one found off the rest of that send, told whether [form] lost
- * it. [onFound] changes only state ([inOneStep]).
+ * it. [onFound] changes only state ([inOneStep]). [guards] are the guards that [posted] went out under, oldest first, one for each chain, which
+ * the claim and the swap keep here because the file forgets one that the user cleared or the node's refusal dropped.
  */
-data class PostedSend(val posted: Map<String, PostedPayment>, val form: SendDraft, val onFound: (PostedPayment, formLost: Boolean) -> Unit) {
+data class PostedSend(
+    val posted: Map<String, PostedPayment>,
+    val form: SendDraft,
+    val onFound: (PostedPayment, formLost: Boolean) -> Unit,
+    val guards: List<UnconfirmedSend> = emptyList(),
+) {
     constructor(payment: PostedPayment, form: SendDraft, onFound: (PostedPayment, formLost: Boolean) -> Unit) : this(mapOf(payment.txid to payment), form, onFound)
 }
 
@@ -58,6 +64,8 @@ private class FoundTx(val txid: String, val formLost: Boolean = false)
  * A guard leaves because its payment is out or because it is not, and the file says neither. Why one left is kept in memory only: that a read
  * of the chain [found] it. [letGo] keeps that, drops the guard and takes the payment off the form that asked for it in one hold of
  * the lock, and a [claim] asks that form in one too, so no payment leaves the phone once a read took it off its form.
+ * A user's clear lets the wallet pay again and says nothing of the first payment, which may be on its way still. So every read goes on looking
+ * for it ([awaited]) until the app closes, and one that lists it takes it off the form that holds it again and says where it went.
  *
  * The file holds one line per wallet, "fingerprint txid seconds" or "fingerprint txid seconds hex", and a newline, the txid empty or
  * 64 lowercase hex, and the hex a transaction whose txid is the line's ([txidOf]). A replacement's line ([swap]) adds the txids it
@@ -90,11 +98,17 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val f = file ?: return@synchronized Claim.NotSaved
         val guards = f.guards() ?: return@synchronized Claim.Damaged
         guards.of(fingerprint)?.let { return@synchronized if (it is UnconfirmedSend) Claim.Taken(it) else Claim.Damaged }
+        // A read may have found one of these while the form held another payment. The form that asks for it again loses it now.
+        posts[fingerprint]?.guards.orEmpty().filter(::isFound).forEach { letGo(fingerprint, it) }
         if (post != null && post.posted.values.any { !post.form.holds(it.request) }) return@synchronized Claim.Gone
         if (!f.add(guards, fingerprint, send)) return@synchronized Claim.NotSaved
         foundTxs -= send.txid
         // An earlier payment whose guard the user cleared may still be found, and it may be this one signed again.
-        if (post == null) posts -= fingerprint else posts[fingerprint] = post.copy(posted = posts[fingerprint]?.posted.orEmpty() + post.posted)
+        val earlier = posts[fingerprint]
+        if (post != null) posts[fingerprint] = post.copy(
+            posted = earlier?.posted.orEmpty() + post.posted,
+            guards = earlier?.guards.orEmpty().filterNot { it.txid == send.txid } + send,
+        )
         Claim.Written
     }
 
@@ -134,16 +148,24 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      * Writes [next] as the guard of [fingerprint] in place of [earlier], while the wallet's line still names [earlier]'s txid, and
      * otherwise writes nothing and says what the file holds. [next] must keep its signed transaction, name the whole chain it
      * replaces, [earlier]'s and [earlier] itself, and keep a cancel mark the chain holds, because any payment of the chain may be the
-     * one that is out, and only a block settles a cancel. [posted] makes [next]'s payment from [earlier]'s, for a chain this run began.
+     * one that is out, and only a block settles a cancel. [posted] makes [next]'s payment from [earlier]'s, for a chain this run began. Once a
+     * read found [earlier] and took its line, there is nothing left to replace, and [next] [ended] as [earlier] did.
      */
     fun swap(fingerprint: String, earlier: UnconfirmedSend, next: UnconfirmedSend, posted: (PostedPayment) -> PostedPayment = { it.copy(txid = next.txid) }): Swap = synchronized(guardLock) {
         val f = file ?: return@synchronized Swap.NotSaved
         val guards = f.guards() ?: return@synchronized Swap.Changed(DamagedGuard)
         val now = guards.of(fingerprint)
-        if (now !is UnconfirmedSend || now.txid != earlier.txid) return@synchronized Swap.Changed(now)
+        if (now !is UnconfirmedSend || now.txid != earlier.txid) {
+            if ((now as? UnconfirmedSend)?.covers(earlier) != true) foundTxs[earlier.txid]?.let { foundTxs[next.txid] = it }
+            return@synchronized Swap.Changed(now)
+        }
         val follows = next.hex != null && next.replaces == earlier.replaces + earlier.txid && (next.holdsCancel || !earlier.holdsCancel)
         if (!follows || !next.writable() || !f.write(encode(guards.copy(lines = guards.lines + (fingerprint to next))))) return@synchronized Swap.NotSaved
-        posts[fingerprint]?.let { post -> post.posted[earlier.txid]?.let { posts[fingerprint] = post.copy(posted = post.posted + (next.txid to posted(it))) } }
+        posts[fingerprint]?.let { post ->
+            post.posted[earlier.txid]?.let { payment ->
+                posts[fingerprint] = post.copy(posted = post.posted + (next.txid to posted(payment)), guards = post.guards.map { if (it.txid == earlier.txid) next else it })
+            }
+        }
         Swap.Written
     }
 
@@ -190,6 +212,24 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         }
     }
 
+    /**
+     * What a read of [fingerprint] looks for in the history it is about to load: every payment this run posted for it that nobody was told is out,
+     * its guard cleared or not, and last [guard], the one the wallet shows, which may be of an earlier run. Asked before the history loads, and
+     * [postedSince] after it.
+     */
+    fun awaited(fingerprint: String, guard: Unsettled? = of(fingerprint)): List<UnconfirmedSend> = synchronized(guardLock) {
+        val shown = listOfNotNull(guard as? UnconfirmedSend)
+        posts[fingerprint]?.guards.orEmpty().filterNot { send -> shown.any { it.txid == send.txid } } + shown
+    }
+
+    /**
+     * What this run posted for [fingerprint] since a read took [awaited], which the history loaded meanwhile may list already. A replacement is left
+     * to the next read, because that history can be older than it and list the payment it replaced.
+     */
+    fun postedSince(fingerprint: String, awaited: List<UnconfirmedSend>): List<UnconfirmedSend> = synchronized(guardLock) {
+        posts[fingerprint]?.guards.orEmpty().filter { it.replaces.isEmpty() && it !in awaited }
+    }
+
     /** Keeps that a read of the chain found [txid], which settles [guard]. A second read that finds the same one changes nothing. */
     fun found(guard: UnconfirmedSend, txid: String): Unit = synchronized(guardLock) {
         if (foundTxs[guard.txid]?.txid != txid) foundTxs[guard.txid] = FoundTx(txid)
@@ -211,12 +251,15 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     internal fun <T> step(change: () -> T): T = synchronized(guardLock) { inOneStep(change) }
 
     /**
-     * Forgets the posts of [fingerprint], because an answer to the one of [send], to a repost of it or to its fee bump says it is out and its send
-     * shows so. A read that judged the guard before that can end much later, when the form may hold a new payment to the same recipient. A refusal
-     * and the user's clear keep the post, because nobody was told that it is out and a read may still find it.
+     * Forgets the chain of [send] that [fingerprint] posted, because its send shows that it is out: an answer to it, to a repost of it or to its fee
+     * bump said so, or its form lost it to a read. A read that judged the guard before that can end much later, when the form may hold a new
+     * payment to the same recipient. A refusal and the user's clear forget nothing, because nobody was told that it is out and a read may still
+     * find it. Every chain that shares a transaction with it goes too, because no two of their transactions can both be out.
      */
     fun answered(fingerprint: String, send: UnconfirmedSend): Unit = synchronized(guardLock) {
-        if (posts[fingerprint]?.posted?.containsKey(send.txid) == true) posts -= fingerprint
+        val post = posts[fingerprint] ?: return@synchronized
+        val gone = post.guards.filter { guard -> guard.chain.any { it in send.chain } }
+        posts[fingerprint] = post.copy(posted = post.posted - gone.flatMap { it.chain }.toSet(), guards = post.guards - gone.toSet())
     }
 
     /** From now on a read that finds a payment this run posted for [fingerprint] with no answer tells [form] and [onFound], those of the send on screen, in place of the send that posted it. */
@@ -228,8 +271,9 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      * Drops [guard] from the file as [settle] does, and in the same step runs [forget], in which a wallet drops it from its own state. When a read
      * [found] the payment, with [txid] now or earlier, its form loses it in that step too, so no screen ever shows the guard gone with the paid
      * payment still in the form, and no [claim] comes between. False, with nothing run, while the file keeps the guard. Tells nothing while the
-     * file names a replacement of that payment, because the guard has not left then, and tells each payment once: a second read that ends later
-     * may meet a new payment in the form.
+     * file names a replacement of that payment, because the guard has not left then. A form that lost the payment is told once, because a second
+     * read that ends later may meet a new payment in it. One that holds another payment, or names another found one, is told nothing, so the next
+     * reads go on looking, and a [claim] tells it when it asks for that payment again.
      */
     fun letGo(fingerprint: String, guard: Unsettled, txid: String? = null, forget: () -> Unit = {}): Boolean = synchronized(guardLock) {
         val send = guard as? UnconfirmedSend
@@ -242,12 +286,12 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
             inOneStep(forget)
             return@synchronized true
         }
-        val formLost = inOneStep {
+        val formLost = post.form.step {
             forget()
             post.form.takeFound(payment).also { post.onFound(payment, it) }
         }
         foundTxs[send.txid] = FoundTx(payment.txid, formLost)
-        posts[fingerprint] = post.copy(posted = post.posted - payment.txid)
+        if (formLost) answered(fingerprint, send)
         true
     }
 }
@@ -292,6 +336,9 @@ private fun UnconfirmedSend.writable(): Boolean =
     TXID.matches(txid) && (hex == null || txidOf(hex) == txid) &&
         (replaces.isEmpty() || hex != null && replaces.all(REPLACED::matches) && replaces.toSet().size == replaces.size && txid !in replaces) &&
         (!holdsCancel || replaces.isNotEmpty())
+
+/** Every transaction of this guard's chain, of which at most one can be out. */
+private val UnconfirmedSend.chain: List<String> get() = replaces + txid
 
 /** Whether this guard stops what [send]'s would: it is the same payment, or a later one of its chain. */
 private fun UnconfirmedSend.covers(send: UnconfirmedSend): Boolean = txid == send.txid || send.txid in replaces

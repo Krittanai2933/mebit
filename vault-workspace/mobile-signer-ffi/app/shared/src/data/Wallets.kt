@@ -719,10 +719,9 @@ class Wallets internal constructor(
         } catch (_: Exception) {
             null
         }
-        var judged: UnconfirmedSend? = null
+        var awaited = emptyList<UnconfirmedSend>()
         val history = if (withHistory && snapshot?.scan == HotScan.COMPLETE) {
-            // The history can speak only for the guard held as it begins to load. A clear or another payment during the load came after it.
-            judged = vaultPayments.of(vaultGuardKey(vault)) as? UnconfirmedSend
+            awaited = vaultPayments.awaited(vaultGuardKey(vault))
             try {
                 Result.success(vaultCore.history(descriptor, network))
             } catch (e: Exception) {
@@ -734,9 +733,10 @@ class Wallets internal constructor(
         val endedAt = nowSeconds()
         synchronized(vaultWriteLock) { if (generation == vaultGeneration) vaultReads[vault.address] = VaultRead(snapshot, endedAt, history) }
         // Only a history that lists the payment settles its guard, as a one-key bind settles its own. The empty list of a failed read says nothing.
-        val found = history?.getOrNull()?.let { judged?.foundIn(it) }
         // The last send of this run takes it off its screens in the same step.
-        if (judged != null && found != null) vaultPayments.letGo(vaultGuardKey(vault), judged, found)
+        history?.getOrNull()?.let { listed ->
+            for (send in awaited + vaultPayments.postedSince(vaultGuardKey(vault), awaited)) send.foundIn(listed)?.let { vaultPayments.letGo(vaultGuardKey(vault), send, it) }
+        }
         snapshot?.scan
     }
 

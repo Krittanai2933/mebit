@@ -3,7 +3,6 @@ package com.mebit.app.data
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.ffi.signer.FeeTiers
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
@@ -233,8 +232,7 @@ class DescribedWallet internal constructor(
             if (receiveAddress.isEmpty()) receiveAddress = core.keptReceive(wallet.descriptor, network, wallet.address)
             try {
                 show(core.snapshot(wallet.descriptor, network))
-                // The history can speak only for the guard held as it begins to load.
-                val judged = unconfirmedSend as? UnconfirmedSend
+                val awaited = payments.awaited(wallet.guardKey, unconfirmedSend)
                 // A history failure is not the wallet's, so its own try keeps it from changing the mode or reaching lastError.
                 val loaded = try {
                     core.history(wallet.descriptor, network)
@@ -243,8 +241,7 @@ class DescribedWallet internal constructor(
                     null
                 }
                 history = loaded ?: emptyList()
-                val found = if (loaded != null && judged != null) guards.foundIn(judged, loaded) { core.detail(wallet.descriptor, network, it) } else null
-                if (judged != null && found != null) letGo(judged, found)
+                if (loaded != null) for (send in awaited + payments.postedSince(wallet.guardKey, awaited)) guards.foundIn(send, loaded) { core.detail(wallet.descriptor, network, it) }?.let { letGo(send, it) }
             } catch (e: Exception) {
                 // Mode first, so no frame shows the cleared balance as a known one.
                 mode = WalletMode.Unavailable
@@ -260,7 +257,7 @@ class DescribedWallet internal constructor(
     }
 
     /** Takes [snap]'s figures and status in one snapshot of the state, so no frame pairs a new partial sum with an old complete status. */
-    private fun show(snap: HotWalletSnapshot) = Snapshot.withMutableSnapshot {
+    private fun show(snap: HotWalletSnapshot) = inOneStep {
         scan = snap.scan
         receiveAddress = snap.receiveAddress
         balanceSats = snap.balanceSats.toLong()
@@ -380,7 +377,8 @@ class DescribedWallet internal constructor(
             else -> Unit
         }
         lastError = postedLine(posted)
-        if (posted == Posted.Out) payments.answered(wallet.guardKey, pending) else if (!payments.isFound(pending)) return@withContext false
+        if (posted != Posted.Out && !(posted.began && payments.isFound(pending))) return@withContext false
+        payments.answered(wallet.guardKey, pending)
         lastError = null
         lastTxid = prepared.txid
         lastFeeSats = prepared.feeSats.toLong()

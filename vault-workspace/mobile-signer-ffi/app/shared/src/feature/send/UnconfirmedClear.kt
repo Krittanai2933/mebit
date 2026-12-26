@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -389,20 +390,25 @@ private fun Note(line: String, tag: String) {
 /**
  * What a screen shows once a read of the chain found the payment its form held ([SendDraft.found]), or a post on it ended with the payment out.
  * After a repost or a fee bump the guard and its controls are gone, so this line says where the payment went. What a read found with no form to
- * tell ([GuardExits.foundUntold]) is named here in place of what was posted. A cancel that is out keeps its guard until a block holds it, so
- * the line says to wait, and says nothing once that guard is gone.
+ * tell ([GuardExits.foundUntold]) is named here in place of what was posted, and so is that of the last guard the page showed, which may be of
+ * an earlier run. A cancel that is out keeps its guard until a block holds it, so the line says to wait, and says nothing once that guard is gone.
  */
 @Composable
 internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: SendDraft) {
+    val guard = wallet.unconfirmedSend as? UnconfirmedSend
+    SideEffect { if (guard != null) repost.shown = guard }
     draft.found?.let { return PaymentFoundNote(it) }
     val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out }
-    val posted = replaced?.txid ?: repost.outTxid ?: return
-    val cancel = if (replaced != null) replaced.kind == Replacement.Cancel else repost.done?.cancel == true
-    val found = wallet.foundUntold(posted)
+    val posted = replaced?.txid ?: repost.outTxid
+    val left = repost.shown?.takeIf { posted == null && guard == null }
+    val last = posted ?: left?.txid ?: return
+    val cancel = left?.holdsCancel ?: if (replaced != null) replaced.kind == Replacement.Cancel else repost.done?.cancel == true
+    val found = wallet.foundUntold(last)
     when {
-        found != null -> if (cancel && found == posted) CancelledNote(found) else RepostOutNote(found)
+        found != null -> if (cancel && found == last) CancelledNote(found) else RepostOutNote(found)
+        posted == null -> Unit
         !cancel -> if (replaced != null) OutNote(FEE_BUMP_COPY.out, posted, "replacement_out") else RepostOutNote(posted)
-        posted == (wallet.unconfirmedSend as? UnconfirmedSend)?.txid -> OutNote(CANCEL_COPY.out, posted, "replacement_out")
+        posted == guard?.txid -> OutNote(CANCEL_COPY.out, posted, "replacement_out")
     }
 }
 
@@ -464,6 +470,9 @@ internal class RepostAttempt {
     /** The last replacement the core would not sign here, or null. */
     var signFailure: SignFailure? by mutableStateOf(null)
         private set
+
+    /** The last guard this screen showed, for the line that says a read of the chain found its payment once it is gone, or null. */
+    var shown: UnconfirmedSend? by mutableStateOf(null)
 
     /** The draft as it was when a post here first put a transaction out, or null. The draft is empty from then on, so Review shows this in its place. */
     var sent: SendRequest? by mutableStateOf(null)

@@ -3,7 +3,6 @@ package com.mebit.app.data
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.app.Place
 import com.mebit.app.sha256
 import com.mebit.ffi.signer.AddressType
@@ -338,8 +337,7 @@ class PhoneSingleSigChain internal constructor(
             if (receiveAddress.isEmpty()) receiveAddress = core.keptReceive(wallet.descriptor, network, wallet.address)
             try {
                 show(core.snapshot(wallet.descriptor, network))
-                // The history can speak only for the guard held as it begins to load. A replacement posted during the load came after it.
-                val judged = unconfirmedSend as? UnconfirmedSend
+                val awaited = payments.awaited(wallet.guardKey, unconfirmedSend)
                 val loaded = try {
                     core.history(wallet.descriptor, network)
                 } catch (e: Exception) {
@@ -347,8 +345,7 @@ class PhoneSingleSigChain internal constructor(
                     null
                 }
                 history = loaded ?: emptyList()
-                val found = if (loaded != null && judged != null) guards.foundIn(judged, loaded) { core.detail(wallet.descriptor, network, it) } else null
-                if (judged != null && found != null) letGo(judged, found)
+                if (loaded != null) for (send in awaited + payments.postedSince(wallet.guardKey, awaited)) guards.foundIn(send, loaded) { core.detail(wallet.descriptor, network, it) }?.let { letGo(send, it) }
             } catch (e: Exception) {
                 // Mode first, so no frame shows the cleared balance as a known one.
                 mode = WalletMode.Unavailable
@@ -364,7 +361,7 @@ class PhoneSingleSigChain internal constructor(
     }
 
     /** Takes [snap]'s figures and status in one snapshot of the state, so no frame shows a new partial sum with the old status as the balance. */
-    private fun show(snap: HotWalletSnapshot) = Snapshot.withMutableSnapshot {
+    private fun show(snap: HotWalletSnapshot) = inOneStep {
         scan = snap.scan
         receiveAddress = snap.receiveAddress
         balanceSats = snap.balanceSats.toLong()
@@ -490,7 +487,8 @@ class PhoneSingleSigChain internal constructor(
             else -> Unit
         }
         lastError = postedLine(posted)
-        if (posted == Posted.Out) payments.answered(wallet.guardKey, pending) else if (!payments.isFound(pending)) return@withContext false
+        if (posted != Posted.Out && !(posted.began && payments.isFound(pending))) return@withContext false
+        payments.answered(wallet.guardKey, pending)
         lastError = null
         lastTxid = prepared.txid
         lastFeeSats = prepared.feeSats.toLong()
@@ -567,7 +565,8 @@ class PhoneSingleSigChain internal constructor(
      * Posts the replacement [prepareReplacement] holds, once the user confirmed it. The file first swaps the guard it replaces for one that names
      * the whole chain and keeps a cancel mark ([PendingPayments.swap]), so whichever payment of the chain is out, the guard stays until a
      * history settles it. A fee bump that is out drops the guard and counts as the last payment. A cancel that is out keeps it, because until a
-     * block holds one transaction of the chain the payment it cancels may confirm. [Repost.Failed] posts nothing.
+     * block holds one transaction of the chain the payment it cancels may confirm. [Repost.Failed] posts nothing, and neither does an end
+     * where a read found the payment before the swap.
      */
     suspend fun postReplacement(): Repost = withContext(io) {
         val held = heldReplacement ?: return@withContext Repost.Failed
@@ -577,7 +576,6 @@ class PhoneSingleSigChain internal constructor(
             return@withContext Repost.Failed
         }
         val earlier = held.replaces
-        if ((unconfirmedSend as? UnconfirmedSend)?.txid != earlier.txid) return@withContext Repost.Failed
         val prepared = held.prepared
         val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
         if (stoppedByKey(earlier)) return@withContext Repost.Failed
@@ -590,18 +588,16 @@ class PhoneSingleSigChain internal constructor(
         when (swap) {
             Swap.Written -> unconfirmedSend = next
             is Swap.Changed -> {
-                if (payments.isFound(earlier)) {
-                    letGo(earlier)
-                    return@withContext Repost.Found
-                }
                 unconfirmedSend = swap.now
-                return@withContext Repost.Failed
+                if (payments.isFound(next)) payments.answered(wallet.guardKey, next)
+                return@withContext payments.ended(next, Repost.Failed)
             }
             Swap.NotSaved -> return@withContext Repost.Failed
         }
         val outcome = payments.repost(guards.lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
         if (payments.isFound(next)) {
             clearUnconfirmedSend(next)
+            payments.answered(wallet.guardKey, next)
             return@withContext payments.ended(next, outcome)
         }
         if (outcome == Repost.Out && !next.holdsCancel) {

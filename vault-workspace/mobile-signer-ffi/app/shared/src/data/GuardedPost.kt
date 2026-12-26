@@ -39,6 +39,9 @@ data object DamagedGuard : Unsettled
 
 /** How one [postWithGuard] ended. The wallet sets its own state from it, and [postedLine] is what its screens say. */
 sealed interface Posted {
+    /** Whether the post began, because only then can a read that found the payment mean this post of it. */
+    val began: Boolean get() = this == Out || this == Unknown || this is Refused
+
     /** The node took it, and its guard was dropped. */
     data object Out : Posted
 

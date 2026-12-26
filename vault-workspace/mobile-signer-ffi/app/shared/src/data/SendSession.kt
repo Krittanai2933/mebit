@@ -11,6 +11,8 @@ import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.QuotedSend
 import com.mebit.ffi.signer.hotTypicalVsize
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 
 /** What the wallet is. A real key is only ever [Live] or [Unavailable] once its first read ends. */
 enum class WalletMode {
@@ -355,7 +357,7 @@ class SendDraft(val typicalVsize: Long) {
     /** One payment from a one-key wallet of [addressType]. */
     constructor(addressType: AddressType = AddressType.NATIVE_SEGWIT) : this(hotTypicalVsize(addressType).toLong())
 
-    /** All that the form holds, in one state. A change reads and writes the whole of it, so none is half done for another thread or lost under its write ([inOneStep]). */
+    /** All that the form holds, in one state. A change reads and writes the whole of it in one [step], so none is half done for another thread or lost under its write. */
     private data class Form(
         val destination: String = "",
         val amountText: String = "",
@@ -381,7 +383,18 @@ class SendDraft(val typicalVsize: Long) {
 
     private var form by mutableStateOf(Form())
 
-    private fun change(next: Form.() -> Form) = inOneStep { form = form.next() }
+    /** Held by one thread for as long as its [step] takes. Taken after the guard file's lock, never before it. */
+    private val lock = SynchronizedObject()
+
+    /**
+     * Runs [change], which writes this form and may write other state with it, as [inOneStep] does, and lets no other thread write the form until
+     * all of it is applied, so no step of this form ever fails and runs again for another's write of it. Compose drops a failed step in two moves,
+     * and a step that another thread ends between them can throw away the good value of the state, which no read can open from then on. So a
+     * step around several changes of one form is this one, not [inOneStep].
+     */
+    internal fun <T> step(change: () -> T): T = synchronized(lock) { inOneStep(change) }
+
+    private fun change(next: Form.() -> Form) = step { form = form.next() }
 
     val amountSats: Long get() = form.amountSats
 
@@ -414,16 +427,17 @@ class SendDraft(val typicalVsize: Long) {
     /** What a screen past the form shows: the [found] payment, which the form no longer holds, else [request]. */
     val shown: SendRequest get() = found?.request ?: request
 
-    /** Whether the form still asks for the payment [request] asked for. What was quoted, signed or confirmed for a payment that left the form may not go out, so each step past the form asks this. */
-    internal fun holds(request: SendRequest): Boolean = this.request.samePayment(request)
+    /** Whether the form still asks for the payment [request] asked for. What was quoted, signed or confirmed for a payment that left the form may not go out, so each step past the form asks this, with no write of the form under way. */
+    internal fun holds(request: SendRequest): Boolean = synchronized(lock) { this.request.samePayment(request) }
 
     /**
      * Empties the form and names [payment] in [found], because a read of the chain found it after its post got no answer, and a second review
-     * of it would pay twice. False, changing nothing, once the user typed an address or an amount that is not that payment's.
+     * of it would pay twice. False, changing nothing, once the user typed an address or an amount that is not that payment's, and while the empty
+     * form names another one, which would leave the screen unread.
      */
-    internal fun takeFound(payment: PostedPayment): Boolean = inOneStep {
+    internal fun takeFound(payment: PostedPayment): Boolean = step {
         val now = form.request
-        val ofPayment = (now.destination.isEmpty() || now.destination == payment.request.destination) && (form.amountText.isEmpty() || now.sameAmount(payment.request))
+        val ofPayment = found == null && (now.destination.isEmpty() || now.destination == payment.request.destination) && (form.amountText.isEmpty() || now.sameAmount(payment.request))
         if (ofPayment) form = Form(tiers = form.tiers, found = payment)
         ofPayment
     }
