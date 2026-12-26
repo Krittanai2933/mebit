@@ -397,7 +397,7 @@ class DescribedWallet internal constructor(
         payments.ended(pending, outcome)
     }
 
-    override fun foundUntold(txid: String): String? = payments.foundUntold(txid)
+    override fun foundUntold(txid: String): String? = payments.untold[txid]
 
     /**
      * The payment of [guard] is out, refused or listed, or the user checked the explorer and found none: drops that guard here and on

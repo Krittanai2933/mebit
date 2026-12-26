@@ -84,8 +84,12 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     /** By wallet, what this run posted that nobody was told is out. Read and written only under [guardLock], as [foundTxs]. */
     private val posts = mutableMapOf<String, PostedSend>()
 
-    /** By a guard's txid, the transaction of its chain that a read found out. */
+    /** By a guard's txid, the transaction of its chain that a read found out. A claim and the end of a post ask this, never [untold]. */
     private val foundTxs = mutableMapOf<String, FoundTx>()
+
+    /** What screens read of [foundTxs], which Compose cannot watch: by a guard's txid, the transaction a read found that no form lost. */
+    var untold: Map<String, String> by SteppedState(emptyMap())
+        private set
 
     /** By a one-key wallet's guardKey, its Send form ([sendDraft]). */
     private val forms = mutableMapOf<String, SendDraft>()
@@ -114,6 +118,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         if (post != null && post.posted.values.any { !post.form.holds(it.request) }) return@synchronized Claim.Gone
         if (!f.add(guards, fingerprint, send)) return@synchronized Claim.NotSaved
         foundTxs -= send.txid
+        show(send.txid)
         // An earlier payment whose guard the user cleared may still be found, and it may be this one signed again.
         val earlier = posts[fingerprint]
         if (post != null) posts[fingerprint] = post.copy(
@@ -167,7 +172,10 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val guards = f.guards() ?: return@synchronized Swap.Changed(DamagedGuard)
         val now = guards.of(fingerprint)
         if (now !is UnconfirmedSend || now.txid != earlier.txid) {
-            if ((now as? UnconfirmedSend)?.covers(earlier) != true) foundTxs[earlier.txid]?.let { foundTxs[next.txid] = it }
+            if ((now as? UnconfirmedSend)?.covers(earlier) != true) foundTxs[earlier.txid]?.let {
+                foundTxs[next.txid] = it
+                show(next.txid)
+            }
             return@synchronized Swap.Changed(now)
         }
         val follows = next.hex != null && next.replaces == earlier.replaces + earlier.txid && (next.holdsCancel || !earlier.holdsCancel)
@@ -243,7 +251,18 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
 
     /** Keeps that a read of the chain found [txid], which settles [guard]. A second read that finds the same one changes nothing. */
     fun found(guard: UnconfirmedSend, txid: String): Unit = synchronized(guardLock) {
+        keepFound(guard, txid)
+        show(guard.txid)
+    }
+
+    private fun keepFound(guard: UnconfirmedSend, txid: String) {
         if (foundTxs[guard.txid]?.txid != txid) foundTxs[guard.txid] = FoundTx(txid)
+    }
+
+    /** Takes what [foundTxs] says of the guard [txid] to [untold], which is nothing once a form [lost] the payment. Under [guardLock], after the record changed. */
+    private fun show(txid: String, lost: Boolean = false) {
+        val found = foundTxs[txid]?.takeUnless { lost || it.formLost }
+        untold = if (found == null) untold - txid else untold + (txid to found.txid)
     }
 
     /** Whether a read [found] the payment of [guard] since it was claimed, so whatever its post was answered it is out, or its cancel is. */
@@ -288,19 +307,27 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      */
     fun letGo(fingerprint: String, guard: Unsettled, txid: String? = null, forget: (formLost: Boolean) -> Unit = {}): Boolean = synchronized(guardLock) {
         val send = guard as? UnconfirmedSend
-        if (send != null && txid != null) found(send, txid)
-        if (!settle(fingerprint, guard)) return@synchronized false
+        // Screens hear of it below, in the step that drops the guard or empties the form.
+        if (send != null && txid != null) keepFound(send, txid)
+        if (!settle(fingerprint, guard)) {
+            if (send != null) show(send.txid)
+            return@synchronized false
+        }
         val waits = send != null && (file?.guards()?.of(fingerprint) as? UnconfirmedSend)?.covers(send) == true
         val post = posts[fingerprint]
         val payment = send?.takeUnless { waits }?.let { foundTxs[it.txid] }?.let { post?.posted?.get(it.txid) }
         if (send == null || post == null || payment == null) {
-            inOneStep { forget(false) }
+            inOneStep {
+                forget(false)
+                if (send != null) show(send.txid)
+            }
             return@synchronized true
         }
         val formLost = inOneStep {
             post.form.takeFound(payment).also {
                 forget(it)
                 post.onFound(payment, it)
+                show(send.txid, lost = it)
             }
         }
         foundTxs[send.txid] = FoundTx(payment.txid, formLost)

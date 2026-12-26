@@ -603,7 +603,7 @@ class PhoneSingleSigChain internal constructor(
         outcome
     }
 
-    override fun foundUntold(txid: String): String? = payments.foundUntold(txid)
+    override fun foundUntold(txid: String): String? = payments.untold[txid]
 
     override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
 

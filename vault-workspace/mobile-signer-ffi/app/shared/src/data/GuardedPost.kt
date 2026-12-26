@@ -176,7 +176,7 @@ interface GuardExits {
      */
     suspend fun repost(guard: UnconfirmedSend? = null): Repost
 
-    /** [PendingPayments.foundUntold]: the transaction of the chain of the guard [txid] that a read found with no form to tell, or null. */
+    /** The transaction of the chain of the guard [txid] that a read found with no form to tell, or null. A state ([PendingPayments.untold]), so a screen that asked draws again when a read finds it. */
     fun foundUntold(txid: String): String?
 
     /** Drops [guard] here and on the phone once the user checked it is not out. False, with it kept, when the phone could not drop it. */
