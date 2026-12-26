@@ -1,7 +1,11 @@
 package com.mebit.app.feature.onboarding
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.autofill.ContentDataType
@@ -25,6 +29,7 @@ import com.mebit.app.data.ImportSeedDraft
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.SavedWallet
 import com.mebit.app.data.ffiImportSeedDraft
+import com.mebit.app.feature.keys.PairingCodeBlock
 import com.mebit.app.navigation.SourceResources
 import com.mebit.app.ui.theme.MebitTheme
 import kotlinx.coroutines.Job
@@ -45,8 +50,9 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
- * The fields that take recovery words and the passphrase, on their real pages, and what they ask of the iPhone's keyboard. The Android side
- * of the same fields is in SecretFieldAndroidTest and SecretFieldRuleTest, because the host JVM draws no page.
+ * The fields that take recovery words and the passphrase, on their real pages, and what they ask of the iPhone's keyboard, and the Safe 7's
+ * code field, which is only kept from autofill. The Android side is in SecretFieldAndroidTest and SecretFieldRuleTest, because the host JVM
+ * draws no page.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 class SecretFieldIosTest {
@@ -239,8 +245,22 @@ class SecretFieldIosTest {
         page.close()
     }
 
+    @Test
+    fun theSafe7CodeFieldIsKeptFromAutofillAndKeepsItsDigitKeys(): Unit = runBlocking {
+        var code by mutableStateOf("")
+        val page = Page(currentCoroutineContext()) { Column { PairingCodeBlock(forgot = false, code = code) { code = it } } }
+        page.tap(PAIRING_CODE)
+        assertEquals(ContentDataType.None, page.node(PAIRING_CODE).config.getOrNull(SemanticsProperties.ContentDataType))
+        assertEquals(KeyboardType.NumberPassword, page.keyboard.opened.single().imeOptions.keyboardType)
+        page.keyboard.keys("12a34567")
+        page.settle()
+        assertEquals("123456", code, "six digits and nothing else")
+        page.close()
+    }
+
     private companion object {
         const val PASSPHRASE = "seed_passphrase_field"
+        const val PAIRING_CODE = "hw_pairing_code"
 
         /** The last test vector of BIP-39, whose words differ from each other, so that one in a wrong slot shows. */
         val WORDS = (
