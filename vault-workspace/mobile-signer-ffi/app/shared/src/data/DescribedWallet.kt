@@ -355,11 +355,7 @@ class DescribedWallet internal constructor(
         val (request, _, prepared) = payment as? DevicePayment.Signed ?: return@withContext false
         payment = null
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost ->
-            // The same payment signed again, after the user cleared its guard, must not follow the one that is out.
-            if (formLost) dropPayment()
-            if (unconfirmedSend == null && (lastError == SEND_UNKNOWN || lastError == EARLIER_UNSETTLED)) lastError = null
-        }
+        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost -> guardLeft(formLost) }
         val posted = postWithGuard(
             pending,
             prepared.hex,
@@ -410,5 +406,18 @@ class DescribedWallet internal constructor(
     override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
 
     /** As [PhoneSingleSigChain.letGo]: another guard the phone still keeps for this wallet shows in place of [guard], and the payment [txid] a [refresh] found leaves its form in the same step. */
-    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept -> if (unconfirmedSend == guard) unconfirmedSend = kept }
+    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept, formLost ->
+        if (unconfirmedSend == guard) unconfirmedSend = kept
+        guardLeft(formLost)
+    }
+
+    /**
+     * What this wallet shows because of a guard, which leaves in the step that drops the guard. Another wallet of the same key, removed since,
+     * may have posted the payment. Once the form lost it, only what the last read said of the wallet itself stays.
+     */
+    private fun guardLeft(formLost: Boolean) {
+        // The same payment signed again, after the user cleared its guard, must not follow the one that is out.
+        if (formLost) dropPayment()
+        if (formLost || unconfirmedSend == null && (lastError == SEND_UNKNOWN || lastError == EARLIER_UNSETTLED)) lastError = scanErrorThai(scan)
+    }
 }

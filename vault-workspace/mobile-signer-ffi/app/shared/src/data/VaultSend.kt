@@ -139,7 +139,10 @@ class VaultSend internal constructor(
     var guard: Unsettled? by SteppedState(null)
         private set
 
-    /** The payment that was out once [repostGuarded] ended, for 5.1's line, until the next [prepare]. */
+    /**
+     * The payment that 5.1's line says went out: [repostGuarded] ended with it out, or a read found it while [draft] asked for another ([lost]).
+     * Until the next [prepare], or until another payment may be out ([stopped]).
+     */
     var repostedTxid: String? by SteppedState(null)
         private set
 
@@ -326,8 +329,8 @@ class VaultSend internal constructor(
             val post = PostedSend(PostedPayment(held.txid, held.request, held.amountSats.toLong(), held.feeSats.toLong()), draft, ::lost)
             val out = when (val claim = guards.claim(guardKey, pending, post)) {
                 Claim.Written -> firstPost(held, pending, ready.hex)
-                is Claim.Taken -> if (claim.earlier.txid == ready.txid) repostSame(held, claim.earlier) else return@synchronized refused(claim.earlier)
-                Claim.Damaged -> return@synchronized refused(DamagedGuard)
+                is Claim.Taken -> if (claim.earlier.txid == ready.txid) repostSame(held, claim.earlier) else return@synchronized stopped(claim.earlier, EARLIER_UNSETTLED)
+                Claim.Damaged -> return@synchronized stopped(DamagedGuard, EARLIER_UNSETTLED)
                 Claim.NotSaved -> return@synchronized fail(GUARD_NOT_SAVED)
                 Claim.Gone -> return@synchronized false
             }
@@ -379,12 +382,15 @@ class VaultSend internal constructor(
     }
 
     /**
-     * The user checked the explorer and found no such transaction: drops the guard here and in the file, so a payment can start. A damaged
+     * The user checked the explorer and found no such transaction: drops the guard here with its line, and in the file, so a payment can start. A damaged
      * file stays damaged for every other several-key wallet, since any of them may have a payment out. False, with the guard kept, when the phone could not drop it.
      */
     fun clearGuard(): Boolean = synchronized(lock) {
         val pending = guard ?: return@synchronized true
-        guards.letGo(guardKey, pending) { guard = null }
+        guards.letGo(guardKey, pending) {
+            guard = null
+            lastError = null
+        }
     }
 
     /** The payment key [index] may sign now: held, one the node may still take, and still needing that key. */
@@ -393,14 +399,16 @@ class VaultSend internal constructor(
 
     /**
      * A read of the wallet found [payment] on the chain, which this send posted, or the last one before it ([PendingPayments.follow]), and
-     * [formLost] says that [draft] held it and lost it. The guard and the lines go. The payment held is [VaultSendState.Sent], or goes with its
-     * signatures when it is the same payment made again. Changes only state ([PostedSend.onFound]), on the read's thread, and never takes [lock],
-     * which a post holds while it waits.
+     * [formLost] says that [draft] held it and lost it. The guard and the lines go, and [repostedTxid] names it when [draft] asks for another one,
+     * the guard cleared before or not. The payment held is [VaultSendState.Sent], or goes with its signatures when it is the same payment made
+     * again. Changes only state ([PostedSend.onFound]), on the read's thread, and never takes [lock], which a post holds while it waits.
      */
     private fun lost(payment: PostedPayment, formLost: Boolean) {
         val guarded = (guard as? UnconfirmedSend)?.txid == payment.txid
         if (guarded) guard = null
         if (guarded || formLost) lastError = null
+        // Beside the panel of another payment that may be out, the line would read as the answer to that one.
+        repostedTxid = payment.txid.takeIf { !formLost && guard == null }
         val held = (state as? VaultSendState.Collecting)?.payment ?: return
         if (held.txid == payment.txid) {
             state = VaultSendState.Sent(held, nowSeconds())
@@ -435,10 +443,7 @@ class VaultSend internal constructor(
         return when (if (guards.isFound(earlier)) Repost.Found else outcome) {
             Repost.Out, Repost.Found -> out(held, earlier)
             Repost.Unknown -> unknown(held, earlier)
-            Repost.Refused, Repost.Failed -> {
-                guard = earlier
-                fail(REPOST_NOT_TAKEN)
-            }
+            Repost.Refused, Repost.Failed -> stopped(earlier, REPOST_NOT_TAKEN)
         }
     }
 
@@ -454,13 +459,14 @@ class VaultSend internal constructor(
 
     private fun unknown(held: VaultPayment, pending: UnconfirmedSend): Boolean {
         if (guards.isFound(pending)) return out(held, pending)
-        guard = pending
-        return fail(SEND_UNKNOWN)
+        return stopped(pending, SEND_UNKNOWN)
     }
 
-    private fun refused(earlier: Unsettled): Boolean {
+    /** 5.1 stops for [earlier], which may be out, and [line] says why. */
+    private fun stopped(earlier: Unsettled, line: String): Boolean = guards.step {
         guard = earlier
-        return fail(EARLIER_UNSETTLED)
+        repostedTxid = null
+        fail(line)
     }
 
     /** Posts [hex], whose txid is [txid], and says how it ended, as [PhoneSingleSigChain.repost] reads the core's answers. */

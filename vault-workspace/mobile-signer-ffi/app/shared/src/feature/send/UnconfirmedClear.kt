@@ -412,7 +412,7 @@ internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: Send
     }
 }
 
-/** What a screen shows once a repost on it ended with the payment [txid] out. */
+/** What a screen shows once a repost on it ended with the payment [txid] out, or a read found that payment while the form asks for another. */
 @Composable
 internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการเดิมออกไปแล้ว", txid, "unconfirmed_repost_out")
 

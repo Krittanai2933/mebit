@@ -138,7 +138,6 @@ class SingleSigWallets internal constructor(
     private val cancelAtRate: (words: List<String>, passphrase: String, network: KeyNetwork, addressType: AddressType, earlierHex: String, feeRateSatVb: ULong) -> PreparedSend = ::hotPrepareCancel,
 ) {
     private val chains = mutableMapOf<String, PhoneSingleSigChain>()
-    private val drafts = mutableMapOf<String, SendDraft>()
 
     val all: List<SingleSigRecord> get() = book.current.singleSigs
 
@@ -168,7 +167,7 @@ class SingleSigWallets internal constructor(
         )
     }
 
-    fun sendDraft(wallet: SingleSigRecord): SendDraft = drafts.getOrPut(wallet.descriptor) { SendDraft(wallet.addressType) }
+    fun sendDraft(wallet: SingleSigRecord): SendDraft = payments.sendDraft(wallet.guardKey, wallet.addressType)
 
     suspend fun add(type: AddressType, key: HwAccountKey): SingleSigAdd = withContext(io) {
         val wallet = try {
@@ -192,7 +191,7 @@ class SingleSigWallets internal constructor(
         val gone = all.find { it.id == id } ?: return SingleSigRemoval.Removed
         if (!ownerCheck()) return SingleSigRemoval.Refused
         if (!book.editSaved { b -> b.copy(singleSigs = b.singleSigs.filterNot { it.id == id }) }) return SingleSigRemoval.NotSaved
-        // Its form stays, as a hardware wallet's does: a payment of it may still be found, and the same wallet added again must lose that one too.
+        // Its form stays ([PendingPayments.sendDraft]), because a payment of it may still be found.
         chains.remove(gone.descriptor)
         return SingleSigRemoval.Removed
     }
@@ -465,11 +464,7 @@ class PhoneSingleSigChain internal constructor(
         heldSend = null
         // It keeps the signed bytes only when they are this txid's transaction. Without them the payment still goes, with no repost.
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost ->
-            // The same payment signed again, after the user cleared its guard, must not follow the one that is out.
-            if (formLost) dropHeldSend()
-            if (unconfirmedSend == null && (lastError == SEND_UNKNOWN || lastError == EARLIER_UNSETTLED)) lastError = null
-        }
+        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost -> guardLeft(formLost) }
         val posted = postWithGuard(
             pending,
             prepared.hex,
@@ -622,5 +617,18 @@ class PhoneSingleSigChain internal constructor(
     }
 
     /** Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] a [refresh] found off its form, all in one step. */
-    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept -> if (unconfirmedSend == guard) unconfirmedSend = kept }
+    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept, formLost ->
+        if (unconfirmedSend == guard) unconfirmedSend = kept
+        guardLeft(formLost)
+    }
+
+    /**
+     * What this wallet shows because of a guard, which leaves in the step that drops the guard. Another wallet of the same key, removed since,
+     * may have posted the payment. Once the form lost it, only what the last read said of the wallet itself stays.
+     */
+    private fun guardLeft(formLost: Boolean) {
+        // The same payment signed again, after the user cleared its guard, must not follow the one that is out.
+        if (formLost) dropHeldSend()
+        if (formLost || unconfirmedSend == null && (lastError == SEND_UNKNOWN || lastError == EARLIER_UNSETTLED)) lastError = scanErrorThai(scan)
+    }
 }

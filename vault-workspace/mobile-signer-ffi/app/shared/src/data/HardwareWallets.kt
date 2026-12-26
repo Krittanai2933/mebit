@@ -67,9 +67,6 @@ class HardwareWallets internal constructor(
     /** By descriptor, so a wallet saved again under a removed one's id never takes that one's state. */
     private val chains = mutableMapOf<String, DescribedWallet>()
 
-    /** The Send form of each wallet, by descriptor as [chains], so a form is never another wallet's. */
-    private val drafts = mutableMapOf<String, SendDraft>()
-
     /** In the order they were made. */
     val all: List<HardwareWallet> get() = book.current.hardware
 
@@ -83,7 +80,7 @@ class HardwareWallets internal constructor(
     }
 
     /** The Send form of [wallet], priced at its address type's typical size. */
-    fun sendDraft(wallet: HardwareWallet): SendDraft = drafts.getOrPut(wallet.descriptor) { SendDraft(wallet.addressType) }
+    fun sendDraft(wallet: HardwareWallet): SendDraft = payments.sendDraft(wallet.guardKey, wallet.addressType)
 
     /**
      * The one device of [kind] in range, for a payment to be signed on: a one-key wallet's or a several-key wallet's device row. Throws the

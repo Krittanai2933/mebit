@@ -70,11 +70,11 @@ internal class OneKeyGuard(
 
     /**
      * Drops [guard] from the line that holds it, this wallet's or the key's, and in the same step hands [forget] the other guard the phone still
-     * keeps for this wallet. [txid] is the transaction a read found, which its form loses in that step ([PendingPayments.letGo]). False, with
-     * nothing dropped, when the phone could not. No form of this run asked for a payment of the key's line, and that line stops every claim
-     * until it is gone, so only this wallet's own needs the one hold of the lock.
+     * keeps for this wallet, and whether the form lost the payment. [txid] is the transaction a read found, which its form loses in that step
+     * ([PendingPayments.letGo]). False, with nothing dropped, when the phone could not. No form of this run asked for a payment of the key's
+     * line, and that line stops every claim until it is gone, so only this wallet's own needs the one hold of the lock.
      */
-    fun letGo(guard: Unsettled, txid: String? = null, forget: (kept: Unsettled?) -> Unit): Boolean {
+    fun letGo(guard: Unsettled, txid: String? = null, forget: (kept: Unsettled?, formLost: Boolean) -> Unit): Boolean {
         val dropped = when (guard) {
             is UnconfirmedSend -> (ofKey() as? UnconfirmedSend)?.txid != guard.txid || run {
                 if (txid != null) payments.found(guard, txid)
@@ -85,6 +85,6 @@ internal class OneKeyGuard(
         }
         if (!dropped) return false
         val older = ofKey().takeUnless { it == guard }
-        return payments.letGo(guardKey, guard, txid) { forget(payments.of(guardKey) ?: older) }
+        return payments.letGo(guardKey, guard, txid) { formLost -> forget(payments.of(guardKey) ?: older, formLost) }
     }
 }

@@ -2,6 +2,7 @@ package com.mebit.app.data
 
 import com.mebit.app.PlainFile
 import com.mebit.app.sha256
+import com.mebit.ffi.signer.AddressType
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
@@ -85,6 +86,16 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
 
     /** By a guard's txid, the transaction of its chain that a read found out. */
     private val foundTxs = mutableMapOf<String, FoundTx>()
+
+    /** By a one-key wallet's guardKey, its Send form ([sendDraft]). */
+    private val forms = mutableMapOf<String, SendDraft>()
+
+    /**
+     * The Send form of the one-key wallet of [guardKey], priced at [type]'s typical size. A phone wallet and a Jade or Safe 7 wallet of the same
+     * key and type share it as they share the guard, because the user can remove one and add the other while a payment may be out, and a read
+     * that finds it must take it off the form that asks for it now.
+     */
+    fun sendDraft(guardKey: String, type: AddressType): SendDraft = synchronized(guardLock) { forms.getOrPut(guardKey) { SendDraft(type) } }
 
     /** The guard of the wallet [fingerprint]: null when it has none or there is no [file], and [DamagedGuard] while the file is damaged, or was and this wallet is not cleared. */
     override fun of(fingerprint: String): Unsettled? = synchronized(guardLock) {
@@ -268,14 +279,14 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     }
 
     /**
-     * Drops [guard] from the file as [settle] does, and in the same step runs [forget], in which a wallet drops it from its own state. When a read
-     * [found] the payment, with [txid] now or earlier, its form loses it in that step too, so no screen ever shows the guard gone with the paid
-     * payment still in the form, and no [claim] comes between. False, with nothing run, while the file keeps the guard. Tells nothing while the
-     * file names a replacement of that payment, because the guard has not left then. A form that lost the payment is told once, because a second
-     * read that ends later may meet a new payment in it. One that holds another payment, or names another found one, is told nothing, so the next
-     * reads go on looking, and a [claim] tells it when it asks for that payment again.
+     * Drops [guard] from the file as [settle] does, and in the same step runs [forget], in which a wallet drops from its own state what it shows
+     * because of it. When a read [found] the payment, with [txid] now or earlier, its form loses it in that step too, which [forget] is told, so
+     * no screen ever shows the guard gone with the paid payment still in the form, and no [claim] comes between. False, with nothing run, while
+     * the file keeps the guard. Tells nothing while the file names a replacement of that payment, because the guard has not left then. A form that
+     * lost the payment is told once, because a second read that ends later may meet a new payment in it. One that holds another payment, or names
+     * another found one, is told nothing, so the next reads go on looking, and a [claim] tells it when it asks for that payment again.
      */
-    fun letGo(fingerprint: String, guard: Unsettled, txid: String? = null, forget: () -> Unit = {}): Boolean = synchronized(guardLock) {
+    fun letGo(fingerprint: String, guard: Unsettled, txid: String? = null, forget: (formLost: Boolean) -> Unit = {}): Boolean = synchronized(guardLock) {
         val send = guard as? UnconfirmedSend
         if (send != null && txid != null) found(send, txid)
         if (!settle(fingerprint, guard)) return@synchronized false
@@ -283,12 +294,14 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val post = posts[fingerprint]
         val payment = send?.takeUnless { waits }?.let { foundTxs[it.txid] }?.let { post?.posted?.get(it.txid) }
         if (send == null || post == null || payment == null) {
-            inOneStep(forget)
+            inOneStep { forget(false) }
             return@synchronized true
         }
         val formLost = inOneStep {
-            forget()
-            post.form.takeFound(payment).also { post.onFound(payment, it) }
+            post.form.takeFound(payment).also {
+                forget(it)
+                post.onFound(payment, it)
+            }
         }
         foundTxs[send.txid] = FoundTx(payment.txid, formLost)
         if (formLost) answered(fingerprint, send)
