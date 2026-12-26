@@ -9,6 +9,9 @@ sealed interface VaultsProbe {
 
     data object Present : VaultsProbe
 
+    /** A copy is there but its OS key is gone for good, as after the phone's screen lock was removed, so nothing will ever open it. */
+    data object KeyGone : VaultsProbe
+
     data class Unavailable(val why: Why) : VaultsProbe
 }
 

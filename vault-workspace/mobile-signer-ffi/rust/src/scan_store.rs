@@ -5,7 +5,7 @@
 //! give each of them back. A file that cannot be read, names another wallet, comes from another build or holds what
 //! no scan writes is ignored, which costs requests and never coins. A file that parses is still outside data, so its
 //! indices back nothing until a source proves them used again, except the receive address picked while no source
-//! answers (`ChainScan::issued_offline`, docs/04-open-items.md item 116). The rules of a scan are in `crate::scan`.
+//! answers (`ChainScan::issued_unread`, docs/04-open-items.md item 116). The rules of a scan are in `crate::scan`.
 //!
 //! One more file, `SPENT_FILE`, names the coins that recent payments spent, for every wallet of the folder.
 
@@ -19,6 +19,7 @@ use std::{fs, io};
 use bitcoin::OutPoint;
 use serde_json::{Value, json};
 
+use crate::hot_wallet::Chain;
 use crate::scan::{ChainScan, GAP, Proof, ScanStatus, Seen};
 
 /// SHA-256 of the account's two chain xpubs, which is public and differs for other words, passphrase or network.
@@ -32,6 +33,17 @@ pub(crate) struct WalletScan {
     /// The last full pass, which asks every index again from 0. None before the first sync, whose discovery is
     /// the first full pass, and after a host lied, so the next sync starts one.
     pub(crate) full: Option<FullPass>,
+    /// The receive index the wallet handed out last. A sync clears `seen` for a full pass before any host answers, and
+    /// `seen` alone knows a payment no block holds yet, so this keeps the address past it until a whole read. None before
+    /// the first sync, and in the file of a build that did not keep it.
+    pub(crate) handed_out: Option<u32>,
+}
+
+impl WalletScan {
+    /// The receive index the wallet shows with no whole read behind it, by `ChainScan::issued_unread`.
+    pub(crate) fn receive_unread(&self) -> u32 {
+        self.chains[Chain::External as usize].issued_unread(self.handed_out)
+    }
 }
 
 /// When the last full pass started, in Unix seconds, and whether it ended.
@@ -58,9 +70,6 @@ pub(crate) struct Entry {
     pub(crate) holdings: Vec<(usize, usize, u64)>,
     /// What the last sync found, while a call may still share it.
     pub(crate) last: Option<Last>,
-    /// The receive index the last sync that answered handed out. A failed sync can clear `seen` for a full pass, and this keeps
-    /// the address it would have lost.
-    pub(crate) handed_out: Option<u32>,
 }
 
 /// A round of syncs in progress.
@@ -116,6 +125,8 @@ struct Open {
     change_proof: Option<u32>,
     /// `ScanStore::asked`, outside `entry` for the same reason.
     asked: [u32; 2],
+    /// `ScanStore::receive`, outside `entry` for the same reason.
+    receive: u32,
     /// The folder named when the wallet opened, else the first one named when it saved. Its saves go there whatever
     /// folder `use_dir` names later.
     dir: Option<PathBuf>,
@@ -133,6 +144,7 @@ impl Wallets {
             Open {
                 change_proof: change_proof(&scan),
                 asked: asked(&scan),
+                receive: scan.receive_unread(),
                 entry: Arc::new(Mutex::new(Entry {
                     scan,
                     ..Entry::default()
@@ -179,6 +191,12 @@ impl ScanStore {
     /// saved it. It never waits for a sync in progress. No index a file claims makes it larger than the flags it holds.
     pub(crate) fn asked(&self, id: &WalletId) -> [u32; 2] {
         self.wallets().wallet(id).asked
+    }
+
+    /// The receive index the scan of `id` shows with no whole read behind it (`WalletScan::receive_unread`), as its file was
+    /// read or a sync last saved it. It never waits for a sync in progress, so an address shows while a host does not answer.
+    pub(crate) fn receive(&self, id: &WalletId) -> u32 {
+        self.wallets().wallet(id).receive
     }
 
     pub(crate) fn epoch(&self) -> u64 {
@@ -238,8 +256,8 @@ impl ScanStore {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Writes `scan` to the file of `id` in the wallet's folder, as `use_dir` says, and keeps what `change_proof`
-    /// and `asked` answer, all only while `entry` is still the wallet open, so a sync that ends after `forget` leaves
+    /// Writes `scan` to the file of `id` in the wallet's folder, as `use_dir` says, and keeps what `change_proof`,
+    /// `asked` and `receive` answer, all only while `entry` is still the wallet open, so a sync that ends after `forget` leaves
     /// nothing behind. A failed write leaves the last file, which is only older.
     pub(crate) fn save(&self, id: &WalletId, entry: &Arc<Mutex<Entry>>, scan: &WalletScan) {
         let mut wallets = self.wallets();
@@ -252,6 +270,7 @@ impl ScanStore {
         }
         open.change_proof = change_proof(scan);
         open.asked = asked(scan);
+        open.receive = scan.receive_unread();
         if open.dir.is_none() {
             open.dir = named;
         }
@@ -371,6 +390,7 @@ fn encode(id: &WalletId, scan: &WalletScan) -> String {
         "version": VERSION,
         "wallet": hex(id),
         "full": full,
+        "handedOut": scan.handed_out,
         "chains": [chain(&scan.chains[0]), chain(&scan.chains[1])],
     })
     .to_string()
@@ -424,6 +444,10 @@ fn decode(id: &WalletId, text: &str) -> Option<WalletScan> {
     Some(WalletScan {
         chains: [chain(receive)?, chain(change)?],
         full,
+        handed_out: file["handedOut"]
+            .as_u64()
+            .filter(|index| *index < 1 << 31)
+            .map(|index| index as u32),
     })
 }
 
@@ -490,6 +514,7 @@ pub(crate) mod tests {
                 ChainScan::default(),
             ],
             full: Some(FullPass::Ended(1_762_300_000)),
+            handed_out: Some(4),
         }
     }
 

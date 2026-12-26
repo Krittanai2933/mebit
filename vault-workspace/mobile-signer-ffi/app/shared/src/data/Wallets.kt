@@ -213,10 +213,11 @@ class Wallets internal constructor(
     /** The wallet at [place]. Every Stop names a place in this list, because only [removeKey] drops one and it rewrites the Back stack in the same snapshot. */
     fun at(place: Place): OpenWallet = all.first { it.place == place }
 
-    /** A shelf with no record, or none any key opens (KeyGone), is still a phone in use while a book is saved, so its unlock opens the book. */
+    /** A shelf with no record, or none any key opens (KeyGone), is still a phone in use while a book that opens is saved, so its unlock opens the book. */
     private fun combineProbe(shelfProbe: StoreProbe): StoreProbe = when (shelfProbe) {
         StoreProbe.Empty, StoreProbe.KeyGone -> when (val bp = probeBook()) {
             VaultsProbe.Empty -> shelfProbe
+            VaultsProbe.KeyGone -> StoreProbe.KeyGone
             VaultsProbe.Present -> StoreProbe.Present
             is VaultsProbe.Unavailable -> StoreProbe.Unavailable(bp.why)
         }
@@ -279,12 +280,12 @@ class Wallets internal constructor(
 
     /**
      * When no record opens, the saved book alone makes this the owner's phone, so its owner check decides: null when it passed, else the
-     * refusal. A book that cannot be read this moment stays locked, never a recovery screen. Null with no book, where [afterEveryRead] decides.
+     * refusal. A book that cannot be read this moment stays locked, never a recovery screen. Null with no book that opens, where [afterEveryRead] decides.
      */
     private suspend fun bookOnly(book: VaultsProbe, reason: String, ownerShown: Boolean): Every.Refused? = when (book) {
         VaultsProbe.Present -> if (ownerShown) null else bookOwnerCheck(reason)?.let { Every.Refused(it) }
         is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(book.why))
-        VaultsProbe.Empty -> null
+        VaultsProbe.Empty, VaultsProbe.KeyGone -> null
     }
 
     /** Builds the new list and swaps it in one write, so an unlock that opens nothing leaves everything as it was. */
@@ -346,9 +347,13 @@ class Wallets internal constructor(
         else -> when (book) {
             VaultsProbe.Present -> Every.Open(emptyEntry(left.keys))
             is VaultsProbe.Unavailable -> Every.Refused(UnlockResult.Unavailable(book.why))
-            VaultsProbe.Empty -> Every.Broken((left.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: Cause.Missing)
+            VaultsProbe.Empty, VaultsProbe.KeyGone -> neverOpens(left, book)
         }
     }
+
+    /** The recovery screen's cause when no record of [left] opens and neither does [book]: the first record's, else the book's own. */
+    private fun neverOpens(left: Map<Place, UnlockResult>, book: VaultsProbe): Every.Broken =
+        Every.Broken((left.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: if (book == VaultsProbe.KeyGone) Cause.KeyGone else Cause.Missing)
 
     /**
      * The empty entry a book with no phone key opens on: the first one in memory, reused so a reference taken before the unlock stays good,
@@ -370,7 +375,7 @@ class Wallets internal constructor(
             when {
                 found.values.any { it is UnlockResult.Opened } -> null
                 noneOpens(found) -> when (val book = probeBook()) {
-                    VaultsProbe.Empty -> Every.Broken((found.values.firstOrNull() as UnlockResult.Broken?)?.cause ?: Cause.Missing)
+                    VaultsProbe.Empty, VaultsProbe.KeyGone -> neverOpens(found, book)
                     else -> bookOnly(book, reason, ownerShown = read.ownerShown())
                 }
                 else -> Every.Refused(found.values.first { it !is UnlockResult.Broken })
@@ -594,7 +599,7 @@ class Wallets internal constructor(
 
     /**
      * Repeats each session's failed save. First marks every saved wallet when the store holds no copy that opens, for a lock removed and
-     * set again unseen: Android then keeps the files without their key (KeyGone), and iOS deletes the items (Empty). All of them at once,
+     * set again unseen: both phones then keep the copies without their key (KeyGone), until an iPhone's restart deletes them (Empty). All of them at once,
      * because the probe speaks for the whole store and answers Present again after the first save. False when the store could not answer.
      */
     private fun saveOwed(): Boolean {
@@ -662,7 +667,8 @@ class Wallets internal constructor(
 
     /**
      * [vault]'s Receive address by its scan, with no request: the next unused one the last read handed out, else the one the scan file
-     * gives, else the address 0 the book holds. It waits for a read of the vault in progress, so call it off the main thread.
+     * gives, else the address 0 the book holds. It never waits for a read of the vault in progress, but it may
+     * read the scan file, so call it off the main thread.
      */
     fun vaultReceiveAddress(vault: CreatedVault): String =
         try {

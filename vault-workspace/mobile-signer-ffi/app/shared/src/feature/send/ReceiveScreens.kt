@@ -187,18 +187,22 @@ fun S3ReceiveScreen(
     // Set only when the wallet's phone key is gone: the page then warns that money received cannot be spent and offers the import.
     onImportKey: (() -> Unit)? = null,
     keyUnopened: Boolean = false,
-) = ReceiveLayout(
-    eyebrow = "RECEIVE · $walletName",
-    tag = tag,
-    address = wallet.receiveAddress,
-    addressIsReal = wallet.addressIsReal,
-    fromLastSync = wallet.mode == WalletMode.Unavailable && wallet.addressIsReal,
-    onSend = onSend,
-    onBack = onBack,
-    onOpenCatalog = onOpenCatalog,
-    onImportKey = onImportKey,
-    keyUnopened = keyUnopened,
-)
+) {
+    // Receive opens from the wallet picker too, before any page read this wallet.
+    LaunchedEffect(wallet) { if (wallet.mode == WalletMode.Demo) wallet.refresh() }
+    ReceiveLayout(
+        eyebrow = "RECEIVE · $walletName",
+        tag = tag,
+        address = wallet.receiveAddress,
+        addressIsReal = wallet.addressIsReal,
+        fromLastSync = wallet.mode == WalletMode.Unavailable && wallet.addressIsReal,
+        onSend = onSend,
+        onBack = onBack,
+        onOpenCatalog = onOpenCatalog,
+        onImportKey = onImportKey,
+        keyUnopened = keyUnopened,
+    )
+}
 
 /**
  * Penpot 4.3.1 Receive for one vault: the QR and text of [address], its next unused receive address, null until the scan gave one. The board's

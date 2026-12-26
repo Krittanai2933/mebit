@@ -59,6 +59,7 @@ internal fun stopsANewPayment(session: OnboardingSession, guards: PlainFile): Un
         keyLink = linkTo { session },
         payments = PendingPayments(guards),
         core = DescribedCore(
+            lastReceive = { _, _ -> "tb1qreceive" },
             snapshot = { _, network -> HotWalletSnapshot("tb1qreceive", 1_000_000uL, 1_000_000uL, network, HotScan.COMPLETE) },
             history = { _, _ -> emptyList() },
             detail = { _, _, _ -> null },

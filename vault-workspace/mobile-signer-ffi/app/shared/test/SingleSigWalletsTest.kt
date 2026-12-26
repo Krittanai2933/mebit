@@ -636,6 +636,7 @@ class SingleSigWalletsTest {
         val read = mutableListOf<String>()
         var scan = HotScan.COMPLETE
         val rig = phoneRig(core = DescribedCore(
+            lastReceive = { _, _ -> "tb1q" },
             snapshot = { descriptor, network ->
                 read += descriptor
                 HotWalletSnapshot("tb1q", 1uL, 1uL, network, scan)
@@ -657,6 +658,7 @@ class SingleSigWalletsTest {
         assertEquals(2, read.size, "every one was read in the last minute")
 
         val limited = SingleSigWallets(rig.book, phoneKeys = { rig.wallets.listed }, notKept = rig.wallets::notKept, payments = rig.wallets.payments, unopened = { rig.wallets.unopened }, core = DescribedCore(
+            lastReceive = { _, _ -> "tb1q" },
             snapshot = { descriptor, network ->
                 read += descriptor
                 HotWalletSnapshot("tb1q", 1uL, 1uL, network, scan)

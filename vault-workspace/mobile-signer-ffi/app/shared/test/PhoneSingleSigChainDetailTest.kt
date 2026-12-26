@@ -38,6 +38,7 @@ private class DetailChain(network: KeyNetwork = KeyNetwork.TEST, var answer: () 
         keyLink = linkTo { session },
         payments = PendingPayments(guards),
         core = DescribedCore(
+            lastReceive = { _, _ -> "tb1qaddressthesnapshotreported" },
             snapshot = { _, network -> HotWalletSnapshot("tb1qaddressthesnapshotreported", 1_000_000uL, 1_000_000uL, network, HotScan.COMPLETE) },
             history = { _, _ -> listOf(ROW) },
             detail = { descriptor, network, txid ->
