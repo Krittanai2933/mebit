@@ -729,7 +729,7 @@ class PhoneSingleSigChainPayTest {
         val signed = PreparedSend(TXID, "hex-1", 2_760uL, 10_000uL)
         hot.prepareResult = { signed }
         assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
-        assertEquals(HeldSend(signed, KeyNetwork.TEST), hot.wallet.heldSend)
+        assertEquals(HeldSend(signed, KeyNetwork.TEST, SendRequest(DESTINATION, 10_000, 8, sendAll = false)), hot.wallet.heldSend)
         assertEquals(listOf(FeeReason.Changed), feeQuestion(signed, quoteOf(signed.copy(feeSats = 1_128uL)))?.reasons, "a fee Review's quote did not show")
         assertEquals(writes, hot.store.writes.size, "the phone was written before the user confirmed")
         assertEquals(0, hot.guards.writes, "the guard file was written before the user confirmed")

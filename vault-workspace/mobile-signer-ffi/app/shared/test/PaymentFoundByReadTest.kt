@@ -1,5 +1,6 @@
 package com.mebit.app.data
 
+import com.mebit.ffi.signer.HotScan
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -7,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -144,6 +146,20 @@ class PaymentFoundByReadTest {
             assertFalse(wallet.posts(), where)
             assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$where: paid once")
         }
+    }
+
+    @Test
+    fun aSeveralKeyPaymentFoundAfterItsGuardWasClearedIsNotPaidAgain() {
+        val wallet = PayingVault().paysUnknown()
+        wallet.onHistory = {
+            assertTrue(wallet.clearGuard())
+            assertTrue(wallet.signs(SECOND_TX))
+            wallet.listed = listing(FIRST_TX)
+        }
+        wallet.reads()
+        assertFalse(wallet.posts(), "the second payment is dropped")
+        assertEquals(listOf(FIRST_TX.txid), wallet.posted, "paid once")
+        assertEquals(nothing, wallet.typed(), "the form")
     }
 
     @Test
@@ -367,6 +383,166 @@ class PaymentFoundByReadTest {
             wallet.fills()
             assertEquals(typed, wallet.typed(), "$wallet")
             assertNull(wallet.form.found, "$wallet")
+        }
+    }
+
+    // A repost that ends after the read asks the record, and Send asks the state, to say where the payment went only when no form has said it.
+    @Test
+    fun onlyAFoundPaymentThatNoFormLostIsLeftToSay() {
+        for ((lost, others) in everyPayer().zip(everyPayer())) {
+            for (wallet in listOf(lost, others)) {
+                wallet.paysUnknown()
+                wallet.listed = listing(FIRST_TX)
+            }
+            others.fills(OTHER_PAYEE)
+            for (wallet in listOf(lost, others)) {
+                assertEquals(null to emptyMap(), wallet.payments.run { foundUntold(FIRST_TX.txid) to untold }, "$wallet: before the read")
+                wallet.reads()
+            }
+            assertEquals(null to emptyMap(), lost.payments.run { foundUntold(FIRST_TX.txid) to untold }, "$lost: its form says it")
+            assertEquals(FIRST_TX.txid to mapOf(FIRST_TX.txid to FIRST_TX.txid), others.payments.run { foundUntold(FIRST_TX.txid) to untold }, "$others: its form holds another payment")
+            others.opensSend()
+            others.reads()
+            assertEquals(FIRST_TX.txid, others.form.found?.txid, "$others")
+            assertEquals(null to emptyMap(), others.payments.run { foundUntold(FIRST_TX.txid) to untold }, "$others: a form says it now")
+        }
+    }
+
+    // The phone cannot drop the guard, so the payment stays on the screens with its panel, whose repost then says which transaction is out.
+    @Test
+    fun aFoundPaymentWhoseGuardThePhoneCannotDropIsLeftToSay() {
+        for (wallet in everyPayer()) {
+            wallet.paysUnknown()
+            wallet.file.failDelete = true
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertNotNull(wallet.file.text, "$wallet: the guard file")
+            assertEquals(mapOf(FIRST_TX.txid to FIRST_TX.txid), wallet.payments.untold, "$wallet")
+            wallet.file.failDelete = false
+            wallet.reads()
+            assertNull(wallet.file.text, "$wallet: the guard file after the next read")
+            assertEquals(FIRST_TX.txid, wallet.form.found?.txid, "$wallet")
+            assertEquals(emptyMap(), wallet.payments.untold, "$wallet: its form says it")
+        }
+    }
+
+    // The read that finds the payment can also say that the wallet's own history does not add up, which that payment does not answer.
+    @Test
+    fun aFoundPaymentTakesOnlyItsOwnLineOffAOneKeyWallet() {
+        for (wallet in oneKeyPayers()) {
+            wallet.paysUnknown()
+            assertEquals(SEND_UNKNOWN, wallet.line, "$wallet")
+            wallet.scan = HotScan.UNVERIFIED
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertNull(wallet.guard, "$wallet")
+            assertEquals(FIRST_TX.txid, wallet.form.found?.txid, "$wallet")
+            assertEquals(assertNotNull(scanErrorThai(HotScan.UNVERIFIED)), wallet.line, "$wallet")
+        }
+    }
+
+    // 5.1 names a found payment when the form asks for another one, but never beside the panel of a payment that may still be out.
+    @Test
+    fun aSeveralKeySendNamesAFoundPaymentOnlyWhileNoOtherOneMayBeOut() {
+        for (duringThePost in listOf(false, true)) {
+            val where = "the read during the post $duringThePost"
+            val vault = PayingVault().paysUnknown() as PayingVault
+            assertTrue(vault.clearGuard(), where)
+            assertNull(vault.line, "$where: the clear takes the line of the panel too")
+            vault.fills(OTHER_PAYEE)
+            assertTrue(vault.signs(SECOND_TX), where)
+            vault.listed = listing(FIRST_TX)
+            vault.answer = { txid ->
+                if (duringThePost) vault.reads()
+                POST_UNKNOWN(txid)
+            }
+            assertFalse(vault.posts(), where)
+            if (!duringThePost) vault.reads()
+            assertEquals(SECOND_TX.txid, (vault.guard as? UnconfirmedSend)?.txid, "$where: the panel")
+            assertNull(vault.send.repostedTxid, "$where: beside the panel")
+            assertEquals(SEND_UNKNOWN, vault.line, where)
+
+            assertTrue(vault.clearGuard(), where)
+            vault.reads()
+            assertEquals(FIRST_TX.txid, vault.send.repostedTxid, "$where: once the panel is gone")
+            assertNull(vault.form.found, where)
+            assertEquals(OTHER_PAYEE, vault.form.destination, "$where: what is typed")
+            assertTrue(vault.signs(SECOND_TX), where)
+            assertNull(vault.send.repostedTxid, "$where: the next payment's own pages")
+        }
+    }
+
+    // The repost ended with the payment out, and the phone could not drop its guard then. The read that drops it takes it off a one-key wallet's
+    // screens too. 5.1 keeps its panel, whose repost cleans the file.
+    @Test
+    fun aGuardThatAOneKeyRepostHadToLeaveOnThePhoneLeavesTheScreenWithTheRead() {
+        for (wallet in oneKeyPayers()) {
+            wallet.paysUnknown()
+            wallet.file.failDelete = true
+            assertEquals(Repost.Out, wallet.reposts(), "$wallet")
+            assertNotNull(wallet.file.text, "$wallet: the guard file")
+            wallet.file.failDelete = false
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertNull(wallet.file.text, "$wallet: the guard file after the read")
+            assertNull(wallet.guard, "$wallet: the screen")
+        }
+    }
+
+    // The user looked the payment up and found none. Nothing on the screen may go on saying that it may be out.
+    @Test
+    fun theUsersClearTakesTheLineOfThePaymentAndTheNextOneGoesOut() {
+        for (wallet in everyPayer()) {
+            wallet.paysUnknown()
+            assertEquals(SEND_UNKNOWN, wallet.line, "$wallet")
+            assertTrue(wallet.clearGuard(), "$wallet")
+            assertNull(wallet.guard, "$wallet")
+            assertNull(wallet.line, "$wallet")
+            assertTrue(wallet.signs(SECOND_TX), "$wallet")
+            assertTrue(wallet.posts(), "$wallet")
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, "$wallet")
+            assertNull(wallet.line, "$wallet")
+        }
+    }
+
+    @Test
+    fun aSeveralKeySendWhoseFormLostThePaymentHasNoSecondLineForIt() {
+        val vault = PayingVault().paysUnknown() as PayingVault
+        vault.listed = listing(FIRST_TX)
+        vault.reads()
+        assertEquals(FIRST_TX.txid, vault.form.found?.txid)
+        assertNull(vault.send.repostedTxid)
+    }
+
+    // The rates belong to the network, so the next payment is priced with them until they are fetched again. The tier was the user's choice for this one.
+    @Test
+    fun aFormThatLostAPaymentKeepsTheFeesItFetchedAndGoesBackToTheNormalOne() {
+        val fetched = LiveFeeTiers(3, 7, 40, live = true)
+        for (wallet in everyPayer()) {
+            wallet.form.takeTiers(fetched)
+            wallet.form.chooseTier(FeeTier.Fast)
+            wallet.paysUnknown()
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertEquals(FIRST_TX.txid, wallet.form.found?.txid, "$wallet")
+            assertEquals(fetched to FeeTier.Normal, wallet.form.tiers to wallet.form.tier, "$wallet")
+        }
+    }
+
+    // The owner is asked before a repost, and a read can drop the guard meanwhile. The repost is still of that guard, so it says where that went.
+    @Test
+    fun aRepostOfAGuardThatAReadDroppedMeanwhilePostsNothingAndKnowsThatItIsOut() {
+        for (typesAnother in listOf(false, true)) for (wallet in oneKeyPayers()) {
+            val where = "$wallet, another payment typed $typesAnother"
+            wallet.paysUnknown()
+            val confirmed = assertIs<UnconfirmedSend>(wallet.guard, where)
+            if (typesAnother) wallet.fills(OTHER_PAYEE)
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertNull(wallet.guard, where)
+            val end = runBlocking { if (wallet is PayingPhoneWallet) wallet.chain.repost(confirmed) else (wallet as PayingDeviceWallet).chain.repost(confirmed) }
+            assertEquals(if (typesAnother) Repost.Out else Repost.Found, end, where)
+            assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$where: nothing goes to the node")
         }
     }
 

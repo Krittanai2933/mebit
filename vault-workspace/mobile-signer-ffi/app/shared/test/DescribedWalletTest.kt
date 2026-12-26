@@ -114,7 +114,7 @@ class DescribedWalletTest {
         chain.feeTiers()
         assertTrue(chain.draft("bc1qdestination", 10_000, 2))
         assertTrue(chain.sign(JADE_FOUND, NO_CODES, NO_STEPS))
-        assertTrue(chain.post(formOf("tb1qdestination", 10_000)))
+        assertTrue(chain.post(formOf("bc1qdestination", 10_000)))
         assertEquals(KeyNetwork.MAIN, device.connectedOn)
         assertEquals(setOf("lastReceive", "snapshot", "history", "detail", "feeTiers", "draft", "finish", "post"), seen.map { it.first }.toSet())
         assertEquals(setOf(KeyNetwork.MAIN), seen.map { it.second }.toSet(), "every call of a mainnet wallet is on mainnet")
