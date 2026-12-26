@@ -1426,7 +1426,7 @@ internal fun MebitNavHost(
                             draft = hardware.sendDraft(w),
                             confirmRepost = confirmRepost,
                             onSent = { land(stackAfterSent(backStack, MovieRoute.HardwareSent)) },
-                            onBack = onBack,
+                            onBack = onBack?.let { { land(stackBehindSign(backStack, drafted = hardware.sendDraft(w).destination.isNotEmpty())) } },
                             onOpenCatalog = openCatalog,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)

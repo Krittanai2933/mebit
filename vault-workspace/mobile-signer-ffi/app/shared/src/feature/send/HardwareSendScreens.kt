@@ -186,7 +186,7 @@ fun HardwareSignScreen(
         },
     ) {
         if (postFailed) {
-            reviewIssue(refused = false, failed = !repost.wentOut, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError)?.let {
+            reviewIssue(refused = false, failed = true, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError, reposted = repost.running || repost.wentOut)?.let {
                 Spacer(modifier = Modifier.height(12.dp))
                 IssueBanner(it.title, it.message, it.tag)
             }

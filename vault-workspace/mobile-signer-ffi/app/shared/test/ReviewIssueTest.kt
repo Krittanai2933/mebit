@@ -92,4 +92,13 @@ class ReviewIssueTest {
         assertEquals("ส่งไม่สำเร็จ", ReviewIssue.BroadcastFailed.title)
         assertEquals("ยังไม่ทราบผลการส่ง", ReviewIssue.BroadcastUnknown.title)
     }
+
+    /** #156. Beside "ส่งรายการเดิมออกไปแล้ว" no line may say that the payment failed. A cancel that is out keeps its guard, so that one still warns. */
+    @Test
+    fun aPaymentThatARepostSettledHasNoFailure() {
+        for (refused in listOf(false, true)) {
+            assertNull(reviewIssue(refused, failed = true, failure = "ส่งไม่สำเร็จ", notSigned = true, notQuoted = "ส่งไม่สำเร็จ", reposted = true), "refused=$refused")
+            assertEquals(ReviewIssue.BroadcastUnknown, reviewIssue(refused, failed = true, unconfirmedSend = true, notQuoted = "ส่งไม่สำเร็จ", reposted = true), "refused=$refused")
+        }
+    }
 }

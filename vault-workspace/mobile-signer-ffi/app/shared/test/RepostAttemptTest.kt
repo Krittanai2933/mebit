@@ -311,6 +311,107 @@ class RepostAttemptTest {
         }
     }
 
+    /** #156. Review quoted the emptied draft, so it called a payment that had just gone out a failed one of 0 BTC. */
+    @Test
+    fun thePaymentThatWentOutOutlivesItsDraftForReview() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        fun draft() = SendDraft().apply {
+            destination = "tb1qthepayee"
+            setAmountInSats(100_000)
+        }
+        val payment = draft().request
+        for (outcome in Repost.entries) {
+            val left = payment.takeIf { outcome == Repost.Out }
+            val reposted = RepostAttempt().apply { start(scope, TXID, { true }, draft()) { outcome }.join() }
+            assertEquals(left, reposted.sent, "a repost, $outcome")
+            for (kind in Replacement.entries) {
+                val replaced = RepostAttempt().apply { postReplacement(scope, held(kind), draft()) { outcome }.join() }
+                assertEquals(left, replaced.sent, "$kind, $outcome")
+            }
+        }
+        val draft = draft()
+        val cancel = RepostAttempt()
+        cancel.postReplacement(scope, held(Replacement.Cancel), draft) { Repost.Out }.join()
+        cancel.start(scope, BUMP_TXID, { true }, draft) { Repost.Out }.join()
+        assertEquals("", draft.destination)
+        assertEquals(payment, cancel.sent, "a cancel that went out twice")
+    }
+
+    /** #156. Sign stays off by [RepostAttempt.wentOut] once a payment is out, because Review still shows it and signing it again could pay twice. */
+    @Test
+    fun aLaterPostThatFailsDoesNotUndoOneThatWentOut() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        for (later in Repost.entries) {
+            val retried = RepostAttempt()
+            retried.postReplacement(scope, held(Replacement.Cancel), SendDraft()) { Repost.Unknown }.join()
+            assertFalse(retried.wentOut, "nothing is out yet")
+            retried.start(scope, BUMP_TXID, { true }, SendDraft()) { Repost.Out }.join()
+            retried.start(scope, BUMP_TXID, { true }, SendDraft()) { later }.join()
+            assertTrue(retried.wentOut, "a cancel that is out, then a retry of it: $later")
+            retried.postReplacement(scope, held(Replacement.Cancel), SendDraft()) { later }.join()
+            assertTrue(retried.wentOut, "then a second cancel: $later")
+        }
+    }
+
+    /** #156. Review shows what the fee bump paid, also when the bump's own post did not get it out and a repost of its bytes did. */
+    @Test
+    fun aFeeBumpCountsAsSentOnceItsOwnBytesAreOut() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val bump = held(Replacement.FeeBump)
+        for (first in Repost.entries) {
+            val attempt = RepostAttempt()
+            attempt.postReplacement(scope, bump, SendDraft()) { first }.join()
+            assertEquals(bump.prepared.takeIf { first == Repost.Out }, attempt.figures(null), "the bump's own post: $first")
+            if (first == Repost.Out) continue
+            attempt.start(scope, BUMP_TXID, { true }, SendDraft()) { Repost.Out }.join()
+            assertEquals(bump.prepared, attempt.figures(null), "$first, then a repost of the bump")
+            val payment = PreparedSend(TXID, SIGNED_HEX, 1_500uL, 100_000uL)
+            val original = RepostAttempt().apply { keep(payment) }
+            original.postReplacement(scope, bump, SendDraft()) { first }.join()
+            original.start(scope, TXID, { true }, SendDraft()) { Repost.Out }.join()
+            assertEquals(payment, original.figures(null), "$first, then a repost of the payment it did not replace")
+        }
+    }
+
+    @Test
+    fun aBumpThatWasNeverPostedDoesNotHideTheOneThatWentOut() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val first = held(Replacement.FeeBump)
+        val second = first.copy(prepared = first.prepared.copy(txid = "d".repeat(64), feeSats = 4_000uL))
+        val attempt = RepostAttempt()
+        attempt.postReplacement(scope, first, SendDraft()) { Repost.Refused }.join()
+        attempt.postReplacement(scope, second, SendDraft()) { Repost.Failed }.join()
+        attempt.start(scope, BUMP_TXID, { true }, SendDraft()) { Repost.Out }.join()
+        assertEquals(first.prepared.feeSats, attempt.figures(null)?.feeSats, "the fee Review shows for the first bump")
+    }
+
+    @Test
+    fun aPaymentWhoseAnswerIsLostShowsWhatWasSigned() = runBlocking {
+        val phone = LostAnswer()
+        val payment = PreparedSend(SIGNED_TXID, SIGNED_HEX, 5_000uL, 98_000uL)
+        val attempt = RepostAttempt().apply { keep(payment) }
+        assertNull(attempt.figures(null), "with nothing waiting and nothing out, Review shows its quote")
+        assertEquals(payment, attempt.figures(phone.wallet.unconfirmedSend), "the answer is lost")
+        phone.answer = { HotSendResult(it) }
+        attempt.start(this, SIGNED_TXID, { true }, phone.draft) { phone.wallet.repost() }.join()
+        assertNull(phone.wallet.unconfirmedSend, "the repost put it out")
+        assertEquals(payment, attempt.figures(null), "it is out")
+    }
+
+    @Test
+    fun aCancelShowsThePaymentItTakesBack() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val payment = PreparedSend(TXID, SIGNED_HEX, 1_500uL, 100_000uL)
+        val first = held(Replacement.Cancel)
+        val waiting = first.replaces.copy(txid = BUMP_TXID)
+        val second = first.copy(prepared = first.prepared.copy(txid = "d".repeat(64)), replaces = waiting)
+        val attempt = RepostAttempt().apply { keep(payment) }
+        attempt.postReplacement(scope, first, SendDraft()) { Repost.Refused }.join()
+        assertEquals(payment, attempt.figures(waiting), "the first cancel waits")
+        attempt.postReplacement(scope, second, SendDraft()) { Repost.Out }.join()
+        assertEquals(payment, attempt.figures(null), "a second cancel is out")
+    }
+
     // C3 and A4. Back, รับ and cancel wait while a replacement signs or posts, as they do while a repost runs.
     @Test
     fun leavingWaitsWhileAReplacementSignsOrPosts() = runBlocking {
