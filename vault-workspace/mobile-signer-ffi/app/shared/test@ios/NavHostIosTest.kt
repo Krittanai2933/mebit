@@ -22,11 +22,13 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import com.mebit.app.BiometricResult
 import com.mebit.app.Biometrics
+import com.mebit.app.Marker
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.toNSData
 import com.mebit.app.Why
+import com.mebit.app.data.AppLockState
 import com.mebit.app.data.CANCEL_TX
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.CustodyPolicy
@@ -171,9 +173,11 @@ import platform.posix.SOCK_STREAM
 import platform.posix.bind
 import platform.posix.getsockname
 import platform.posix.listen
+import platform.posix.setenv
 import platform.posix.sockaddr_in
 import platform.posix.socket
 import platform.posix.socklen_tVar
+import platform.posix.unsetenv
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -256,6 +260,15 @@ class NavHostIosTest {
             val began = TimeSource.Monotonic.markNow()
             while (tag !in tags()) {
                 assertTrue(began.elapsedNow() < 10.seconds, "$tag never showed, only ${tags()}")
+                frame()
+            }
+        }
+
+        /** Draws frames until one of [wanted] shows, for at most twenty seconds. */
+        suspend fun untilAny(wanted: Set<String>, where: String) {
+            val began = TimeSource.Monotonic.markNow()
+            while (tags().none { it in wanted }) {
+                assertTrue(began.elapsedNow() < 20.seconds, "$where: none of $wanted showed, only ${tags()}")
                 frame()
             }
         }
@@ -500,7 +513,7 @@ class NavHostIosTest {
     }
 
     @Test
-    fun aFirstImportKilledOnAppLockThatIsThenAnsweredOffOpensTheWalletList(): Unit = runBlocking {
+    fun aFirstImportKilledOnAppLockWhoseCopyThenCannotBeReadGoesOnWithAppLockOnAndOpensTheWalletList(): Unit = runBlocking {
         val phone = Phone()
         Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST)).run {
             import()
@@ -508,23 +521,59 @@ class NavHostIosTest {
         }
         val (route, second) = phone.relaunch()
         assertEquals(MovieRoute.AppLock, route)
-        // The read-back cannot answer, so the link goes on without a lock: the off answer.
+        // The read-back cannot answer, so only the link goes on, with no owner verified and App Lock on.
         phone.shelf.places.getValue(Place.FIRST).read = ReadResult.Unavailable(Why.TryLater)
         Screen(second, Stop(route, Place.FIRST)).run {
+            tap("cta_enable_lock")
+            until("lock_unavailable")
+            assertEquals(STEP_NOT_CHECKED, text("lock_unavailable"))
+            assertTrue("screen_onboarding/app-lock" in tags(), "the first button waits on the step")
+            assertFalse(second.wallets.appLockInForce(second.book), "nothing covers the step")
             tap("cta_skip_lock")
             until("screen_keys/keyring")
             close()
         }
         phone.shelf.places.getValue(Place.FIRST).read = null
-        assertEquals(false, second.book.current.appLock)
-        val (after, third) = phone.relaunch()
-        assertEquals(MovieRoute.VaultList, after)
-        third.book.sync()
-        assertFalse(third.wallets.appLockInForce(third.book), "App Lock is off as answered")
+        assertEquals(true, second.book.current.appLock)
+        assertTrue(second.wallets.appLockInForce(second.book), "in force at once")
+        assertFalse(second.wallets.listed.single().session.appLockEnabled, "nobody verified, so the key's record holds no flag")
+        repeat(2) {
+            val (after, third) = phone.relaunch()
+            assertEquals(MovieRoute.VaultList, after, "launch ${it + 1} after the step")
+            third.book.sync()
+            assertTrue(third.wallets.appLockInForce(third.book), "launch ${it + 1} after the step")
+        }
+    }
+
+    /** The phone's lock is fine and the copy is what failed, so the first button goes on by itself, and the key stays in memory only. */
+    @Test
+    fun aFirstKeyWhoseCopyIsGivenUpAtTheStepGoesOnWithAppLockOnNowAndAtTheNextLaunch(): Unit = runBlocking {
+        val phone = Phone(FakeShelf(Marker.Absent))
+        assertEquals(Boot.Onboarding, WalletGateState(phone.wallets).boot) // the cold start that lets a book be saved with no saved key
+        Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST)).run {
+            import()
+            phone.shelf.places.getValue(Place.FIRST).read = ReadResult.Unreadable
+            tap("cta_enable_lock")
+            until("screen_keys/keyring")
+            settle()
+            close()
+        }
+        val session = phone.wallets.at(Place.FIRST).session
+        assertEquals(SaveState.NotSaved, session.saved, "the copy was given up, or this proves nothing")
+        assertEquals(1, phone.shelf.places.getValue(Place.FIRST).writes.size, "and no new copy that nobody read back was made")
+        assertFalse(session.appLockEnabled)
+        assertEquals(true, phone.book.current.appLock)
+        assertTrue(phone.wallets.appLockInForce(phone.book), "in force at once")
+        val (route, next) = phone.relaunch()
+        assertEquals(MovieRoute.VaultList, route)
+        next.book.sync()
+        assertEquals(emptyList(), next.wallets.listed, "no key opens")
+        assertEquals(true, next.book.current.appLock, "the book outlived the copy")
+        assertTrue(next.wallets.appLockInForce(next.book))
     }
 
     @Test
-    fun anOffAnswerTheBookCouldNotSaveOpensAppLockAgain(): Unit = runBlocking {
+    fun aStepPassedWithNoOwnerVerifiedThatTheBookCouldNotSaveIsInForceAtOnceAndOpensAppLockAgain(): Unit = runBlocking {
         val phone = Phone()
         Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST)).run {
             import()
@@ -534,9 +583,160 @@ class NavHostIosTest {
             until("screen_keys/keyring")
             close()
         }
+        assertTrue(phone.wallets.appLockInForce(phone.book), "in force in the running app, though the book could not be saved")
         phone.shelf.places.getValue(Place.FIRST).read = null
         phone.storage.failWrite = false
-        assertEquals(MovieRoute.AppLock, phone.relaunch().first, "the off answer was lost, so App Lock asks again")
+        assertEquals(MovieRoute.AppLock, phone.relaunch().first, "the answer was lost, so App Lock asks again")
+    }
+
+    /** A phone that an earlier build left with App Lock off in its book, with a one-key wallet of its own key and one of a Jade that holds the same phrase. */
+    private suspend fun phoneLeftWithAppLockOff(): Pair<MovieRoute, Phone> {
+        val phone = phoneWithAKeyAndNoWallet()
+        phone.book.edit {
+            it.copy(
+                singleSigs = listOf(walletOf("sig_1", phone.wallets.at(Place.FIRST).session)), lastSingleSigNumber = 1,
+                hardware = listOf(PUBLIC_JADE_WALLET), lastHardwareNumber = 1, appLock = false,
+            )
+        }
+        assertFalse(phone.wallets.at(Place.FIRST).session.appLockEnabled, "the key's record holds no flag")
+        assertTrue(phone.storage.text.endsWith("1 2\n"), "the stored book says off")
+        return phone.relaunch()
+    }
+
+    /** How the owner's sheet can end without a match. */
+    private val noMatch = listOf(BiometricResult.Cancelled, BiometricResult.Failed, BiometricResult.LockedOut, BiometricResult.Unavailable("NoScreenLock"))
+
+    /**
+     * The screens of the running app over a stored off, with a payment that may be out. The node refuses every connection, so
+     * a post that was let through ends in a line of its own, and one that was not leaves none. With no balance the Send form offers no way
+     * out, so the debug catalog opens the page that does, over the wallet that its Home read.
+     */
+    @OptIn(ExperimentalForeignApi::class)
+    @Test
+    fun aRepostAndACancelAskTheOwnerEachTimeOnAPhoneLeftWithAppLockOff(): Unit = runBlocking {
+        val repostLines = setOf("unconfirmed_repost_unknown", "unconfirmed_repost_refused", "unconfirmed_repost_failed")
+        val repostReason = "ยืนยันการส่งรายการเดิมอีกครั้ง"
+        val cancelReason = "ยืนยันการยกเลิกรายการ"
+        chainUseNode(NodeChoice.Own("https://127.0.0.1:9/api"), KeyNetwork.TEST)
+        setenv("MEBIT_TEST_MODE", "1", 1) // shows the catalog's link
+        try {
+            for (answer in noMatch + BiometricResult.Success) {
+                val (route, phone) = phoneLeftWithAppLockOff()
+                assertEquals(MovieRoute.VaultList, route, "never the App Lock step again")
+                phone.book.sync()
+                val oneKey = phone.book.current.singleSigs.single()
+                assertEquals(oneKey.guardKey, PUBLIC_JADE_WALLET.guardKey, "both are the public phrase's account, so they share one guard")
+                val guard = "${oneKey.guardKey} $SIGNED_TXID 1000 $SIGNED_HEX\n"
+                phone.guards.text = guard
+                val owner = OwnerCheck(answer)
+                val passed = answer == BiometricResult.Success
+                suspend fun Screen.tapped(tag: String, reason: String, lines: Set<String>, where: String) {
+                    until(tag)
+                    settle()
+                    owner.asked.clear()
+                    tap(tag)
+                    if (passed) untilAny(lines, where) else settle()
+                    assertEquals(listOf(reason), owner.asked, "$where, $answer: asked once")
+                    if (!passed) assertEquals(emptyList(), tags().filter { it in lines }, "$where, $answer: nothing was tried")
+                }
+                suspend fun Screen.openPage(route: MovieRoute) {
+                    settle()
+                    tap("open_catalog")
+                    tap("catalog_${route.path}")
+                }
+                Screen(phone, Stop(MovieRoute.S1HomeSingleSig, Place.FIRST, singleSig = oneKey.id), owner, height = 6_000).run {
+                    openPage(MovieRoute.S5ReviewSign)
+                    tapped("unconfirmed_repost", repostReason, repostLines, "the phone key's wallet, repost")
+                    tapped("unconfirmed_cancel", cancelReason, setOf("replacement_not_signed", "replacement_card", "replacement_stopped"), "the phone key's wallet, cancel")
+                    close()
+                }
+                Screen(phone, Stop(MovieRoute.HardwareHome, Place.FIRST, hardware = PUBLIC_JADE_WALLET.id), owner, height = 6_000).run {
+                    openPage(MovieRoute.HardwareSign)
+                    tapped("unconfirmed_repost", repostReason, repostLines, "the Jade's wallet, repost")
+                    close()
+                }
+                if (!passed) assertEquals(guard, phone.guards.text, "$answer: the kept payments are as they were")
+            }
+        } finally {
+            unsetenv("MEBIT_TEST_MODE")
+            chainUseNode(NodeChoice.Auto, KeyNetwork.TEST)
+        }
+    }
+
+    /** The phone key's page of a several-key wallet asks by itself, behind the app's own owner check. No answer but a match adds a signature. */
+    @Test
+    fun aPhoneKeysSignatureOnASeveralKeyWalletAsksOnceEachTimeAndIsMadeOnlyOnAMatch(): Unit = runBlocking {
+        val wallet = PayingVault()
+        wallet.send.draft.destination = PAYEE
+        wallet.send.draft.setAmountInSats(10_000L)
+        assertTrue(wallet.review(), "the payment is prepared: ${wallet.line}")
+        val owner = OwnerCheck(noMatch.first())
+        val lock = AppLockState()
+        Screen { SignOnPhoneScreen(wallet.send, wallet.words(0), emptyList(), { lock.confirm(owner, SIGN_REASON) }, sample = null, {}, {}, {}) }.run {
+            noMatch.forEachIndexed { i, answer ->
+                owner.answer = answer
+                if (i > 0) tap("cta_m3_retry")
+                until("cta_m3_retry")
+                assertEquals(List(i + 1) { SIGN_REASON }, owner.asked, "$answer: one sheet for each try")
+                assertEquals(emptySet(), wallet.send.signedFingerprints, "$answer adds no signature")
+            }
+            owner.answer = BiometricResult.Success
+            tap("cta_m3_retry")
+            until("cta_m3_continue")
+            assertEquals(noMatch.size + 1, owner.asked.size)
+            assertEquals(1, wallet.send.signedFingerprints.size, "a match signs once")
+            close()
+        }
+    }
+
+    /** Review as it is, behind the app's own owner check. The button names it, one sheet shows for each tap, and only a match posts. */
+    @Test
+    fun reviewAsksOncePerTapPostsNothingWithoutAMatchAndOnceWithOne(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        val oneKey = walletOf("sig_1", phone.wallets.at(Place.FIRST).session)
+        phone.book.edit { it.copy(singleSigs = listOf(oneKey), lastSingleSigNumber = 1, appLock = false) }
+        val posted = mutableListOf<String>()
+        val chain = SingleSigWallets(
+            phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, payments = phone.wallets.payments, unopened = { phone.wallets.unopened },
+            core = DescribedCore(
+                snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
+                history = { _, _ -> emptyList() },
+                postHex = { _, _, txid -> posted += txid; HotSendResult(txid) },
+            ),
+            quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, assertNotNull(sats), 0uL, 141uL) },
+            prepareAtRate = { _, _, _, _, _, sats, rate -> PreparedSend(SIGNED_TXID, SIGNED_HEX, rate * 141uL, sats) },
+        ).chain(oneKey).apply { refresh() }
+        val draft = SendDraft().apply {
+            destination = PAYEE
+            setAmountInSats(10_000L)
+        }
+        val owner = OwnerCheck()
+        val lock = AppLockState()
+        val confirm: suspend () -> Boolean = { lock.confirm(owner, SIGN_REASON) }
+        var opened = 0
+        Screen { S5ReviewSignScreen(chain, draft, QuoteCache({ null }, { 0L }), confirm, confirm, { confirm() }, { opened++ }, null, {}) }.run {
+            settle()
+            assertEquals(listOf("เซ็นด้วย Face ID"), spoken("cta_s5_sign"))
+            assertFalse("เซ็นและส่ง" in texts())
+            for (answer in noMatch) {
+                owner.asked.clear()
+                owner.answer = answer
+                tap("cta_s5_sign")
+                settle()
+                assertEquals(listOf(SIGN_REASON), owner.asked, "$answer")
+                assertEquals(emptyList(), posted, "$answer posts nothing")
+                assertEquals(null, chain.unconfirmedSend, "$answer leaves no payment that may be out")
+                assertTrue(takesATap("cta_s5_sign"), "$answer: the user can try again")
+            }
+            owner.asked.clear()
+            owner.answer = BiometricResult.Success
+            doubleTap("cta_s5_sign")
+            settle()
+            assertEquals(listOf(SIGN_REASON), owner.asked, "one sheet for two quick taps")
+            assertEquals(listOf(SIGNED_TXID), posted, "a match posts once")
+            assertEquals(1, opened, "and opens the slip")
+            close()
+        }
     }
 
     @Test
@@ -1368,7 +1568,7 @@ class NavHostIosTest {
         rig().run {
             if (balanceKnown) phone.refresh()
             val draft = SendDraft().apply { fill(ownOneKey) }
-            Screen { S5ReviewSignScreen(phone, false, draft, prices, { false }, { false }, { false }, {}, {}, {}) }.read("phone")
+            Screen { S5ReviewSignScreen(phone, draft, prices, { false }, { false }, { false }, {}, {}, {}) }.read("phone")
         }
         rig().run {
             if (balanceKnown) jade.refresh()
@@ -1427,7 +1627,7 @@ class NavHostIosTest {
                 destination = ownOneKey
                 setAmountInSats(1_000)
             }
-            Screen { S5ReviewSignScreen(phone, false, draft, QuoteCache({ null }, { 0L }), { false }, { false }, { false }, {}, {}, {}) }.run {
+            Screen { S5ReviewSignScreen(phone, draft, QuoteCache({ null }, { 0L }), { false }, { false }, { false }, {}, {}, {}) }.run {
                 untilQuoted()
                 assertEquals("0.00000141 BTC", row("หักจากกระเป๋ารวม"))
                 assertEquals(short, "ยอดไม่พอ" in texts(), "$balance sats")
@@ -1483,7 +1683,7 @@ class NavHostIosTest {
             setAmountInSats(10_000L)
         }
         var opened = 0
-        Screen { S5ReviewSignScreen(chain, false, draft, QuoteCache({ null }, { 0L }), { true }, { true }, { true }, { opened++ }, null, {}) }.run {
+        Screen { S5ReviewSignScreen(chain, draft, QuoteCache({ null }, { 0L }), { true }, { true }, { true }, { opened++ }, null, {}) }.run {
             settle()
             tap("cta_s5_sign")
             until("unconfirmed_repost")
@@ -1542,7 +1742,7 @@ class NavHostIosTest {
         return listOf(
             SendCase("a phone key's wallet", phone.guards, oneKey.guardKey, "cta_s4_review", oneKeyPanel, listOf("ยกเลิกรายการนี้"), { takesATap("cta_s5_sign") }) {
                 SendThenReview({ S4SendScreen(chain, draft, quotes, owner, { owner() }, it, {}, null, {}) }) {
-                    S5ReviewSignScreen(chain, false, draft, quotes, { false }, { false }, { false }, {}, null, {})
+                    S5ReviewSignScreen(chain, draft, quotes, { false }, { false }, { false }, {}, null, {})
                 }
             },
             SendCase("a Jade's wallet", jadeGuards, PUBLIC_JADE_WALLET.guardKey, "cta_s4_review", oneKeyPanel, reviewed = { takesATap("cta_hw_review_sign") }) {
@@ -1880,7 +2080,7 @@ class NavHostIosTest {
             is PayingPhoneWallet -> when (visit.at) {
                 SendPage.Send -> S4SendScreen(wallet.chain, wallet.form, visit.quotes, { true }, { true }, review, {}, {}, {})
                 SendPage.Slip -> S6SentScreen(wallet.chain, wallet.form, visit.quotes, "กระเป๋า", "slip", visit.node, KeyNetwork.TEST, {}, null, {})
-                else -> S5ReviewSignScreen(wallet.chain, false, wallet.form, visit.quotes, { visit.confirm() }, { true }, { true }, slip, send, {})
+                else -> S5ReviewSignScreen(wallet.chain, wallet.form, visit.quotes, { visit.confirm() }, { true }, { true }, slip, send, {})
             }
             is PayingDeviceWallet -> when (visit.at) {
                 SendPage.Send -> HardwareSendScreen(wallet.chain, wallet.form, visit.quotes, { true }, review, {}, {}, {})
@@ -3777,6 +3977,13 @@ private const val START_LIST_BODY =
 
 /** What everything that cannot be saved or deleted says until the user starts a new list. */
 private const val START_LIST_FIRST = "เปิดรายการ Wallet เดิมไม่ได้อีกแล้ว · กด “เริ่มรายการใหม่” ในหน้า Wallet ของคุณ ก่อน"
+
+/** The App Lock step's line for a check that did not succeed. */
+private const val STEP_NOT_CHECKED =
+    "ยังตรวจสอบไม่สำเร็จในตอนนี้ · ลองอีกครั้ง หรือใช้ปุ่มด้านล่างเพื่อไปต่อได้ แอปจะขอยืนยันตัวตนก่อนส่งเงินด้วยกุญแจในเครื่องนี้ทุกครั้ง"
+
+/** The reason line of the owner sheet in front of a signature. */
+private const val SIGN_REASON = "ยืนยันการเซ็นส่งเงิน"
 
 /** The reason line of the owner sheet in front of the 24 words, which the system sheet shows. */
 private const val WORDS_REASON = "ยืนยันตัวตนเพื่อดู 24 คำ"

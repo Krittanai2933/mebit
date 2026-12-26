@@ -516,18 +516,18 @@ class BookAfterLockCycleTest {
     }
 
     @Test
-    fun appLockStaysAsTheUserLeftIt(): Unit = runBlocking {
+    fun appLockIsInForceAndItsStoredAnswerIsAsItWas(): Unit = runBlocking {
         for (copies in Copies.entries) for (appLock in listOf(null, false, true)) for (phoneKeys in listOf(0, 1)) {
             val case = "copies=$copies, appLock=$appLock, phoneKeys=$phoneKeys"
             val iphone = Iphone()
             val app = iphone.filled(phoneKeys, appLock)
-            val inForce = app.wallets.appLockInForce(app.book)
+            assertTrue(app.wallets.appLockInForce(app.book), case)
             iphone.passcodeCycled(copies)
             app.gateReturns()
-            assertEquals(inForce, app.wallets.appLockInForce(app.book), case)
+            assertTrue(app.wallets.appLockInForce(app.book), case)
             val later = iphone.phone.open()
             assertEquals(appLock, later.book.current.appLock, case)
-            assertEquals(inForce, later.wallets.appLockInForce(later.book), case)
+            assertTrue(later.wallets.appLockInForce(later.book), case)
         }
     }
 

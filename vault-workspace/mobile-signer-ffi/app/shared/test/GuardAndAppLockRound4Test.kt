@@ -30,9 +30,9 @@ private const val ON_PHONE_LINE = "กระเป๋านี้อยู่ใ
 /**
  * Round 4. A key whose record holds a pay-twice guard from a build before the guard file (flag 8) and does not install moves the guard
  * into the guard file at once, and while the file cannot take it that key is refused on import, so no wallet of it pays twice. Ten
- * places that never open keep their entries, so a start Stop never names a removed one. App Lock, in the book as on, off or unset, is
- * in force by [Wallets.appLockInForce]: the book's value once it holds one, else any listed key's flag, and always while the book cannot
- * be read. A key record keeps its flag and never turns back on an App Lock the book turned off.
+ * places that never open keep their entries, so a start Stop never names a removed one. App Lock is in force by [Wallets.appLockInForce]
+ * whatever the book's answer is, an earlier build's off too, and always while the book cannot be read. A key record keeps its flag, and
+ * the flag never rewrites the answer a book holds.
  */
 class GuardAndAppLockRound4Test {
     private val p1 = Place.FIRST
@@ -308,7 +308,7 @@ class GuardAndAppLockRound4Test {
         assertEquals(1, wallets.all.size, "the one entry the start named")
     }
 
-    // --- 3. App Lock in the book: on, off, or unset.
+    // --- 3. App Lock in the book: on, an earlier build's off, or unset.
 
     /** The rule the navigation host applies, run here on real books and records. */
     private fun inForce(book: SavedVaults, wallets: Wallets) = wallets.appLockInForce(book)
@@ -317,7 +317,7 @@ class GuardAndAppLockRound4Test {
     private fun recordSaysLock(p: Phone): Boolean = assertIs<UnlockResult.Opened>(SavedWallet(p.shelf.places.getValue(p1)).openNow()).record.appLockEnabled
 
     @Test
-    fun appLockTurnedOffStaysOffWhenTheFlagClearFailedAcrossRestarts() = runBlocking {
+    fun anOffStoredOverAFlagThatCouldNotBeClearedIsKeptAsItIsAndIsInForceAcrossRestarts() = runBlocking {
         val p = Phone()
         val w = words(3)
         p.goodRecord(p1, w, appLock = true)
@@ -330,16 +330,16 @@ class GuardAndAppLockRound4Test {
             assertEquals(true, book.current.appLock, "the book took App Lock from the record")
             assertTrue(recordSaysLock(p), "the record keeps its flag")
             assertTrue(inForce(book, wallets))
-            assertTrue(book.editSaved { it.copy(appLock = false) }, "the user turns App Lock off")
-            assertFalse(inForce(book, wallets), "off in the run that turned it off")
+            assertTrue(book.editSaved { it.copy(appLock = false) }, "an earlier build stores off")
+            assertTrue(inForce(book, wallets), "in force in that run")
         }
         repeat(3) {
             val (wallets, book) = p.launch()
             WalletGateState(wallets).unlock("t")
             book.sync()
             assertTrue(recordSaysLock(p), "restart ${it + 1}: the record still says on")
-            assertEquals(false, book.current.appLock, "restart ${it + 1}: the book keeps off")
-            assertFalse(inForce(book, wallets), "restart ${it + 1}: App Lock stays off")
+            assertEquals(false, book.current.appLock, "restart ${it + 1}: the record's flag does not rewrite the book's answer")
+            assertTrue(inForce(book, wallets), "restart ${it + 1}: and it turns nothing off")
         }
     }
 
@@ -380,7 +380,7 @@ class GuardAndAppLockRound4Test {
     }
 
     @Test
-    fun anUnsetBookWithAFlagThatCouldNotBeSavedIsOnAndAnUnsetBookWithNoFlagIsOff() = runBlocking {
+    fun anUnsetBookWithAFlagThatCouldNotBeSavedIsInForceAndAnUnsetBookWithNoFlagIsStillBeforeTheStep() = runBlocking {
         for (flagged in listOf(true, false)) {
             val p = Phone()
             val w = words(3)
@@ -438,7 +438,7 @@ class GuardAndAppLockRound4Test {
     }
 
     @Test
-    fun appLockTheUserNeverSetIsInForceWhileTheBookCannotBeReadAndOffOnceItCan() = runBlocking {
+    fun aFirstSetupBeforeItsStepIsInForceOnlyWhileTheBookCannotBeRead() = runBlocking {
         val failures = mutableListOf<String>()
         for ((name, damage) in damages) {
             val p = Phone()
@@ -447,41 +447,43 @@ class GuardAndAppLockRound4Test {
             p.seedBook(owner = fp(w), appLock = null)
             run {
                 val (wallets, book) = p.coldStart()
-                assertNull(book.current.appLock, "$name: the user never set App Lock")
-                assertFalse(inForce(book, wallets), "$name: off while the book reads fine and holds no value")
+                assertNull(book.current.appLock, "$name: the App Lock step was never passed")
+                assertFalse(inForce(book, wallets), "$name: not in force while the book reads fine and holds no answer")
             }
             val readable = p.storage.text
             damage(p, "1 0\n")
             val (wallets, book, gate) = p.coldStart()
             if (name != "Unavailable") assertTrue(book.health != VaultsHealth.Ok, "$name: the book is not read as Ok, health=${book.health}")
             if (!inForce(book, wallets)) failures += "$name (boot=${gate.boot::class.simpleName}, health=${book.health})"
-            // The book reads again (the damage goes away): App Lock is off again, since nobody ever turned it on.
+            // The book reads again (the damage goes away): the next launch is before the step again, where nothing may cover the words.
             p.storage.unreadable = false
             p.storage.text = readable
             val (later, laterBook) = p.coldStart()
-            assertFalse(inForce(laterBook, later), "$name: App Lock is not forced on for good by one bad read")
+            assertFalse(inForce(laterBook, later), "$name: one bad read does not put it in force for good")
         }
-        assertTrue(failures.isEmpty(), "App Lock the user never set is not in force while the book cannot be read: $failures")
+        assertTrue(failures.isEmpty(), "not in force while the book cannot be read: $failures")
     }
 
     @Test
-    fun appLockOffInTheBookStaysOffWithAnOldKeyFlagOnAcrossRestartsAndComesBackOnlyWhenTheBookCannotBeRead() = runBlocking {
-        val p = Phone()
-        val w = words(3)
-        p.goodRecord(p1, w, appLock = true)
-        p.seedBook(owner = fp(w), appLock = false)
-        repeat(3) {
+    fun anOffInTheBookIsInForceWithAndWithoutAnOldKeysFlagAcrossRestartsAndWhenTheBookCannotBeRead() = runBlocking {
+        for (flagged in listOf(true, false)) {
+            val p = Phone()
+            val w = words(3)
+            p.goodRecord(p1, w, appLock = flagged)
+            p.seedBook(owner = fp(w), appLock = false)
+            repeat(3) {
+                val (wallets, book) = p.coldStart()
+                assertEquals(flagged, recordSaysLock(p), "flagged=$flagged, restart ${it + 1}: the record is as it was")
+                assertEquals(false, book.current.appLock, "flagged=$flagged, restart ${it + 1}: the book holds off")
+                assertTrue(inForce(book, wallets), "flagged=$flagged, restart ${it + 1}: and it is in force")
+            }
+            p.storage.text = "garbage that is not a book"
             val (wallets, book) = p.coldStart()
-            assertTrue(recordSaysLock(p), "restart ${it + 1}: the old flag is still in the record")
-            assertEquals(false, book.current.appLock, "restart ${it + 1}: the book holds off")
-            assertFalse(inForce(book, wallets), "restart ${it + 1}: off wins over the record's flag")
+            assertTrue(inForce(book, wallets), "flagged=$flagged: the book cannot be read")
         }
-        p.storage.text = "garbage that is not a book"
-        val (wallets, book) = p.coldStart()
-        assertTrue(inForce(book, wallets), "the book cannot be read, so the off it held cannot be proven")
     }
 
-    /** A phone whose last phone key is deleted with a book saved. [appLock] is what the key's own first setup chose. */
+    /** A phone whose last phone key is deleted with a book saved. [appLock] is whether the key's record carries the flag. */
     private suspend fun Phone.lastKeyDeleted(appLock: Boolean) {
         val w = words(3)
         goodRecord(p1, w, appLock = appLock)
@@ -492,37 +494,39 @@ class GuardAndAppLockRound4Test {
     }
 
     @Test
-    fun aPhoneWithASavedBookAndNoPhoneKeyLeftHasAppLockInForceOnlyIfTheUserTurnedItOnAtEveryColdStart() = runBlocking {
-        for (turnedOn in listOf(false, true)) {
+    fun aPhoneWithASavedWalletAndNoPhoneKeyLeftHasAppLockInForceAtEveryColdStart() = runBlocking {
+        for (flagged in listOf(false, true)) {
             val p = Phone()
-            p.lastKeyDeleted(appLock = turnedOn)
+            p.lastKeyDeleted(appLock = flagged)
             val seen = mutableListOf<String>()
             repeat(4) {
                 val (wallets, book, gate) = p.coldStart()
-                assertIs<Boot.Open>(gate.boot, "turnedOn=$turnedOn, cold start ${it + 1}")
+                assertIs<Boot.Open>(gate.boot, "flagged=$flagged, cold start ${it + 1}")
                 assertEquals(0, wallets.listed.size, "no phone key")
                 assertEquals(1, book.current.singleSigs.size, "the wallet survived")
                 seen += "start ${it + 1}: judged=${book.judged} health=${book.health} book=${book.current.appLock} inForce=${inForce(book, wallets)}"
-                assertEquals(turnedOn, inForce(book, wallets), "turnedOn=$turnedOn, cold start ${it + 1}: App Lock follows what the user set, not forced on for good. $seen")
+                assertEquals(true.takeIf { flagged }, book.current.appLock, "flagged=$flagged, cold start ${it + 1}: the flag's answer outlived the key, or there was none")
+                assertTrue(inForce(book, wallets), "flagged=$flagged, cold start ${it + 1}. $seen")
             }
-            println("APPLOCK_ZERO_KEYS turnedOn=$turnedOn $seen")
+            println("APPLOCK_ZERO_KEYS flagged=$flagged $seen")
         }
     }
 
     @Test
-    fun appLockTheUserTurnedOffBeforeDeletingTheLastKeyStaysOffAfterIt() = runBlocking {
+    fun anOffStoredBeforeTheLastKeyWasDeletedIsInForceAfterIt() = runBlocking {
         val p = Phone()
         val w = words(3)
         p.goodRecord(p1, w, appLock = true)
         p.seedBook(owner = fp(w), singleSigs = listOf(sigOf(fp(w))))
         val (wallets, book) = p.coldStart()
         assertTrue(inForce(book, wallets))
-        assertTrue(book.editSaved { it.copy(appLock = false) }, "the user turns App Lock off")
+        assertTrue(book.editSaved { it.copy(appLock = false) }, "an earlier build stores off")
         assertEquals(KeyRemoval.Removed, wallets.removeKey(wallets.at(p1), book, ownerCheck = { true }))
-        assertFalse(inForce(book, wallets), "off in the run that deleted the key")
+        assertTrue(inForce(book, wallets), "in the run that deleted the key")
         repeat(3) {
             val (later, laterBook) = p.coldStart()
-            assertFalse(inForce(laterBook, later), "off at cold start ${it + 1} with no phone key")
+            assertEquals(false, laterBook.current.appLock)
+            assertTrue(inForce(laterBook, later), "at cold start ${it + 1} with no phone key")
         }
     }
 
