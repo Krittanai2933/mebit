@@ -68,6 +68,7 @@ import com.mebit.app.data.oneKeyPath
 import com.mebit.app.feature.onboarding.AddressTypeRows
 import com.mebit.app.feature.vault.Tick
 import com.mebit.app.ScanSettingsButton
+import com.mebit.app.keptFromAutofill
 import com.mebit.app.rememberBluetoothSettingsOpener
 import com.mebit.app.rememberTestMode
 import com.mebit.app.ui.components.IssueBanner
@@ -531,7 +532,10 @@ internal fun PairingCodeBlock(forgot: Boolean, code: String, onCode: (String) ->
     )
 }
 
-/** 2.3.4's warm field for the six digits the Safe 7 shows, its dashes until the first digit. Takes digits only, six at most. */
+/**
+ * 2.3.4's warm field for the six digits the Safe 7 shows, its dashes until the first digit. Takes digits only, six at most. The digits are
+ * for this one pairing, so it is kept from autofill, which would offer to save them as a password.
+ */
 @Composable
 private fun CodeField(code: String, onCode: (String) -> Unit) {
     val shape = RoundedCornerShape(14.dp)
@@ -542,7 +546,7 @@ private fun CodeField(code: String, onCode: (String) -> Unit) {
         singleLine = true,
         textStyle = style,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-        modifier = Modifier.fillMaxWidth().height(44.dp).clip(shape).background(MbWarmTint).border(1.5.dp, MbBtcOrange, shape).semantics { contentDescription = "รหัส 6 หลัก" }.testTag("hw_pairing_code"),
+        modifier = Modifier.fillMaxWidth().height(44.dp).clip(shape).background(MbWarmTint).border(1.5.dp, MbBtcOrange, shape).semantics { contentDescription = "รหัส 6 หลัก" }.testTag("hw_pairing_code").keptFromAutofill(),
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (code.isEmpty()) Text("_  _  _  _  _  _", style = style.copy(letterSpacing = 0.sp))

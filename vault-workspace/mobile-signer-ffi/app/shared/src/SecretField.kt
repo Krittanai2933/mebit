@@ -84,5 +84,8 @@ private fun secretOptions(type: KeyboardType, imeAction: ImeAction) = KeyboardOp
     imeAction = imeAction,
 )
 
-// Compose reports every text field to Android's autofill, which offers to save one drawn as dots as a password.
-private fun Modifier.keptFromAutofill(): Modifier = semantics { contentDataType = ContentDataType.None }
+/**
+ * Keeps a text field from Android's autofill. Compose reports every text field to it, and one drawn as dots or with a password keyboard
+ * type as a password, which it then offers to save.
+ */
+internal fun Modifier.keptFromAutofill(): Modifier = semantics { contentDataType = ContentDataType.None }
