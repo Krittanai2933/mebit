@@ -66,6 +66,9 @@ sealed interface Posted {
 
     /** The form no longer holds the payment, because a read of the chain found it out. Nothing was posted. */
     data object Gone : Posted
+
+    /** An earlier payment that the user cleared may be out, and [line] says what is missing before a new one may go. Nothing was posted. */
+    data class Stopped(val line: String) : Posted
 }
 
 /**
@@ -87,6 +90,7 @@ internal fun postWithGuard(
         Claim.Damaged -> return Posted.Damaged
         Claim.NotSaved -> return Posted.NotSaved
         Claim.Gone -> return Posted.Gone
+        Claim.Unasked -> return Posted.Stopped(EARLIER_NOT_ASKED)
     }
     try {
         postHex(network, hex, send.txid)
@@ -145,6 +149,7 @@ internal fun postedLine(posted: Posted): String? = when (posted) {
     is Posted.Refused -> sendErrorThai(posted.message)
     is Posted.Taken, Posted.Damaged -> EARLIER_UNSETTLED
     Posted.NotSaved -> GUARD_NOT_SAVED
+    is Posted.Stopped -> posted.line
 }
 
 /** Posts [hex], whose txid is [txid], again, the bytes a guard keeps, and says how it ended. */

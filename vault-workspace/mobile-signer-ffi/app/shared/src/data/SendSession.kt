@@ -129,6 +129,12 @@ fun scanErrorThai(scan: HotScan): String? = ABNORMAL_HISTORY.takeIf { scan == Ho
 /** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.post], the same of a [DescribedWallet], and a several-key wallet's [VaultSend] while an earlier payment may be out. */
 internal const val EARLIER_UNSETTLED = "การส่งครั้งก่อนยังยืนยันไม่ได้ จึงยังส่งใหม่ไม่ได้"
 
+/** Nobody knows whether an earlier payment is out, because no node could say: at the user's clear ([ClearAnswer.NotAsked]) and before a new post, for one that was cleared. Draft copy awaiting design review (open item 119). */
+internal const val EARLIER_NOT_ASKED = "ยังถามโหนดไม่ได้ว่ารายการเดิมออกไปแล้วหรือยัง จึงยังส่งใหม่ไม่ได้ ลองอีกครั้ง หรือเปลี่ยนโหนดในหน้าตั้งค่า"
+
+/** A node knows an earlier payment that only a block settles: at the user's clear ([ClearAnswer.Waits]) and before a new post. Draft copy awaiting design review (open item 119). */
+internal const val EARLIER_WAITS = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้"
+
 /** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.prepareReplacement], and a [DescribedWallet]'s draft, for a real key whose balance is not known. */
 internal const val BALANCE_UNKNOWN = "ยังดึงยอดคงเหลือไม่ได้ จึงยังส่งไม่ได้"
 

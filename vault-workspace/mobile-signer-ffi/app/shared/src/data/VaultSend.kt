@@ -333,6 +333,7 @@ class VaultSend internal constructor(
                 Claim.Damaged -> return@synchronized stopped(DamagedGuard, EARLIER_UNSETTLED)
                 Claim.NotSaved -> return@synchronized fail(GUARD_NOT_SAVED)
                 Claim.Gone -> return@synchronized false
+                Claim.Unasked -> return@synchronized fail(EARLIER_NOT_ASKED)
             }
             // A read can find the payment while its answer is written down. It is out then, whatever the answer was.
             out || guards.isFound(pending) && out(held, pending)

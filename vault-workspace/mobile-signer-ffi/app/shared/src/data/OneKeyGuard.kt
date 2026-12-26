@@ -10,8 +10,8 @@ import com.mebit.ffi.signer.HotTxDetail
 internal interface KeyGuards {
     fun of(fingerprint: String): Unsettled?
 
-    /** Drops [guard] while it is still kept. False when it may still be on the phone. */
-    fun settle(fingerprint: String, guard: Unsettled): Boolean
+    /** Drops [guard] while it is still kept, and with [notKnown], the user's clear, remembers it ([PendingPayments.unseen]). False when it may still be on the phone. */
+    fun settle(fingerprint: String, guard: Unsettled, notKnown: NotKnown? = null): Boolean
 }
 
 /**

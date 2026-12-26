@@ -199,10 +199,10 @@ class Wallets internal constructor(
             return payments.of(fingerprint) ?: held
         }
 
-        override fun settle(fingerprint: String, guard: Unsettled): Boolean {
-            session(fingerprint)?.let { return it.clearUnconfirmedSend(guard) }
+        override fun settle(fingerprint: String, guard: Unsettled, notKnown: NotKnown?): Boolean {
+            session(fingerprint)?.let { return it.clearUnconfirmedSend(guard, notKnown) }
             if (guard is UnconfirmedSend && heldBackGuard(fingerprint)?.txid == guard.txid) return false
-            return payments.settle(fingerprint, guard)
+            return payments.settle(fingerprint, guard, notKnown)
         }
     }
 

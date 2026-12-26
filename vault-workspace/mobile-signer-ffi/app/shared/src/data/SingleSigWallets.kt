@@ -246,7 +246,8 @@ class PhoneSingleSigChain internal constructor(
     private val keyGuards = object : KeyGuards {
         override fun of(fingerprint: String): Unsettled? = keySession?.unconfirmedSend() ?: payments.of(fingerprint)
 
-        override fun settle(fingerprint: String, guard: Unsettled): Boolean = keySession?.clearUnconfirmedSend(guard) ?: payments.settle(fingerprint, guard)
+        override fun settle(fingerprint: String, guard: Unsettled, notKnown: NotKnown?): Boolean =
+            keySession?.clearUnconfirmedSend(guard, notKnown) ?: payments.settle(fingerprint, guard, notKnown)
     }
     private val guards = OneKeyGuard(payments, keyGuards, wallet.guardKey, wallet.fingerprint)
 
