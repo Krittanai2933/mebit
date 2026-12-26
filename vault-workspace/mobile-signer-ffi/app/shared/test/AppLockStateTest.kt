@@ -50,7 +50,7 @@ class AppLockStateTest {
     }
 
     @Test
-    fun aLockThatIsOffNeverLocks() {
+    fun aLockThatIsNotInForceNeverLocks() {
         state.onBackground()
         clock += 3600.seconds
         state.onForeground(enabled = false)
@@ -94,24 +94,22 @@ class AppLockStateTest {
     }
 
     @Test
-    fun signingNeedsAMatchOnlyWhenTheLockIsOn() = runBlocking {
-        val off = Scan(BiometricResult.Failed)
-        assertTrue(state.confirm(off, enabled = false, reason = "r"))
-        assertEquals(0, off.asked)
-
-        assertTrue(state.confirm(Scan(BiometricResult.Success), enabled = true, reason = "r"))
+    fun signingAsksEveryTimeAndNeedsAMatchEachTime() = runBlocking {
+        val match = Scan(BiometricResult.Success)
+        repeat(3) { assertTrue(state.confirm(match, reason = "r")) }
+        assertEquals(List(3) { "r" to true }, match.prompts, "each payment is asked for, and the phone's passcode counts")
         for (result in listOf(BiometricResult.Failed, BiometricResult.Cancelled, BiometricResult.LockedOut, BiometricResult.Unavailable("x"))) {
-            assertFalse(state.confirm(Scan(result), enabled = true, reason = "r"), "must fail closed on $result")
+            val scan = Scan(result)
+            assertFalse(state.confirm(scan, reason = "r"), "must fail closed on $result")
+            assertEquals(1, scan.asked, "$result")
         }
     }
 
     @Test
-    fun aPhoneWithNoLockSignsNothingWithAppLockOnOrOff() = runBlocking {
-        for (enabled in listOf(false, true)) {
-            val noLock = Scan(BiometricResult.Unavailable("NoScreenLock"), lock = false)
-            assertFalse(state.confirm(noLock, enabled = enabled, reason = "r"), "App Lock enabled=$enabled")
-            assertEquals(1, noLock.asked, "asked even with App Lock off, enabled=$enabled")
-        }
+    fun aPhoneWithNoLockIsAskedAndSignsNothing() = runBlocking {
+        val noLock = Scan(BiometricResult.Unavailable("NoScreenLock"), lock = false)
+        assertFalse(state.confirm(noLock, reason = "r"))
+        assertEquals(1, noLock.asked)
     }
 
     @Test

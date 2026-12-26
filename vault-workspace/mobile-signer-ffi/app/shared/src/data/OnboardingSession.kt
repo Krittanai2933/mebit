@@ -33,7 +33,7 @@ enum class SaveState { NotSaved, Staged, Saved }
  * [onPhone] says whether another wallet on the phone holds a fingerprint. [onTestnet] says whether a testnet wallet of this phone does, asked on mainnet only. [hardwareWith] names the Jade or Trezor
  * wallet with a fingerprint in an address type, whose addresses a phone wallet of that key and type would share, or gives null.
  * [heldBack] gives an older guard of a fingerprint that a record which did not install holds and the guard file could not take yet.
- * [givenName] is the name the user gave the key of [place], whichever key that was.
+ * [givenName] is the name the user gave the key of [place], whichever key that was. [onSetupEnd] hears that this key's setup ended.
  */
 class OnboardingSession(
     private val wallet: SavedWallet? = null,
@@ -48,6 +48,7 @@ class OnboardingSession(
     private val hardwareWith: (fingerprint: String, type: AddressType) -> String? = { _, _ -> null },
     private val heldBack: (String) -> UnconfirmedSend? = { null },
     private val givenName: () -> PhoneKeyName? = { null },
+    private val onSetupEnd: () -> Unit = {},
 ) {
     val walletName: String get() = place.walletName
 
@@ -77,8 +78,9 @@ class OnboardingSession(
     var imported: Boolean by mutableStateOf(false)
         private set
     /**
-     * App Lock was turned on in this key's first setup. The book is App Lock's home and overrides this once it holds a value
-     * ([Wallets.appLockInForce]); the flag keeps App Lock on until the book holds it. A key added later never carries it.
+     * The owner passed the App Lock step of this key's first setup. The book is App Lock's home, but this flag alone also says that first
+     * setup is past that step ([Wallets.appLockAnswered]) and keeps App Lock in force ([Wallets.appLockInForce]), as while the book could
+     * not be saved. A key added later never carries it.
      */
     var appLockEnabled: Boolean by mutableStateOf(false)
         private set
@@ -278,6 +280,7 @@ class OnboardingSession(
     fun endFirstSetup() {
         inFirstSetup = false
         lastError = null
+        onSetupEnd()
     }
 
     /**
@@ -319,8 +322,8 @@ class OnboardingSession(
      * already expects) and compares it with this session's key, so a store that cannot open its own copy shows up now,
      * while the user can still write the words down, not at the next cold start. The words and the passphrase are
      * compared as well as the check value, because a copy whose passphrase was damaged after the write still carries
-     * the right check value and would pass, then fail to open at the next cold start. The caller marks the lock on
-     * when this returns Verified. A mismatch marks the wallet not saved and keeps the key in memory. A phone that could
+     * the right check value and would pass, then fail to open at the next cold start. The caller marks the key's record
+     * ([markAppLockEnabled]) when this returns Verified. A mismatch marks the wallet not saved and keeps the key in memory. A phone that could
      * not save reports why, and the screen keeps today's Biometrics scan.
      * A copy that cannot be proved yet answers TryLater and stays this wallet's ([holdsCopy]): a save still owed after the flush, which
      * reads nothing, because the copy on the phone may be sealed to a key the store has replaced since, and a copy whose key is gone,
@@ -397,6 +400,10 @@ class OnboardingSession(
         persist()
     }
 
+    /**
+     * Only for an owner the App Lock step verified. With none, only the book takes the answer: this saves the record too, and after a
+     * read-back that gave the copy up that save would be a new copy nobody read back.
+     */
     fun markAppLockEnabled() {
         appLockEnabled = true
         persist()
