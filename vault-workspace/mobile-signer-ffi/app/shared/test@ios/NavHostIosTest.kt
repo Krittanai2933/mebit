@@ -36,6 +36,7 @@ import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.plainText
 import com.mebit.app.toNSData
+import com.mebit.app.useNoNode
 import com.mebit.app.Why
 import com.mebit.app.data.ASKS_NO_NODE
 import com.mebit.app.data.CANCEL_TX
@@ -1266,7 +1267,7 @@ class NavHostIosTest {
                     }
                 }
             } finally {
-                chainUseNode(NodeChoice.Auto, KeyNetwork.TEST)
+                useNoNode()
             }
         }
     }

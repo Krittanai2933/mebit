@@ -119,6 +119,8 @@ internal class NamedApp(private val phone: NamedPhone) {
             post(txid)
         },
         lastReceive = { _, _ -> "tb1qoffline" },
+        feeTiers = { error("no network") },
+        balance = { _, _ -> error("no network") },
         findTx = { n, txid -> node(n, txid) },
     )
 
@@ -134,6 +136,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         bookKeyName = { book.current.phoneKeyNames[it] },
         bookAnswersAppLock = { book.answersAppLock() },
         probeBook = phone.book::probe,
+        vaultCore = core,
     )
     val book: SavedVaults = SavedVaults(phone.book, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = ::fakeMultisigAddress, describe = ::fakeDescribe)
     val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = phone.pairings, openLink = { device })
