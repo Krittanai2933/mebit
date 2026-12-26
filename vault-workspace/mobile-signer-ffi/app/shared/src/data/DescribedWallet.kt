@@ -70,6 +70,7 @@ interface HomeSource {
      * The last payment of this wallet that this run knows went out, with what was signed: its post or its fee bump was answered so, or a read of
      * the chain or the user's clear found it and its form lost it. Never a cancel. Null before the first one, and after a fee bump of a payment
      * that an earlier run posted, because this run does not know its address. It can change while a slip is open, so a slip keeps its own.
+     * Wallets of one key share what this run posted, so one that was found can be another wallet's payment, and a page asks too whether it signed it.
      */
     val lastSent: PostedPayment?
 

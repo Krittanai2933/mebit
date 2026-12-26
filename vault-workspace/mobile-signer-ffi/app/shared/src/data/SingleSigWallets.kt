@@ -630,8 +630,8 @@ class PhoneSingleSigChain internal constructor(
     }
 
     /**
-     * A read of the chain or the user's clear found [payment] out, which [post] sent, and [formLost] says that its form lost it in this step
-     * ([PostedSend.onFound]). So a page that sees it gone from the form sees it in [lastSent] too.
+     * A read of the chain or the user's clear found [payment] out, which this wallet or another of its key posted, and [formLost] says that its
+     * form lost it in this step ([PostedSend.onFound]). So a page that sees it gone from the form sees it in [lastSent] too.
      */
     private fun found(payment: PostedPayment, formLost: Boolean) {
         if (formLost && !payment.cancelled) lastSent = payment

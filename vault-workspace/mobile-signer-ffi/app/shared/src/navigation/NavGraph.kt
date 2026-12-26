@@ -1594,8 +1594,8 @@ internal fun MebitNavHost(
     }
 
     if (appLock.locked) {
-        // Composed after the screens, so this SystemBack wins over their arrows' and Back sends the app to the background: the lock
-        // stays and no screen under it pops.
+        // The lock covers the screens, so their own SystemBack is off and Back sends the app to the background: the lock stays and no
+        // screen under it pops.
         SystemBack(rememberLeaveApp())
         Box(
             modifier = Modifier

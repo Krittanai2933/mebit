@@ -54,9 +54,10 @@ private val PaymentScreens = mapOf(
 )
 
 /**
- * Pure. The [slip] 4.6 of the phone or hardware wallet on top of [stack], once its payment [sent] is out. The payment's screens leave, so Back
- * from the slip lands where the payment began, Home or a chooser, and never on a screen that could sign the same payment again. The slip keeps
- * [sent] with its place on the stack, so nothing that happens later can change what it shows, and one already open is not opened again.
+ * Pure. The [slip] 4.6 of the phone or hardware wallet on top of [stack], once its payment [sent] is out. The payment's screens leave, so under
+ * the slip is where the payment began, Home or a chooser, and never a screen that could sign the same payment again. The slip itself leads to
+ * the wallet's Home ([stackAfterSlipHome]). It keeps [sent] with its place on the stack, so nothing that happens later can change what it
+ * shows, and one already open is not opened again.
  */
 internal fun stackAfterSent(stack: List<Stop>, slip: MovieRoute, sent: PostedPayment): List<Stop> =
     stackAfterOpen(stackBeforePayment(stack, slip), stopFor(stack.last(), slip).copy(sent = sent))
@@ -75,7 +76,7 @@ internal fun stackBehindSign(stack: List<Stop>, drafted: Boolean): List<Stop> = 
     else -> stack.dropLast(1)
 }
 
-/** Pure. The slip's way to its wallet's [home]: Back when that Home is right under it, else that Home on top. */
+/** Pure. Where กลับหน้าหลัก and the system Back lead from the slip of a one-key wallet: down to that wallet's [home] when it is right under it, else that Home on top. */
 internal fun stackAfterSlipHome(stack: List<Stop>, home: MovieRoute): List<Stop> {
     val stop = stopFor(stack.last(), home)
     return if (stack.getOrNull(stack.lastIndex - 1) == stop) stack.dropLast(1) else stackAfterOpen(stack, stop)

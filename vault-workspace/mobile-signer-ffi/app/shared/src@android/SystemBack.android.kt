@@ -5,10 +5,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import com.mebit.app.ui.components.LocalCovered
 
 @Composable
 actual fun SystemBack(onBack: () -> Unit) {
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = !LocalCovered.current, onBack = onBack)
 }
 
 @Composable

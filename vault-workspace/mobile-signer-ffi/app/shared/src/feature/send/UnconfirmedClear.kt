@@ -493,10 +493,10 @@ internal fun PaymentFoundNote(found: PostedPayment) {
 
 /**
  * Opens the slip of a payment of unknown outcome, once, when a read of the chain or the user's clear found it out: a one-key page that posts then
- * goes where a post that is out goes ([open]). [draft] must have lost it, as the payment that [wallet] posted ([HomeSource.lastSent]), so a found
- * cancel, an earlier payment that stopped a new one, and a payment of another wallet of the key open nothing. [signedHere] says of a txid whether
- * this visit of the page signed it. The page waits, with [PaymentFoundNote], while [running] says that it signs or posts something, and while any
- * guard is left, because another payment may be out then.
+ * goes where a post that is out goes ([open]). [draft] must have lost it, and it must be the last payment of [wallet] ([HomeSource.lastSent]), so
+ * a found cancel and an earlier payment that stopped a new one open nothing. [signedHere] says of a txid whether this visit of the page signed
+ * it, so a payment of another wallet of the key opens nothing either. The page waits, with [PaymentFoundNote], while [running] says that it signs
+ * or posts something, and while any guard is left, because another payment may be out then.
  */
 @Composable
 internal fun SlipOnceFound(wallet: HomeSource, draft: SendDraft, running: Boolean, signedHere: (txid: String) -> Boolean, open: (PostedPayment) -> Unit) {
