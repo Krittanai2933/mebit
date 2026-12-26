@@ -275,6 +275,19 @@ class AppLockAlwaysOnTest {
         }
     }
 
+    /** The step writes the owner's match into the key's record first, then its answer into the book, and only then ends the setup. */
+    @Test
+    fun theOwnersMatchAtTheStepIsInForceBeforeTheBookHoldsItsAnswer(): Unit = runBlocking {
+        Phone().open().run {
+            session.generateThisDevice()
+            book.sync()
+            assertNotInForce("the App Lock step before the match")
+            session.markAppLockEnabled()
+            assertNull(book.current.appLock, "the book holds no answer yet")
+            assertInForce("the owner matched")
+        }
+    }
+
     @Test
     fun aBookThatCannotBeJudgedIsInForceWithAndWithoutAPhoneKey(): Unit = runBlocking {
         val spoils = listOf<Pair<String, (FakeVaultsStorage) -> Unit>>(
