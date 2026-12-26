@@ -5,11 +5,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +55,7 @@ data class ChoiceCard(val name: String, val detail: String, val balance: String)
 
 /**
  * Penpot 4.7: the wallets to pick from, as Home's Wallet list draws them, and a tap opens that wallet's Receive (4.9, 4.7.1). The bar's
- * orange button opens it.
+ * orange button opens it. [line] takes the place of the count and the cards while the wallets cannot be read, so no count says there are none.
  */
 @Composable
 fun ChooseWalletScreen(
@@ -62,6 +64,7 @@ fun ChooseWalletScreen(
     onChoose: (WalletChoice) -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
+    line: String? = null,
 ) {
     MebitScreen(
         eyebrow = "รับ / ส่ง · เลือกกระเป๋า",
@@ -70,6 +73,10 @@ fun ChooseWalletScreen(
         onOpenCatalog = onOpenCatalog,
         tag = "screen_wallets/choose-receive",
     ) {
+        if (line != null) {
+            Text(line, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, modifier = Modifier.testTag("choose_wallet_line"))
+            return@MebitScreen
+        }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("กระเป๋าของคุณ", color = ChooserMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             Text("${choices.size} ใบ", color = ChooserMuted, fontSize = 13.sp)

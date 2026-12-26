@@ -9,12 +9,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import com.mebit.app.BiometricResult
 import com.mebit.app.Biometrics
@@ -70,10 +74,12 @@ import com.mebit.app.data.WalletMode
 import com.mebit.app.data.awaitSoon
 import com.mebit.app.data.phoneWallet
 import com.mebit.app.data.VaultSend
+import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.Wallets
 import com.mebit.app.data.keySigners
 import com.mebit.app.data.vaultGuardKey
 import com.mebit.app.feature.keys.HardwareWalletScreen
+import com.mebit.app.feature.keys.VerifyKeyScreen
 import com.mebit.app.feature.onboarding.AddressTypeScreen
 import com.mebit.app.feature.send.CollectSignaturesScreen
 import com.mebit.app.feature.send.HardwareReviewScreen
@@ -85,6 +91,7 @@ import com.mebit.app.feature.send.S5ReviewSignScreen
 import com.mebit.app.feature.send.SignOnDeviceScreen
 import com.mebit.app.feature.send.VaultReviewScreen
 import com.mebit.app.feature.send.VaultSendScreen
+import com.mebit.app.ui.theme.MebitTheme
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.BleException
 import com.mebit.ffi.signer.FoundWallet
@@ -201,7 +208,7 @@ class NavHostIosTest {
     }
 
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(height: Int = 1_400, width: Int = 393, fontScale: Float = 1f, content: @Composable () -> Unit) {
+    private class Screen(private val height: Int = 1_400, width: Int = 393, fontScale: Float = 1f, content: @Composable () -> Unit) {
         constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, content = {
             MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
         })
@@ -264,6 +271,47 @@ class NavHostIosTest {
         /** Whether all of the element that says [text] is in view. */
         fun textInView(text: String): Boolean =
             nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }.run { boundsInRoot.height >= size.height - 1 && size.height > 0 }
+
+        /** Whether all of [text] is on the screen. */
+        fun drawnWhole(text: String): Boolean = notCut(text) && onScreen(said(text))
+
+        /** Whether the last line of [text] is on the screen, though its first may be scrolled out. */
+        fun endsOnScreen(text: String): Boolean = notCut(text) && said(text).run { positionInWindow.y + size.height } in 0f..height.toFloat()
+
+        /** A text that takes all the height it was given may have lost its last lines. */
+        private fun notCut(text: String): Boolean {
+            val layout = mutableListOf<TextLayoutResult>()
+            assertNotNull(said(text).config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action, "$text is a text").invoke(layout)
+            return layout.single().run { size.height < layoutInput.constraints.maxHeight }
+        }
+
+        private fun said(text: String): SemanticsNode = nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }
+
+        /** Whether [tag]'s button is on the screen in its full height. */
+        fun wholeButton(tag: String): Boolean = node(tag).run { size.height == 54 && onScreen(this) }
+
+        private fun onScreen(node: SemanticsNode): Boolean = node.boundsInWindow.let { it.height >= node.size.height - 1 && it.top >= 0 && it.bottom <= height }
+
+        /** A finger that lands on [text], flicks down by [by], or up when that is negative, and lifts. */
+        suspend fun swipe(text: String, by: Float) = finger(said(text).boundsInWindow.center, by)
+
+        /** A finger's tap on [tag], which needs a button that has a size and is in view, as [tap] does not. */
+        suspend fun press(tag: String) = finger(node(tag).boundsInWindow.center, 0f)
+
+        /** The events are 16 ms apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
+        private suspend fun finger(from: Offset, by: Float) {
+            val began = frames.elapsedNow().inWholeMilliseconds
+            fun send(type: PointerEventType, step: Int) =
+                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + 16 * step, type = PointerType.Touch)
+            send(PointerEventType.Press, 0)
+            frame()
+            for (step in 1..10) {
+                send(PointerEventType.Move, step)
+                frame()
+            }
+            send(PointerEventType.Release, 10)
+            rest()
+        }
 
         fun top(tag: String): Float = node(tag).boundsInRoot.top
 
@@ -2429,6 +2477,341 @@ class NavHostIosTest {
         }
     }
 
+    /**
+     * GitHub issue #166. A phone whose list held a one-key wallet, a Jade and App Lock's answer, at its next launch: the phone key opens,
+     * and the list never will. The route is the one that launch opens at.
+     */
+    private suspend fun phoneWithAnOldListThatNeverOpens(): Pair<MovieRoute, Phone> {
+        val phone = phoneWithAKeyAndNoWallet()
+        phone.book.edit { it.copy(keys = listOf(JADE), singleSigs = listOf(walletOf("sig_1", phone.wallets.at(Place.FIRST).session)), lastSingleSigNumber = 1, appLock = true) }
+        assertEquals(VaultsHealth.Ok, phone.book.health)
+        phone.storage.dead = true
+        return phone.relaunch()
+    }
+
+    /** The Wallet list of [phone], once it says that its old list never opens. */
+    private suspend fun walletListOf(phone: Phone, owner: Biometrics = OwnerCheck(), height: Int = 1_400): Screen =
+        Screen(phone, Stop(MovieRoute.VaultList, Place.FIRST), owner, height).apply {
+            until("cta_start_list")
+            settle()
+        }
+
+    private suspend fun Screen.startNewList() {
+        tap("cta_start_list")
+        tap("cta_start_list_confirm")
+        settle()
+    }
+
+    /** What the Wallet list shows of an old list that never opens, by tag. */
+    private fun Screen.saysOfTheOldList(): List<String> = tags().filter { it in setOf("vaults_notice", "cta_start_list", "remove_failed", "dialog_start_list", "vaults_empty") }
+
+    @Test
+    fun aListThatNeverOpensSaysSoAtTheStartAndOffersANewOneInTheApprovedWords(): Unit = runBlocking {
+        val (route, phone) = phoneWithAnOldListThatNeverOpens()
+        assertEquals(MovieRoute.VaultList, route)
+        Screen(phone, Stop(route, Place.FIRST)).run {
+            until("cta_start_list")
+            settle()
+            assertEquals(listOf("vaults_notice", "cta_start_list"), saysOfTheOldList(), "and never that there is no Wallet")
+            assertEquals("ระบบล็อกของเครื่องเปิดรายการ Wallet เดิมไม่ได้อีกแล้ว กุญแจในเครื่องยังใช้ได้ และเหรียญไม่ได้ย้ายไปไหน", text("vaults_notice"))
+            assertEquals(listOf("เริ่มรายการใหม่"), spoken("cta_start_list"))
+            tap("cta_start_list")
+            until("dialog_start_list")
+            settle()
+            for (line in listOf(START_LIST_TITLE, START_LIST_BODY)) assertEquals(1, texts().count { it == line }, "$line in ${texts()}")
+            assertEquals(listOf("เริ่มรายการใหม่"), spoken("cta_start_list_confirm"))
+            assertEquals(listOf("ยกเลิก"), spoken("cta_start_list_cancel"))
+            close()
+        }
+    }
+
+    @Test
+    fun nothingIsDroppedBeforeTheConfirmAndTheOwnerCheckAndALaterTryClearsTheLineOfAFailedOne(): Unit = runBlocking {
+        val (_, phone) = phoneWithAnOldListThatNeverOpens()
+        val old = phone.storage.text
+        val owner = OwnerCheck()
+        walletListOf(phone, owner).run {
+            tap("cta_start_list")
+            tap("cta_start_list_cancel")
+            settle()
+            assertEquals(listOf("vaults_notice", "cta_start_list"), saysOfTheOldList(), "ยกเลิก closes the sheet")
+            assertEquals(emptyList(), owner.asked, "and asks nothing")
+
+            phone.storage.failDelete = true
+            for ((answer, line) in listOf(
+                BiometricResult.Failed to "ยืนยันตัวตนไม่สำเร็จ · ยังไม่ได้เริ่มรายการใหม่",
+                BiometricResult.Cancelled to null,
+                BiometricResult.LockedOut to "ยืนยันตัวตนไม่สำเร็จ · ยังไม่ได้เริ่มรายการใหม่",
+                BiometricResult.Success to "เริ่มรายการใหม่ไม่สำเร็จ ลองอีกครั้ง",
+            )) {
+                owner.asked.clear()
+                owner.answer = answer
+                startNewList()
+                assertEquals(listOf("เริ่มรายการ Wallet ใหม่"), owner.asked, "$answer: the owner sheet's reason")
+                assertEquals(listOfNotNull("vaults_notice", "cta_start_list", "remove_failed".takeIf { line != null }), saysOfTheOldList(), "$answer")
+                if (line != null) assertEquals(line, text("remove_failed"), "$answer")
+                assertEquals(old, phone.storage.text, "$answer: the old list stays")
+                assertEquals(0, phone.storage.deletes, "$answer")
+            }
+
+            phone.storage.failDelete = false
+            startNewList()
+            assertEquals(listOf("vaults_empty"), saysOfTheOldList(), "the new list is empty, and nothing speaks of the old one")
+            close()
+        }
+        assertEquals(1, phone.storage.deletes)
+        assertEquals(listOf(PUBLIC_FINGERPRINT), phone.relaunch().second.wallets.listed.map { it.session.fingerprint }, "the phone key stays")
+    }
+
+    @Test
+    fun quickTapsOnTheConfirmStartOneNewList(): Unit = runBlocking {
+        val (_, phone) = phoneWithAnOldListThatNeverOpens()
+        val owner = OwnerCheck().apply { hold = CompletableDeferred() }
+        walletListOf(phone, owner).run {
+            tap("cta_start_list")
+            doubleTap("cta_start_list_confirm")
+            settle()
+            startNewList() // the owner sheet is still up
+            assertEquals(1, owner.asked.size, "one owner sheet for every tap")
+            assertNotNull(owner.hold).complete(BiometricResult.Success)
+            until("vaults_empty")
+            settle()
+            assertEquals(listOf("vaults_empty"), saysOfTheOldList())
+            close()
+        }
+        assertEquals(1, phone.storage.deletes)
+        assertEquals(1, phone.storage.writes - 1, "one write after the old list's own")
+    }
+
+    @Test
+    fun aOneKeyWalletIsRefusedUntilTheNewListAndThenIsThereAtTheNextStart(): Unit = runBlocking {
+        val (_, phone) = phoneWithAnOldListThatNeverOpens()
+        suspend fun Screen.create() {
+            tap("cta_vaults_add")
+            tap("cta_add_new")
+            tap("policy_single")
+            tap("cta_policy_next")
+            tap("cta_choose_key_next")
+            tap("cta_single_sig_create")
+        }
+        walletListOf(phone).run {
+            tap("tab_receive_send")
+            until("choose_wallet_line")
+            settle()
+            assertEquals(START_LIST_FIRST, text("choose_wallet_line"))
+            assertFalse(texts().any { it.endsWith(" ใบ") }, "no count says that there are no wallets: ${texts()}")
+            tap("back")
+
+            create()
+            until("error")
+            settle()
+            assertEquals(START_LIST_FIRST, text("error"))
+            assertTrue("screen_vault/single-sig-address-type" in tags(), "and no page says that a wallet was made: ${tags()}")
+            repeat(3) { tap("back") }
+            until("cta_start_list")
+
+            startNewList()
+            create()
+            until("screen_vault/single-sig-created")
+            settle()
+            tap("cta_open_wallet")
+            until("card_spending_sig_1")
+            settle()
+            assertEquals(emptyList(), saysOfTheOldList())
+            tap("tab_receive_send")
+            until("choose_sig_sig_1")
+            settle()
+            assertFalse("choose_wallet_line" in tags())
+            tap("back")
+            tap("tab_keys")
+            until("screen_keys/keyring")
+            tap("tab_wallets")
+            until("card_spending_sig_1")
+            close()
+        }
+        val (route, next) = phone.relaunch()
+        assertEquals(MovieRoute.VaultList, route)
+        Screen(next, Stop(route, Place.FIRST)).run {
+            until("card_spending_sig_1")
+            settle()
+            assertEquals(emptyList(), saysOfTheOldList())
+            close()
+        }
+        assertTrue(next.wallets.appLockInForce(next.book), "App Lock is on in the new list")
+    }
+
+    @Test
+    fun aSeveralKeyWalletAndADeviceKeyAreRefusedWithTheWayOnAndNothingShowsAsSaved(): Unit = runBlocking {
+        val (_, phone) = phoneWithAnOldListThatNeverOpens()
+        phone.book.sync()
+        review(phone, otherPhones()).run {
+            tap("cta_create_vault")
+            settle()
+            assertTrue("screen_vault/review" in tags(), "Review stays open: ${tags()}")
+            assertEquals(START_LIST_FIRST, text("error"))
+            close()
+        }
+        assertEquals(emptyList(), phone.book.current.vaults)
+
+        val store = KeyringStore(book = phone.book, openLink = { FakeDeviceLink(fingerprint = "cccc3333") })
+        store.enrollHardware(JADE_FOUND)
+        var matched = 0
+        Screen { VerifyKeyScreen(store, onMatched = { matched++ }, onMismatch = {}, onReconnect = {}, onBack = {}, onOpenCatalog = {}) }.run {
+            tap("cta_verify_match")
+            until("error")
+            assertEquals(START_LIST_FIRST, text("error"))
+            assertEquals(0, matched, "Save Key stays open")
+
+            assertTrue(phone.book.startOver())
+            tap("cta_verify_match")
+            settle()
+            assertEquals(1, matched, "the same tap saves the key once the new list started")
+            close()
+        }
+        val saved = phone.relaunch().second.also { it.book.sync() }.book.current.keys
+        assertTrue(saved.any { it.fingerprint == "cccc3333" }, "$saved")
+    }
+
+    @Test
+    fun aPhoneKeysRenameAndDeleteAreRefusedWithTheWayOnAndWorkOnceTheNewListStarted(): Unit = runBlocking {
+        val (_, phone) = phoneWithAnOldListThatNeverOpens()
+        val id = assertNotNull(phone.wallets.listed.single().session.ownKey()).id
+        val owner = OwnerCheck()
+        suspend fun Screen.rename() {
+            tap("cta_more_$id")
+            tap("menu_rename_$id")
+            type("rename_field", "กุญแจแม่")
+            tap("cta_rename_save")
+            settle()
+        }
+        suspend fun Screen.delete() {
+            tap("cta_more_$id")
+            tap("menu_delete_$id")
+            tap("cta_delete_key_confirm")
+            settle()
+        }
+        walletListOf(phone, owner).run {
+            tap("tab_keys")
+            until("screen_keys/keyring")
+            rename()
+            assertEquals(START_LIST_FIRST, text("rename_error"))
+            tap("cta_rename_cancel")
+            settle()
+            assertTrue("มือถือของฉัน" in texts() && "กุญแจแม่" !in texts(), "the old name stays: ${texts()}")
+            delete()
+            assertEquals(START_LIST_FIRST, text("delete_failed"))
+            assertEquals(emptyList(), owner.asked, "refused before the owner sheet")
+            assertTrue("key_$id" in tags(), "the key stays")
+
+            tap("tab_wallets")
+            startNewList()
+            tap("tab_keys")
+            until("screen_keys/keyring")
+            settle()
+            assertFalse("delete_failed" in tags(), "the refusal is gone")
+            rename()
+            assertFalse("sheet_rename" in tags(), "saved")
+            assertTrue("กุญแจแม่" in texts(), "${texts()}")
+            assertEquals("กุญแจแม่", phone.relaunch().second.also { it.book.sync() }.wallets.ownKeys().single().label, "at the next start")
+            delete()
+            assertFalse("key_$id" in tags(), "deleted: ${tags()}")
+            close()
+        }
+    }
+
+    @Test
+    fun aListThatIsDamagedNewerUnansweredUnsavedOrGoodOffersNoNewOne(): Unit = runBlocking {
+        val opens: Phone.() -> Unit = { storage.dead = false }
+        for ((case, spoil, health) in listOf<Triple<String, Phone.() -> Unit, VaultsHealth>>(
+            Triple("good", opens, VaultsHealth.Ok),
+            Triple("damaged", { storage.dead = false; storage.text = "not a book" }, VaultsHealth.Damaged),
+            Triple("a newer app's", { storage.dead = false; storage.text = "MV99\n" }, VaultsHealth.Newer),
+            Triple("not answered for now", { storage.cannotAnswer = Why.TryLater }, VaultsHealth.Ok),
+            Triple("not saved", { storage.dead = false; storage.failWrite = true; book.sync(); book.edit { it.copy(appLock = false) } }, VaultsHealth.SaveFailed),
+        )) {
+            val (_, phone) = phoneWithAnOldListThatNeverOpens()
+            phone.spoil()
+            Screen(phone, Stop(MovieRoute.VaultList, Place.FIRST)).run {
+                until("screen_vaults")
+                settle()
+                assertEquals(health, phone.book.health, case)
+                assertFalse("cta_start_list" in tags(), "$case: ${tags()}")
+                assertEquals(health != VaultsHealth.Ok, "vaults_notice" in tags(), case)
+                close()
+            }
+        }
+    }
+
+    /** The confirm of a new list, open on a phone whose page is [width] x [height] at [fontScale], in the app's own font and line heights. */
+    private suspend fun startListSheet(phone: Phone, owner: Biometrics, width: Int, height: Int, fontScale: Float, before: suspend Screen.() -> Unit = {}): Screen =
+        Screen(height = height, width = width, fontScale = fontScale) {
+            MebitTheme {
+                MebitNavHost(phone.wallets, Stop(MovieRoute.VaultList, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
+            }
+        }.apply {
+            until("cta_start_list")
+            settle()
+            before()
+            tap("cta_start_list")
+            until("cta_start_list_cancel")
+            rest()
+        }
+
+    @Test
+    fun onASmallPhoneWithLargeTextTheNoticeTheButtonAndTheSheetAreWhole(): Unit = runBlocking {
+        for (fontScale in listOf(1f, 1.3f, 2f)) {
+            val where = "at text x$fontScale"
+            startListSheet(phoneWithAnOldListThatNeverOpens().second, OwnerCheck(), width = 360, height = 568, fontScale) {
+                assertTrue(drawnWhole(text("vaults_notice")), "the notice $where")
+                if (fontScale > 1.3f) scroll(toEnd = true)
+                assertTrue(wholeButton("cta_start_list"), "the button $where")
+            }.run {
+                for (line in listOf(START_LIST_TITLE, START_LIST_BODY)) assertTrue(drawnWhole(line), "$line $where")
+                for (tag in listOf("cta_start_list_confirm", "cta_start_list_cancel")) assertTrue(wholeButton(tag), "$tag $where")
+                close()
+            }
+        }
+    }
+
+    // The largest text on the largest display size. The buttons come after the text, so a sheet cut at the page's end has none.
+    @Test
+    fun aConfirmSheetTallerThanThePageScrollsToItsButtonsAndItsConfirmWorks(): Unit = runBlocking {
+        val (_, phone) = phoneWithAnOldListThatNeverOpens()
+        startListSheet(phone, OwnerCheck(), width = 320, height = 497, fontScale = 2f).run {
+            assertTrue(drawnWhole(START_LIST_TITLE), "the sheet opens at its title")
+            swipe(START_LIST_BODY, by = -300f)
+            assertTrue(endsOnScreen(START_LIST_BODY), "the end of the text")
+            for (tag in listOf("cta_start_list_confirm", "cta_start_list_cancel")) assertTrue(wholeButton(tag), tag)
+            press("cta_start_list_confirm")
+            until("vaults_empty")
+            close()
+        }
+        assertEquals(1, phone.storage.deletes)
+    }
+
+    // A sheet that fits closes on a gentle flick. One that is taller than the page scrolls, and closes on a quick one.
+    @Test
+    fun aSwipeDownOnAConfirmSheetsTextClosesItAndStartsNothing(): Unit = runBlocking {
+        for ((case, width, height, fontScale, by) in listOf(
+            Flick("the sheet fits, 30 dp", 360, 568, 1f, by = 30f),
+            Flick("the sheet fits, 60 dp", 360, 568, 1f, by = 60f),
+            Flick("the sheet is taller than the page, at its top", 320, 497, 2f, by = 200f),
+        )) {
+            val (_, phone) = phoneWithAnOldListThatNeverOpens()
+            val owner = OwnerCheck()
+            startListSheet(phone, owner, width, height, fontScale).run {
+                // Now and then this host sees no speed at the lift and the sheet springs back, so the finger gets a few tries.
+                repeat(5) { if ("dialog_start_list" in tags()) swipe(START_LIST_TITLE, by) }
+                assertEquals(listOf("vaults_notice", "cta_start_list"), saysOfTheOldList(), case)
+                close()
+            }
+            assertEquals(emptyList(), owner.asked, case)
+            assertEquals(0, phone.storage.deletes, case)
+        }
+    }
+
+    private data class Flick(val case: String, val width: Int, val height: Int, val fontScale: Float, val by: Float)
+
     /** Two keys of other phones, real ones, because this host reads them with the real core. */
     private fun otherPhones(): List<SavedKey> = (1..2).map { n ->
         val key = generateSoftwareMultisigKey("", KeyNetwork.TEST, n.toUInt())
@@ -2549,6 +2932,14 @@ private val VAULT = CreatedVault(
     bsms = "BSMS 1.0\nwsh(sortedmulti(2,[aaaa0000/48'/1'/0'/2']tpubA,[bbbb0000/48'/1'/0'/2']tpubB,[cccc0000/48'/1'/0'/2']tpubC))\n/0/*,/1/*\ntb1qvaultreceive0",
     keyFingerprints = listOf("AAAA0000", "BBBB0000", "CCCC0000"),
 )
+
+/** The confirm of a new list, in the approved words. */
+private const val START_LIST_TITLE = "เริ่มรายการ Wallet ใหม่ไหม"
+private const val START_LIST_BODY =
+    "Wallet เดิมและกุญแจ Jade กับ Safe 7 ต้องเพิ่มกลับเอง · Wallet หลายกุญแจใช้ไฟล์ที่ส่งออกไว้ · Wallet กุญแจเดียวสร้างใหม่จากกุญแจเดิมได้ · กุญแจในเครื่องไม่ถูกลบ"
+
+/** What everything that cannot be saved or deleted says until the user starts a new list. */
+private const val START_LIST_FIRST = "เปิดรายการ Wallet เดิมไม่ได้อีกแล้ว · กด “เริ่มรายการใหม่” ในหน้า Wallet ของคุณ ก่อน"
 
 /** The reason line of the owner sheet in front of the 24 words, which the system sheet shows. */
 private const val WORDS_REASON = "ยืนยันตัวตนเพื่อดู 24 คำ"

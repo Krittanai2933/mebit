@@ -261,7 +261,8 @@ class KeystoreVaultsTest {
 
     private val jade = SavedKey("key_1_abcd0123", "กุญแจบ้าน", "abcd0123", "tpub-a", "m/48'/1'/0'/2'", KeySourceLabel.Jade, verified = true)
 
-    private fun openBook() = SavedVaults(store(), KeyNetwork.TEST, owners = { VaultOwners(listOf("0a1b2c3d"), everyPlaceOpened = true) }).apply { sync() }
+    private fun openBook(network: KeyNetwork = KeyNetwork.TEST) =
+        SavedVaults(store(network), network, owners = { VaultOwners(listOf("0a1b2c3d"), everyPlaceOpened = true) }).apply { sync() }
 
     /** GitHub issue #151 on Android, from the wallet list down to the file. */
     @Test
@@ -292,6 +293,48 @@ class KeystoreVaultsTest {
             keystore.every(state)
             book.sync()
             assertFalse(book.savePending, "$state")
+            assertContentEquals(bytes, file().readBytes(), "$state")
+        }
+        keystore.every(AesKey.Works)
+        assertEquals(listOf(jade), openBook().current.keys)
+    }
+
+    /** GitHub issue #166 from the wallet list down to the file. One lock removal kills both networks' keys, and each list is the user's to start over. */
+    @Test
+    fun aListStartedOverOnOneNetworkLeavesTheOthersOldListAlone() {
+        for (state in AesKey.entries.filter { it.gone }) for (network in KeyNetwork.entries) {
+            val case = "$state, $network"
+            val other = KeyNetwork.entries.single { it != network }
+            for (n in KeyNetwork.entries) openBook(n).edit { it.copy(appLock = false) }
+            keystore.every(state)
+            val files = KeyNetwork.entries.associateWith { file(it).readBytes() }
+
+            val book = openBook(network)
+            book.edit { it.copy(keys = listOf(jade)) }
+            book.sync()
+            assertEquals(VaultsHealth.KeyGone, book.health, case)
+            for ((n, bytes) in files) assertContentEquals(bytes, file(n).readBytes(), "$case: nothing is written before the user confirms")
+
+            assertTrue(book.startOver(), case)
+            val later = openBook(network)
+            assertEquals(VaultsHealth.Ok, later.health, case)
+            assertEquals(listOf(jade), later.current.keys, "$case: at the next start")
+            assertEquals(true, later.current.appLock, case)
+            assertContentEquals(files.getValue(other), file(other).readBytes(), "$case: the other network's list")
+            assertEquals(VaultsHealth.KeyGone, openBook(other).health, case)
+            for (n in KeyNetwork.entries) store(n).delete()
+        }
+    }
+
+    @Test
+    fun aListTheKeystoreCannotOpenNowIsNeverStartedOver() {
+        openBook().edit { it.copy(keys = listOf(jade)) }
+        val bytes = file().readBytes()
+        for (state in AesKey.entries.filter { !it.gone && it != AesKey.Works }) {
+            keystore.every(state)
+            val book = openBook()
+            assertFalse(book.startOver(), "$state")
+            assertEquals(VaultsHealth.Ok, book.health, "$state: and nothing offers it")
             assertContentEquals(bytes, file().readBytes(), "$state")
         }
         keystore.every(AesKey.Works)

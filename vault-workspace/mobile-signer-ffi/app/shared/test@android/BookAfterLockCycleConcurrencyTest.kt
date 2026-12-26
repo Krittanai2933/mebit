@@ -104,4 +104,26 @@ class BookAfterLockCycleConcurrencyTest {
         val later = SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(listOf(fingerprintOfKey(words)), everyPlaceOpened = true) }).apply { sync() }
         assertEquals(List(edits) { "key_$it" }, later.current.keys.map { it.id }, "every change is saved, once and in order")
     }
+
+    /** GitHub issue #166. A second tap or another screen's sync may run beside the start over, and the main thread edits meanwhile. */
+    @Test
+    fun aListStartedOverFromTwoThreadsWhileOthersSyncAndEditIsDroppedOnceAndLosesNothing() {
+        fun listOn(storage: VaultsStorage) = SavedVaults(storage, KeyNetwork.TEST, owners = { VaultOwners(listOf("0a1b2c3d"), everyPlaceOpened = true) })
+        repeat(50) { round ->
+            val storage = FakeVaultsStorage("an old list").apply { dead = true }
+            val list = listOn(AsksMain(storage))
+            main.submit { list.sync() }.get(10, TimeUnit.SECONDS)
+            assertEquals(VaultsHealth.KeyGone, list.health, "round $round")
+            val started = List(2) { others.submit(Callable { list.startOver() }) }
+            val sync = others.submit { list.sync() }
+            val edits = List(20) { i -> main.submit { list.edit { b -> b.copy(keys = b.keys + JADE.copy(id = "key_$i")) } } }
+            (edits + sync).forEach { it.get(20, TimeUnit.SECONDS) } // a deadlock ends here
+            assertEquals(1, started.count { it.get(20, TimeUnit.SECONDS) }, "round $round: one of the two started it")
+            assertEquals(1, storage.deletes, "round $round")
+            assertEquals(VaultsHealth.Ok, list.health, "round $round")
+            val later = listOn(storage).apply { sync() }
+            assertEquals(List(20) { "key_$it" }, later.current.keys.map { it.id }, "round $round: every change is saved, once and in order")
+            assertEquals(true, later.current.appLock, "round $round")
+        }
+    }
 }
