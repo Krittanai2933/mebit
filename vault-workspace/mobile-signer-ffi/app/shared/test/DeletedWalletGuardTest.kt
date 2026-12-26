@@ -4,6 +4,7 @@ import com.mebit.app.Place
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.MobileSignerException
+import com.mebit.ffi.signer.TxSeen
 import com.mebit.ffi.signer.WalletKind
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -176,6 +177,31 @@ class DeletedWalletGuardTest {
             assertEquals(before + OTHER_SIGNED_TXID, run.posts, story)
             run.launch()
             for (mine in listOf(true, false)) assertNull(kind.guard(run.app, mine), "one clear each is enough, $story")
+        }
+    }
+
+    @Test
+    fun aPaymentClearedBeforeItsWalletWasDeletedIsAskedAboutOnceTheWalletIsBack(): Unit = runBlocking {
+        for (kind in kinds()) for (restarts in listOf(false, true)) {
+            val story = "$kind, restarts=$restarts"
+            val run = Run(restarts).apply { launch() }
+            kind.setUp(run.app)
+            run.node = run.unknown
+            assertFalse(kind.pay(run.app, mine = true), story)
+            assertEquals(ClearAnswer.Cleared, kind.clear(run.app, mine = true), story)
+            run.next()
+            kind.delete(run.app)
+            run.next()
+            kind.bringBack(run.app)
+            run.next()
+
+            run.node = run.takes
+            run.anotherPayment()
+            run.app.node = { _, txid -> if (txid == SIGNED_TXID) TxSeen.UNCONFIRMED else TxSeen.NOT_KNOWN }
+            assertFalse(kind.pay(run.app, mine = true), "the first payment is out after all, $story")
+            assertEquals(listOf(SIGNED_TXID), run.posts, story)
+            assertTrue(kind.pay(run.app, mine = true), "told once, $story")
+            assertEquals(listOf(SIGNED_TXID, OTHER_SIGNED_TXID), run.posts, story)
         }
     }
 

@@ -145,6 +145,21 @@ class ClearAsksTheNodesTest {
         }
     }
 
+    // Nodes of another network do not know the payment either, and on their word it would be paid twice.
+    @Test
+    fun everyQuestionGoesToTheNodesOfTheWalletsOwnNetwork() {
+        for (on in KeyNetwork.entries) {
+            val wallets = listOf(PayingPhoneWallet(network = on), PayingDeviceWallet(wallet = PUBLIC_JADE_WALLET.copy(network = on)), PayingVault(network = on))
+            for (wallet in wallets) {
+                val where = "$wallet on $on"
+                assertEquals(ClearAnswer.Cleared, wallet.paysUnknown().clearGuard(), where)
+                wallet.fills(OTHER_PAYEE)
+                assertTrue(wallet.signs(SECOND_TX) && wallet.posts(), "$where: ${wallet.line}")
+                assertEquals(listOf(FIRST_TX.txid, FIRST_TX.txid), wallet.asked, where)
+            }
+        }
+    }
+
     // The rule itself, against a model of it, over every mix of answers for chains of one to four transactions.
     @Test
     fun aChainIsWhatItsBestKnownTransactionIsAndNeverUnknownWhileOneHasNoAnswer() {
