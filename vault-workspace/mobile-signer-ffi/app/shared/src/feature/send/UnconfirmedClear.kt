@@ -416,7 +416,7 @@ internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: Send
 @Composable
 internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการเดิมออกไปแล้ว", txid, "unconfirmed_repost_out")
 
-/** What a screen shows in place of a payment of unknown outcome that a read of the chain [found]: that it went out, or that its cancel did. The cancel's words are a draft awaiting design review (open item 119). */
+/** What a screen shows in place of a payment of unknown outcome that a read of the chain [found]: that it went out, or that its cancel did. No Penpot board has either line yet (open item 119). */
 @Composable
 internal fun PaymentFoundNote(found: PostedPayment) =
     if (found.cancelled) CancelledNote(found.txid) else OutNote("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
