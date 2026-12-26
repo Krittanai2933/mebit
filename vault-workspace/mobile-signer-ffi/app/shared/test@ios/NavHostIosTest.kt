@@ -2002,12 +2002,16 @@ class NavHostIosTest {
 
         private fun stackTo(page: SendPage): List<Stop> = from + routesOf(wallet).filterKeys { if (page == SendPage.Slip) it == page else it <= page }.values
 
+        /** Whether the page stays on the screen after it opened its slip, so a test sees what else it would open. */
+        var lingers = false
+
         /** A one-key page's [sent] is out, as NavGraph has it. */
         fun opensSlip(sent: PostedPayment) {
             slips += sent
+            opened++
+            if (lingers) return
             stack = stackAfterSent(stack, routesOf(wallet).getValue(SendPage.Slip).route, sent)
             page = SendPage.Slip
-            opened++
         }
 
         /** A several-key Review's payment is out. */
@@ -2732,6 +2736,35 @@ class NavHostIosTest {
         }
     }
 
+    // The user cleared the first payment and signs it again. The owner is asked, or the core signs, as the read ends.
+    @Test
+    fun aReadThatEndsWhileAClearedPaymentIsSignedAgainLeavesNoneOfItAndOpensTheSlip(): Unit = runBlocking {
+        for (again in listOf(SECOND_TX, FIRST_TX)) for (atTheOwner in listOf(true, false)) postedHere(listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet as PayingPhoneWallet
+            val where = "signed again as ${again.txid.take(6)}, while the ${if (atTheOwner) "owner is asked" else "core signs"}"
+            clears()
+            wallet.signsNext(again)
+            untilQuoted()
+            val here = CompletableDeferred<Unit>()
+            val go = CompletableDeferred<Unit>()
+            if (atTheOwner) visit.confirm = {
+                here.complete(Unit)
+                go.await()
+                true
+            } else wallet.onBuild = {
+                here.complete(Unit)
+                runBlocking { go.awaitSoon() }
+            }
+            tap("cta_s5_sign")
+            here.awaitSoon()
+            aReadEnds(wallet)
+            staysWithItsLine(visit, SendPage.Review, where)
+            go.complete(Unit)
+            showsTheSlipOf(paid(FIRST_TX), visit, where)
+            assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$where: paid once")
+        }
+    }
+
     /** The user clears the guard on this page, while no node knows its payment. */
     private suspend fun Screen.clears() {
         tap("unconfirmed_clear")
@@ -2779,6 +2812,40 @@ class NavHostIosTest {
                 aReadEnds(wallet)
                 showsTheSlipOf(paid(FIRST_TX), visit, "$wallet, answered $name, read again")
                 assertEquals(listOf(FIRST_TX.txid), wallet.posted)
+                close()
+            }
+        }
+    }
+
+    // The post's own answer opens the slip, and the find may not open it again, however long the page is still there.
+    @Test
+    fun aPageOpensNoSecondSlipWhileItIsStillThere(): Unit = runBlocking {
+        for (duringThePost in listOf(true, false)) for (wallet in oneKeyWallets()) {
+            val where = "$wallet, found ${if (duringThePost) "in the post" else "after it"}"
+            val visit = SendVisit(wallet, SendPage.Send)
+            visit.lingers = true
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED
+                wallet.answer = { txid ->
+                    if (duringThePost) {
+                        wallet.listed = listing(FIRST_TX)
+                        wallet.reads()
+                    }
+                    POST_UNKNOWN(txid)
+                }
+                pays(visit, FIRST_TX)
+                val began = TimeSource.Monotonic.markNow()
+                while (wallet.posted.isEmpty()) {
+                    assertTrue(began.elapsedNow() < 10.seconds, "$where: nothing was posted")
+                    frame()
+                }
+                settle()
+                repeat(3) {
+                    aReadEnds(wallet)
+                    settle()
+                }
+                assertEquals(listOf(paid(FIRST_TX)), visit.slips, where)
                 close()
             }
         }
@@ -3075,6 +3142,27 @@ class NavHostIosTest {
                 showsTheSlipOf(second, visit, "$where, after the read")
                 close()
             }
+        }
+    }
+
+    // The same as [anOpenSlipNeverChangesWhenAReadFindsAnOlderPayment] of a several-key wallet, whose form asks for what the older one asked for.
+    @Test
+    fun anOpenSlipOfASeveralKeyWalletNeverChangesWhenAReadFindsAnOlderPayment(): Unit = runBlocking {
+        val wallet = PayingVault().paysUnknown(payee = PAYEE)
+        assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
+        wallet.fills(PAYEE)
+        wallet.form.chooseTier(FeeTier.Fast)
+        assertTrue(wallet.signs(SECOND_TX) && wallet.posts())
+        Screen { SendPages(SendVisit(wallet, SendPage.Slip)) }.run {
+            until("slip_to")
+            settle()
+            val before = slipSays()
+            assertTrue("15 sat/vB" in before[3], "$before")
+            aReadEnds(wallet) { if ("slip_to" in tags()) assertEquals(before, slipSays()) }
+            settle()
+            assertEquals(FIRST_TX.txid, wallet.form.found?.txid, "the form lost the older one")
+            assertEquals(before, slipSays(), "after the read")
+            close()
         }
     }
 

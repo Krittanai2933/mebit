@@ -1,9 +1,11 @@
 package com.mebit.app.data
 
 import com.mebit.ffi.signer.HotSendResult
+import com.mebit.ffi.signer.TxSeen
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -59,6 +61,29 @@ class LastSentTest {
             wallet.reads()
             assertTrue(wallet.sent == null || wallet.sent?.sinceSeconds == PRESSED, "$where: ${wallet.sent}")
             if (answer === POST_UNKNOWN) assertEquals(out(FIRST_TX, wallet.feeSats, at = PRESSED), wallet.sent, where)
+        }
+    }
+
+    // Only a several-key wallet's page posts the same payment again as its own post. The read finds it as the second one waits.
+    @Test
+    fun aSeveralKeyPaymentPostedAgainKeepsItsFirstTimeWhateverSaysThatItIsOut() {
+        for (answer in listOf(POST_OUT, POST_UNKNOWN, POST_REFUSED)) for (found in listOf(true, false)) {
+            if (!found && answer !== POST_OUT) continue
+            val wallet = PayingVault()
+            wallet.clock = PRESSED
+            wallet.paysUnknown()
+            wallet.clock += 600
+            wallet.answer = { txid ->
+                wallet.clock += 90
+                if (found) {
+                    wallet.listed = listing(FIRST_TX)
+                    wallet.reads()
+                }
+                answer(txid)
+            }
+            assertTrue(wallet.posts(), "found $found")
+            assertEquals(out(FIRST_TX, wallet.feeSats, at = PRESSED), wallet.sent, "found $found")
+            assertEquals(listOf(FIRST_TX.txid, FIRST_TX.txid), wallet.posted, "the same bytes")
         }
     }
 
@@ -150,6 +175,25 @@ class LastSentTest {
             wallet.reads()
             assertNull(wallet.guard, "$wallet after a restart")
             assertNull(wallet.sent, "$wallet after a restart: nobody knows what it paid")
+        }
+    }
+
+    // The page then says that the new payment did not go, so nothing may open the first one's slip in its place.
+    @Test
+    fun aPaymentThatTheQuestionBeforeANewPostFoundIsNotTheLastOneOut() {
+        for (again in listOf(SECOND_TX, FIRST_TX)) for (wallet in oneKeyPayers()) {
+            val where = "$wallet, signed again as ${again.txid.take(6)}"
+            wallet.paysUnknown()
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
+            wallet.fills()
+            assertTrue(wallet.signs(again), where)
+            wallet.knows = { TxSeen.UNCONFIRMED }
+            assertFalse(wallet.posts(), where)
+            assertEquals(FIRST_TX.txid, wallet.form.found?.txid, where)
+            assertNull(wallet.sent, where)
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertNull(wallet.sent, "$where: and a read lists it")
         }
     }
 
