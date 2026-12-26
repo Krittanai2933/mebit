@@ -1410,6 +1410,33 @@ public sealed class QrScanProgress {
 
 
 /**
+ * What the nodes in use say of one transaction, the answer that says less of it first.
+ */
+
+
+public enum class TxSeen {
+    
+    /**
+     * At least one node of this network answered that it does not know it, and none that answered knows it.
+     */
+    NOT_KNOWN,
+    /**
+     * A node knows it, and no block on the best chain of a node that does holds it.
+     */
+    UNCONFIRMED,
+    /**
+     * A block on a node's best chain holds it.
+     */
+    IN_BLOCK;
+    public companion object
+}
+
+
+
+
+
+
+/**
  * Who owns an output, whether the transaction creates it or an input spends it.
  */
 
@@ -1607,6 +1634,13 @@ public expect fun `bip39Suggest`(`prefix`: kotlin.String, `limit`: kotlin.UInt):
  * The genesis probe on `base` for `network`, for the "ทดสอบ" button. Blocks up to a few seconds.
  */
 public expect fun `chainCheckNode`(`base`: kotlin.String, `network`: KeyNetwork): NodeCheck
+
+/**
+ * Asks every node in use on `network` for `txid`. Fails when none gave a usable answer, which says nothing of the
+ * transaction. Blocks up to 20 seconds.
+ */
+@Throws(MobileSignerException::class)
+public expect fun `chainFindTx`(`txid`: kotlin.String, `network`: KeyNetwork): TxSeen
 
 /**
  * The host the wallet reads from now on `network`, probing the list if none is trusted yet. Blocks

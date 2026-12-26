@@ -36,7 +36,7 @@ The card is `id:card_spending_sig_<n>` and its ⋯ is `id:cta_more_sig_<n>`. The
 
 A made wallet shows a dash and cannot send until an explorer answers, and no screen opens an offline demo wallet. A recipe that needs a balance uses a funded testnet4 wallet or this throwaway change, never committed, which answers for every one-key wallet of a phone key with no network. In `shared/src/navigation/NavGraph.kt`, pass these to the `SingleSigWallets(` call, import or qualify the names, and tag each line with the recipe's `// PROBE-` mark:
 
-- `core = DescribedCore(snapshot = …, history = …, detail = …, postHex = …)`. `snapshot` returns `HotWalletSnapshot("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", 1_250_000uL, 1_250_000uL, KeyNetwork.TEST, HotScan.COMPLETE)`, `history` returns `emptyList()` or the recipe's rows, `detail` returns null or the recipe's answers, and `postHex` returns `HotSendResult(txid)`.
+- `core = DescribedCore(snapshot = …, history = …, detail = …, postHex = …, findTx = …)`. `snapshot` returns `HotWalletSnapshot("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", 1_250_000uL, 1_250_000uL, KeyNetwork.TEST, HotScan.COMPLETE)`, `history` returns `emptyList()` or the recipe's rows, `detail` returns null or the recipe's answers, `postHex` returns `HotSendResult(txid)`, and `findTx`, which the clear of a payment guard and the first post after one ask, returns `TxSeen.NOT_KNOWN` or the recipe's answers.
 - `quoteSend` returns `QuotedSend(rate * 141uL, amount ?: (1_250_000uL - rate * 141uL), 0uL, 141uL)`.
 - `prepareAtRate` and `prepareAll` return a `PreparedSend` with a 64-digit hex txid, the hex `"00"`, and the fee and the amount of that quote.
 

@@ -20,6 +20,7 @@ import com.mebit.ffi.signer.walletDescribe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -246,7 +247,8 @@ class PhoneSingleSigChain internal constructor(
     private val keyGuards = object : KeyGuards {
         override fun of(fingerprint: String): Unsettled? = keySession?.unconfirmedSend() ?: payments.of(fingerprint)
 
-        override fun settle(fingerprint: String, guard: Unsettled): Boolean = keySession?.clearUnconfirmedSend(guard) ?: payments.settle(fingerprint, guard)
+        override fun settle(fingerprint: String, guard: Unsettled, notKnown: NotKnown?): Boolean =
+            keySession?.clearUnconfirmedSend(guard, notKnown) ?: payments.settle(fingerprint, guard, notKnown)
     }
     private val guards = OneKeyGuard(payments, keyGuards, wallet.guardKey, wallet.fingerprint)
 
@@ -448,6 +450,8 @@ class PhoneSingleSigChain internal constructor(
      * Posts the payment [prepare] holds, once the user confirmed it and only while [form] still asks for it: the guard goes to the phone first,
      * then the post ([postWithGuard]). False with nothing posted while another guard is set, which stays, and with no error once a [refresh] took
      * the payment off [form]. True too when a [refresh] found the payment on the chain while the post waited, whatever the post was answered then.
+     * Before all that the nodes are asked about each payment the user cleared here ([earlierStops]), and nothing is posted once one is out, which
+     * empties [form], or while nobody can say. A caller cancelled meanwhile posts nothing.
      */
     suspend fun post(form: SendDraft): Boolean = withContext(io) {
         lastError = null
@@ -462,16 +466,24 @@ class PhoneSingleSigChain internal constructor(
         }
         val (prepared, net, request) = heldSend ?: return@withContext false
         heldSend = null
+        val payment = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
+        val unseen = guards.unseen(nowSeconds())
+        val stop = core.earlierStops(net, unseen, { ensureActive() }) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        ensureActive()
+        if (stop != null) {
+            lastError = postedLine(stop)
+            return@withContext false
+        }
         // It keeps the signed bytes only when they are this txid's transaction. Without them the payment still goes, with no repost.
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost -> guardLeft(formLost) }
+        val post = PostedSend(payment, form) { _, formLost -> guardLeft(formLost) }
         val posted = postWithGuard(
             pending,
             prepared.hex,
             net,
-            core.postHex,
-            claim = { send -> guards.claim(send, post).also { if (it == Claim.Written) unconfirmedSend = send } },
-            clear = { clearUnconfirmedSend(it) },
+            postHex = { net, hex, txid -> payments.posting(wallet.guardKey, txid) { core.postHex(net, hex, txid) } },
+            claim = { send -> guards.claim(send, post, unseen).also { if (it == Claim.Written) unconfirmedSend = send } },
+            clear = { letGo(it) },
         )
         when (posted) {
             is Posted.Taken -> unconfirmedSend = posted.earlier
@@ -588,12 +600,12 @@ class PhoneSingleSigChain internal constructor(
         }
         val outcome = payments.repost(guards.lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
         if (payments.isFound(next)) {
-            clearUnconfirmedSend(next)
+            letGo(next)
             payments.answered(wallet.guardKey, next)
             return@withContext payments.ended(next, outcome)
         }
         if (outcome == Repost.Out && !next.holdsCancel) {
-            clearUnconfirmedSend(next)
+            letGo(next)
             payments.answered(wallet.guardKey, next)
             lastTxid = prepared.txid
             lastFeeSats = prepared.feeSats.toLong()
@@ -605,7 +617,8 @@ class PhoneSingleSigChain internal constructor(
 
     override fun foundUntold(txid: String): String? = payments.untold[txid]
 
-    override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
+    override suspend fun clearUnconfirmedSend(guard: Unsettled, form: SendDraft): ClearAnswer =
+        core.clearAsked(guard, guards.needsBlock(guard), network, payments, nowSeconds, io) { txid, notKnown -> letGo(guard, txid, notKnown, form) }
 
     /** Whether an older guard of the key ([OneKeyGuard.ofKey]) other than [pending] stops the replacement of [pending]. It then shows in [pending]'s place, so the user can settle it. */
     private fun stoppedByKey(pending: UnconfirmedSend): Boolean {
@@ -616,8 +629,11 @@ class PhoneSingleSigChain internal constructor(
         return true
     }
 
-    /** Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] a [refresh] found off its form, all in one step. */
-    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept, formLost ->
+    /**
+     * Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] that a
+     * [refresh] or the user's clear found out off its form, all in one step. [notKnown] and [form] are that clear's ([PendingPayments.letGo]).
+     */
+    private fun letGo(guard: Unsettled, txid: String? = null, notKnown: NotKnown? = null, form: SendDraft? = null): Boolean = guards.letGo(guard, txid, notKnown, form) { kept, formLost ->
         if (unconfirmedSend == guard) unconfirmedSend = kept
         guardLeft(formLost)
     }

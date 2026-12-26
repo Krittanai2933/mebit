@@ -195,7 +195,7 @@ fun S8TxDetailScreen(
                     CopyChip(copier.copied == view.txid, "cta_s8_copy_txid") { copier.copy(view.txid) }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(view.txid.chunked(8).joinToString(" "), color = MbNavyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp, modifier = Modifier.testTag("tx_txid"))
+                WholeTxid(view.txid, "tx_txid")
             }
             view.technical?.let { tech ->
                 Spacer(modifier = Modifier.height(14.dp))
@@ -345,9 +345,15 @@ private fun Label(text: String) {
     Text(text, color = MbBody, fontSize = 12.sp, lineHeight = 16.sp)
 }
 
+/** All 64 letters of [txid], because an explorer finds a transaction by nothing shorter, in groups of eight that a full line breaks between. */
+@Composable
+internal fun WholeTxid(txid: String, tag: String) {
+    Text(txid.chunked(8).joinToString(" "), color = MbNavyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp, modifier = Modifier.testTag(tag))
+}
+
 /** Copies on a tap and says so for a moment, as Receive's copy button does. */
 @Composable
-private fun CopyChip(copied: Boolean, tag: String, onClick: () -> Unit) {
+internal fun CopyChip(copied: Boolean, tag: String, onClick: () -> Unit) {
     Text(
         if (copied) "คัดลอกแล้ว" else "คัดลอก",
         color = MbNavy,

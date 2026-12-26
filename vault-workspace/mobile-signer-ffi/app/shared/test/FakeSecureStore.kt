@@ -196,6 +196,12 @@ internal class FakePlainFile : PlainFile {
 
     /** Runs as a write begins, inside the lock that every guard call holds. */
     var onWrite: () -> Unit = {}
+
+    /** The text that a write puts in the place of [text], right before it does, so a test can say which write it saw. */
+    var onText: (next: String) -> Unit = {}
+
+    /** Runs once a write landed, before the next read. */
+    var onWritten: () -> Unit = {}
     var writes = 0
         private set
 
@@ -209,8 +215,10 @@ internal class FakePlainFile : PlainFile {
         writes++
         onWrite()
         if (failWrite) return false
+        onText(text)
         this.text = text
         unreadable = false
+        onWritten()
         return true
     }
 

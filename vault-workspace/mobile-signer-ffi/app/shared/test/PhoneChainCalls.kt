@@ -73,6 +73,7 @@ internal fun stopsANewPayment(session: OnboardingSession, guards: PlainFile): Un
                 posts += txid
                 HotSendResult(txid)
             },
+            findTx = ASKS_NO_NODE,
         ),
         prepareAtRate = { _, _, _, _, _, amount, _ -> PreparedSend(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX, 1_128uL, amount) },
     )

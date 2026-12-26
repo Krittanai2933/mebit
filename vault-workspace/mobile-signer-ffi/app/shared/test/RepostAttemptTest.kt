@@ -1,5 +1,6 @@
 package com.mebit.app.feature.send
 
+import com.mebit.app.data.ASKS_NO_NODE
 import com.mebit.app.data.DescribedCore
 import com.mebit.app.data.FakePlainFile
 import com.mebit.app.data.FakeSecureStore
@@ -492,6 +493,7 @@ private class LostAnswer {
                 answer(txid)
             },
             lastReceive = { _, _ -> "tb1qoffline" },
+            findTx = ASKS_NO_NODE,
         ),
         nowSeconds = { 1_792_740_720L },
         prepareAtRate = { _, _, _, _, _, _, _ -> PreparedSend(SIGNED_TXID, SIGNED_HEX, 1_128uL, 100_000uL) },

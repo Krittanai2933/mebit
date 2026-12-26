@@ -417,11 +417,16 @@ class OnboardingSession(
      * none, the record's first and then the file's, its signed bytes with it. False, with every copy kept, when the record could not be
      * saved without it, or while a [PendingPayments.repost] of it runs in this process. A damaged guard file stays damaged for every other wallet.
      * False too for a [heldBack] guard the file still cannot take, which lives on in a record no key opens and comes back at each launch.
+     * With [notKnown], the user's clear, the file remembers the payment ([PendingPayments.unseen]), and it does before the record drops the
+     * only copy of the guard.
      */
-    fun clearUnconfirmedSend(guard: Unsettled): Boolean {
+    fun clearUnconfirmedSend(guard: Unsettled, notKnown: NotKnown? = null): Boolean {
         if (guard is UnconfirmedSend && heldBack(fingerprint)?.txid == guard.txid) return false
-        if (guard is UnconfirmedSend && guard.txid == recordGuard?.txid && !persist(dropRecordGuard = true)) return false
-        return payments.settle(fingerprint, guard)
+        if (guard is UnconfirmedSend && guard.txid == recordGuard?.txid) {
+            if (notKnown != null && !payments.remember(fingerprint, guard, notKnown)) return false
+            if (!persist(dropRecordGuard = true)) return false
+        }
+        return payments.settle(fingerprint, guard, notKnown)
     }
 
     /**

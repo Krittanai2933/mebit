@@ -157,6 +157,7 @@ private class ShelfPhone(network: KeyNetwork = KeyNetwork.TEST) {
                 if (historyFails) error("esplora history: tx 0: unreadable")
                 vaultTxsOnChain
             },
+            findTx = ASKS_NO_NODE,
         ),
         nowSeconds = {
             onWalletsNow()

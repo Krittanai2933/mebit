@@ -44,7 +44,7 @@ class CapturedPaymentTest {
         if (read == ReadIs.AtItsCoins) reader.onCoins = hangs
         val runs = launch(Dispatchers.Default, if (read == ReadIs.NotBegun) CoroutineStart.LAZY else CoroutineStart.DEFAULT) { reader.read() }
         if (read != ReadIs.NotBegun) asked.awaitSoon()
-        assertTrue(payer.clearGuard(), "$payer: the clear")
+        assertEquals(ClearAnswer.Cleared, payer.clearGuard(), "$payer: the clear")
         val ends = {
             answer.complete(Unit)
             runBlocking { runs.join() }
@@ -326,7 +326,7 @@ class CapturedPaymentTest {
             assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, where)
             assertEquals(SECOND_TX.txid, wallet.slip().first(), "$where: its slip")
             assertNull(wallet.guard, where)
-            assertNull(wallet.file.text, where)
+            assertEquals(unseenLine(wallet.guardKey, 1_000L, FIRST_TX.txid), wallet.file.text, "$where: the cleared payment, which no form lost, so its user was not told yet")
         }
     }
 
@@ -471,7 +471,7 @@ class CapturedPaymentTest {
                     wallet.answer = POST_OUT
                 } else {
                     wallet.paysUnknown()
-                    assertTrue(wallet.clearGuard(), where)
+                    assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
                 }
                 wallet.listed = listing(FIRST_TX)
             }
@@ -486,7 +486,7 @@ class CapturedPaymentTest {
         for (paysTheOther in listOf(false, true)) for (cleared in listOf(false, true)) for (wallet in everyPayer()) {
             val where = "$wallet, cleared $cleared, the other one paid $paysTheOther"
             wallet.paysUnknown()
-            if (cleared) assertTrue(wallet.clearGuard(), where)
+            if (cleared) assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
             wallet.fills(OTHER_PAYEE)
             wallet.listed = listing(FIRST_TX)
             wallet.reads()
@@ -515,9 +515,9 @@ class CapturedPaymentTest {
     fun oneReadThatFindsTwoPaymentsNamesTheOneThatTheFormHeld() {
         for (held in listOf(FIRST_TX to FIRST_PAYEE, SECOND_TX to OTHER_PAYEE)) for (wallet in everyPayer()) {
             wallet.paysUnknown()
-            assertTrue(wallet.clearGuard(), "$wallet")
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$wallet")
             wallet.paysUnknown(SECOND_TX, OTHER_PAYEE)
-            assertTrue(wallet.clearGuard(), "$wallet")
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$wallet")
             wallet.opensSend()
             wallet.fills(held.second)
             wallet.listed = listing(FIRST_TX) + listing(SECOND_TX)

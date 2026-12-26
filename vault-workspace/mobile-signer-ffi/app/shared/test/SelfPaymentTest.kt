@@ -78,6 +78,7 @@ internal class SelfPaymentRig(
             HotSendResult(txid)
         },
         ownsAddress = owns,
+        findTx = ASKS_NO_NODE,
     )
 
     private val account = accountOf(AddressType.NATIVE_SEGWIT)
@@ -132,7 +133,7 @@ class SelfPaymentTest {
 
     @Test
     fun theCoreKnowsItsOwnAddressOfEveryTypeAndAnswersNoWhereItCannotSay() {
-        val core = DescribedCore()
+        val core = DescribedCore(findTx = ASKS_NO_NODE)
         for (type in AddressType.entries) {
             val account = accountOf(type)
             val own = receive0Of(type)

@@ -298,9 +298,12 @@ class PaymentFoundByReadConcurrencyTest {
                     { wallet.read() },
                     {
                         judged.await()
-                        check(wallet.clearGuard() && wallet.signs(SECOND_TX)) { where }
+                        check(wallet.clearGuard() == ClearAnswer.Cleared && wallet.signs(SECOND_TX)) { where }
                         // A claim writes inside the lock, so what the form holds here is what it held when the claim asked it.
-                        wallet.file.onWrite = { if (wallet.form.destination.isEmpty()) late.set("$where: a guard is written for a payment that its form lost") }
+                        wallet.file.onText = { next ->
+                            val claims = SECOND_TX.txid in next && SECOND_TX.txid !in wallet.file.text.orEmpty()
+                            if (claims && wallet.form.destination.isEmpty()) late.set("$where: a guard is written for a payment that its form lost")
+                        }
                         signed.countDown()
                         repeat(round % 40) { Thread.onSpinWait() }
                         wallet.post()
@@ -351,7 +354,7 @@ class PaymentFoundByReadConcurrencyTest {
                             wallet.postAgain()
                             // No screen offers the clear while the second payment is on its way.
                             val first = (wallet.guard as? UnconfirmedSend)?.takeIf { it.txid == firsts.getValue(wallet).txid }
-                            if (first != null) if (wallet is PayingVault) wallet.clearGuard() else wallet.chainOf().clearUnconfirmedSend(first)
+                            if (first != null) if (wallet is PayingVault) wallet.clearGuard() else wallet.chainOf().clearNow(first)
                         }
                     },
                     {

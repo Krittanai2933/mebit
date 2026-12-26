@@ -17,7 +17,7 @@ internal fun HardwareWallets(
     pairings: Pairings? = null,
     openLink: (FoundWallet) -> DeviceLink = ::bleLink,
     describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
-    core: DescribedCore = DescribedCore(),
+    core: DescribedCore = DescribedCore(findTx = ASKS_NO_NODE),
     scan: suspend (WalletKind) -> List<FoundWallet> = { scanWallets(it) },
 ): HardwareWallets = PendingPayments(null).let { HardwareWallets(book, pairings, it, openLink, describe, core, scan = scan, keyGuards = it) }
 

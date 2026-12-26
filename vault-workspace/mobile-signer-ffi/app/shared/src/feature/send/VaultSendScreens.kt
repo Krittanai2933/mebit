@@ -152,8 +152,8 @@ fun VaultSendScreen(
         MebitScreen(
             eyebrow = "SEND · ${send.vault.name}",
             title = null,
-            // Back and รับ wait while a call runs, so no screen is left with a payment half made.
-            onBack = onBack?.let { back -> { if (send.busy == null) back() } },
+            // Back and รับ wait while a call runs, so no screen is left with a payment half made. A clear that asks the nodes ends with the page.
+            onBack = onBack?.let { back -> { if (send.mayLeave) back() } },
             onOpenCatalog = onOpenCatalog,
             tag = "screen_send/m1",
             bottom = {
@@ -167,7 +167,7 @@ fun VaultSendScreen(
                 Spacer(modifier = Modifier.height(38.dp))
             },
         ) {
-            ReceiveSendSwitch(sendSelected = true, onReceive = { if (send.busy == null) onReceive() }, onSend = {})
+            ReceiveSendSwitch(sendSelected = true, onReceive = { if (send.mayLeave) onReceive() }, onSend = {})
             Spacer(modifier = Modifier.height(20.dp))
             DamagedGuardPanel(send.guard) { VaultGuardControl(send, confirmRepost) }
             SendFormFields(draft, entry, quote, spendable != null, spendable ?: 0L, issue, enter, onScan = if (cameraAvailable) ({ scanning = true }) else null)
@@ -227,7 +227,8 @@ internal fun signaturesLeftLine(signed: Int, m: Int, needed: Int): String = if (
 /**
  * The ways out of a several-key wallet's guard that no history settled, as [UnconfirmedClearControl] offers a one-key wallet's: post the
  * guard's own bytes again behind [confirmRepost], and once the guard is old enough, or at once for a damaged file, a clear the user confirms
- * after checking the explorer. A damaged file's clear leaves the other wallets damaged. The one-key wallet's copy.
+ * after checking the explorer, which asks the nodes too ([VaultSend.clearGuard]). A damaged file's clear leaves the other wallets damaged. The
+ * one-key wallet's copy.
  */
 @Composable
 private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Boolean) {
@@ -259,8 +260,8 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
             Repost.Out, Repost.Found, null -> Unit
         }
     }
-    if (!offered || send.busy != null) return
-    ClearExit(pending, send::clearGuard)
+    if (!offered || !send.mayLeave) return
+    ClearExit(pending) { send.clearGuard() }
 }
 
 @Composable

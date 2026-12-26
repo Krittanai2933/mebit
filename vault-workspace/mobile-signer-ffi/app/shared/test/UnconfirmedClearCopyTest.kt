@@ -5,22 +5,28 @@ import com.mebit.app.data.Replacement
 import com.mebit.app.data.UnconfirmedSend
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The words of a guard's controls, pinned here for both platforms, because only iOS can compose the screens (NavHostIosTest). Every line is a draft awaiting design review. */
 class UnconfirmedClearCopyTest {
-    // Any transaction of a chain may be the one that is out, so the clear's confirm names each one, oldest first, and asks for every one
-    // to be checked. A single payment keeps its line and its warning, and both share the link, the button and the failure line.
+    // Any transaction of a chain may be the one that is out, so the clear's confirm shows the whole txid of each one, oldest first, and asks for
+    // every one to be checked. A single payment keeps its warning, and both share the link, the button and the failure line.
     @Test
     fun theClearsConfirmNamesEveryTransactionOfAChain() {
         val single = clearConfirm(UnconfirmedSend(txid('a'), SENT_AT, HEX))
-        assertEquals("txid aaaa … aaaa", single.named)
+        assertEquals(listOf(txid('a')), single.txids)
         assertEquals("กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ", single.warning)
         val chain = clearConfirm(UnconfirmedSend(txid('c'), SENT_AT, HEX, listOf(txid('a'), txid('b')), holdsCancel = true))
-        assertEquals("txid aaaa … aaaa\ntxid bbbb … bbbb\ntxid cccc … cccc", chain.named)
+        assertEquals(listOf(txid('a'), txid('b'), txid('c')), chain.txids)
         assertEquals("กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมใดในนี้ ถ้ามีรายการใดส่งไปแล้วจะจ่ายซ้ำ", chain.warning)
         assertEquals(listOf("unconfirmed_clear_txid"), listOf(single.tag, chain.tag).distinct())
-        for (payment in listOf(single, chain)) {
+        // A record of a build that kept no txid has none to show, and nothing to copy.
+        val unnamed = clearConfirm(UnconfirmedSend("", SENT_AT, null))
+        assertEquals(emptyList(), unnamed.txids)
+        assertEquals(single.warning, unnamed.warning)
+        for (payment in listOf(single, chain, unnamed)) {
+            assertNull(payment.named, "a payment is shown by its txids, with no sentence in their place")
             assertEquals("ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้", payment.link)
             assertEquals("ยืนยันส่งใหม่", payment.confirm)
             assertEquals("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", payment.failed)
@@ -34,6 +40,7 @@ class UnconfirmedClearCopyTest {
         assertEquals("unconfirmed_clear_damaged", damaged.tag)
         assertEquals("ไม่มีรายการค้าง ส่งต่อได้", damaged.link)
         assertEquals("ยืนยันว่า Wallet นี้ไม่มีรายการค้าง", damaged.named)
+        assertEquals(emptyList(), damaged.txids)
         assertEquals("ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ", damaged.warning)
         assertEquals("ยืนยันและส่งต่อ", damaged.confirm)
         assertEquals("บันทึกไม่สำเร็จ ลองใหม่ภายหลัง", damaged.failed)

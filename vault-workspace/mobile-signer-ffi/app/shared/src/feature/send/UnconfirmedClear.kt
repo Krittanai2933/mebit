@@ -7,10 +7,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,8 +21,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,8 +36,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mebit.app.Copier
+import com.mebit.app.data.ClearAnswer
 import com.mebit.app.data.DamagedGuard
+import com.mebit.app.data.EARLIER_NOT_ASKED
 import com.mebit.app.data.EARLIER_UNSETTLED
+import com.mebit.app.data.EARLIER_WAITS
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GuardExits
 import com.mebit.app.data.HeldReplacement
@@ -47,6 +55,7 @@ import com.mebit.app.data.UnconfirmedSend
 import com.mebit.app.data.Unsettled
 import com.mebit.app.data.amountCutLine
 import com.mebit.app.data.replacementQuestion
+import com.mebit.app.rememberCopier
 import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbBorder
@@ -93,11 +102,11 @@ internal fun UnconfirmedClearControl(
  * The ways out of a payment guard that nothing settles. First the retry ([retryCopy]), offered at once when the guard keeps the signed
  * bytes, which posts those bytes again behind [confirmRepost] and says how the last one ended ([repost]). Then [replacements], which only
  * a key on the phone can sign. Then a text link, offered once the guard is old enough by the phone clock, or at once for a damaged guard
- * file ([GuardExits.unconfirmedClearOffered]), that opens an inline confirm naming every txid of the guard's chain, or saying the record
- * is damaged ([clearConfirm]), whose confirm clears that guard in memory and on the phone. While a repost or a replacement runs the link
- * waits. Nothing here, so no screen that shows the guard is left showing it. A clear the phone could not finish keeps the guard and says
- * so under the confirm. Every post runs in the screen's [scope], so its result outlives the guard it settled. The copy is a default
- * awaiting design review (docs/04-open-items.md).
+ * file ([GuardExits.unconfirmedClearOffered]), that opens an inline confirm showing every txid of the guard's chain whole, each with its
+ * copy chip, or saying the record is damaged ([clearConfirm]), whose confirm asks the nodes and then clears that guard in memory and on the
+ * phone ([ClearExit]). While a repost or a replacement runs the link waits, and while the nodes are asked none of those starts. Nothing here,
+ * so no screen that shows the guard is left showing it. Every post runs in the screen's [scope], so its result outlives the guard it
+ * settled. The words are a default awaiting design review (docs/04-open-items.md).
  */
 @Composable
 internal fun UnconfirmedClearControl(
@@ -124,7 +133,7 @@ internal fun UnconfirmedClearControl(
             if (repost.step == Step.Retry) copy.running else copy.label,
             "unconfirmed_repost",
             { repost.start(scope, pending.txid, confirmRepost, draft, cancel = pending.holdsCancel) { exits.repost(pending) } },
-            enabled = !repost.running,
+            enabled = !repost.running && !repost.asking,
             height = 44.dp,
         )
         when (repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
@@ -136,18 +145,25 @@ internal fun UnconfirmedClearControl(
         replacements(pending)
     }
     if (!offered || repost.running) return
-    ClearExit(pending) { exits.clearUnconfirmedSend(pending) }
+    ClearExit(pending, onAsking = { repost.asking = it }) { exits.clearUnconfirmedSend(pending, draft) }
 }
 
 /**
- * The text link that opens the clear of the guard [pending], then the confirm in its place ([clearConfirm]). [clear] answers false when the
- * phone could not finish it, which the confirm says. The confirm scrolls into view as it opens, because its warning is what stops a second payment.
+ * The text link that opens the clear of the guard [pending], then the confirm in its place ([clearConfirm]). Its button runs [clear], which asks
+ * the nodes first, and stays off with a running line until they answered, with [onAsking] told both ends. ยกเลิก closes the confirm and gives the
+ * question up, as leaving the page does. An answer that keeps the guard shows under the button. The confirm scrolls into view as it opens and
+ * as it grows, because its warning is what stops a second payment.
  */
 @Composable
-internal fun ClearExit(pending: Unsettled, clear: () -> Boolean) {
+internal fun ClearExit(pending: Unsettled, onAsking: (Boolean) -> Unit = {}, clear: suspend () -> ClearAnswer) {
     var confirming by remember(pending) { mutableStateOf(false) }
-    var stuck by remember(pending) { mutableStateOf(false) }
+    var asking by remember(pending) { mutableStateOf(false) }
+    var answer by remember(pending) { mutableStateOf<ClearAnswer?>(null) }
+    var question by remember(pending) { mutableStateOf<Job?>(null) }
+    // Another guard in this one's place ends the question about this one.
+    val scope = key(pending) { rememberCoroutineScope() }
     val text = clearConfirm(pending)
+    val copier = rememberCopier()
     Spacer(modifier = Modifier.height(12.dp))
     if (!confirming) {
         LinkRow(text.link, "unconfirmed_clear") { confirming = true }
@@ -155,16 +171,54 @@ internal fun ClearExit(pending: Unsettled, clear: () -> Boolean) {
     }
     val shape = RoundedCornerShape(16.dp)
     Column(modifier = Modifier.keptInView().fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
-        Text(text.named, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag))
+        text.named?.let { Text(it, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag)) }
+        text.txids.forEachIndexed { i, txid ->
+            if (i > 0) Spacer(modifier = Modifier.height(12.dp))
+            TxidToCopy("txid", txid, "${text.tag}_$i", copier)
+        }
         Spacer(modifier = Modifier.height(6.dp))
         Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta(text.confirm, "unconfirmed_clear_confirm", { stuck = !clear() }, height = 44.dp)
-        if (stuck) Note(text.failed, "unconfirmed_clear_failed")
+        PrimaryCta(
+            if (asking) CLEAR_ASKING else text.confirm,
+            "unconfirmed_clear_confirm",
+            {
+                if (question?.isActive != true) question = scope.launch {
+                    asking = true
+                    onAsking(true)
+                    answer = null
+                    try {
+                        answer = clear()
+                    } finally {
+                        asking = false
+                        onAsking(false)
+                    }
+                }
+            },
+            enabled = !asking,
+            height = 44.dp,
+        )
+        when (val kept = answer) {
+            ClearAnswer.NotSaved -> Note(text.failed, "unconfirmed_clear_failed")
+            ClearAnswer.NotAsked -> Note(EARLIER_NOT_ASKED, "unconfirmed_clear_not_asked")
+            is ClearAnswer.Waits -> {
+                Note(EARLIER_WAITS, "unconfirmed_clear_waits")
+                Spacer(modifier = Modifier.height(6.dp))
+                TxidToCopy("txid", kept.txid, "unconfirmed_clear_waits_txid", copier)
+            }
+            ClearAnswer.Cleared, is ClearAnswer.Out, null -> Unit
+        }
         Spacer(modifier = Modifier.height(4.dp))
-        LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) { confirming = false }
+        LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) {
+            question?.cancel()
+            answer = null
+            confirming = false
+        }
     }
 }
+
+/** The clear's button while the nodes are asked. Draft copy awaiting design review (open item 119). */
+private const val CLEAR_ASKING = "กำลังถามโหนด…"
 
 /** Scrolls the page to show all of this when it appears and whenever its size changes. */
 @Composable
@@ -198,12 +252,14 @@ private val CANCEL_RETRY_COPY = RetryCopy(
 )
 
 /**
- * What the clear's confirm names, under [tag], and the line under it, a draft awaiting design review. Any transaction of a chain may
- * be the one that is out, so it names every one, oldest first, and the user must check them all. [link] opens it, [confirm] is its button,
- * and [failed] says that the phone could not finish the clear.
+ * What the clear's confirm shows. Any transaction of a chain may be the one that is out, so [txids] holds the whole txid of every one,
+ * oldest first, and the user must check them all. A guard from an older record may know none. A damaged record has none, and says [named]
+ * in their place. [tag] marks that sentence, and begins the tags of each txid. [warning] is the line under them, [link] opens the confirm,
+ * [confirm] is its button, and [failed] says that the phone could not finish the clear. Its words are a draft awaiting design review.
  */
 internal class ClearConfirm(
-    val named: String,
+    val txids: List<String>,
+    val named: String?,
     val tag: String,
     val warning: String,
     val link: String = "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้",
@@ -214,11 +270,13 @@ internal class ClearConfirm(
 /** The clear's confirm for the guard [pending]. */
 internal fun clearConfirm(pending: Unsettled): ClearConfirm = when (pending) {
     is UnconfirmedSend -> ClearConfirm(
-        (pending.replaces + pending.txid).joinToString("\n") { "txid ${shorten(it, "…")}" },
+        (pending.replaces + pending.txid).filter { it.isNotEmpty() },
+        null,
         "unconfirmed_clear_txid",
         if (pending.replaces.isEmpty()) ONE_PAYMENT_WARNING else CHAIN_WARNING,
     )
     DamagedGuard -> ClearConfirm(
+        emptyList(),
         "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
         "unconfirmed_clear_damaged",
         "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
@@ -256,7 +314,8 @@ private const val CHAIN_WARNING = "กดต่อเมื่อตรวจใ
  * The replacements of the guard [pending], each spending every coin of it, so a chain pays at most once. Which links show is
  * [RepostAttempt.offers]. A tap asks the owner through [confirmReplacement] and signs at the fast rate off the main thread. The card
  * that follows shows what it pays, and its confirm posts it with no second owner check, as the high-fee card does. Each step shows a
- * running line, and the last post here a line of how it ended, under the guard it started from or the one it left.
+ * running line, and the last post here a line of how it ended, under the guard it started from or the one it left. All of them are off while
+ * the clear asks the nodes.
  */
 @Composable
 private fun PhoneReplacementControls(
@@ -286,13 +345,13 @@ private fun PhoneReplacementControls(
     if (repost.running) return
     val held = wallet.heldReplacement?.takeIf { it.replaces.txid == pending.txid }
     if (held != null) {
-        ReplacementCard(held, quote, onConfirm = { repost.postReplacement(scope, held, draft) { wallet.postReplacement() } }, onDrop = wallet::dropHeldReplacement)
+        ReplacementCard(held, quote, enabled = !repost.asking, onConfirm = { repost.postReplacement(scope, held, draft) { wallet.postReplacement() } }, onDrop = wallet::dropHeldReplacement)
         return
     }
     for (kind in repost.offers(pending)) {
         val label = if (kind == Replacement.Cancel && pending.holdsCancel) "ยกเลิกอีกครั้งด้วยค่าธรรมเนียมที่สูงขึ้น" else kind.copy.link
         Spacer(modifier = Modifier.height(12.dp))
-        LinkRow(label, kind.copy.tag) {
+        LinkRow(label, kind.copy.tag, enabled = !repost.asking) {
             repost.startReplacement(scope, kind, pending.txid, { confirmReplacement(kind) }) {
                 if (wallet.prepareReplacement(kind, wallet.feeTiers().fast)) null else wallet.lastError ?: "เตรียมรายการใหม่ไม่สำเร็จ ลองใหม่ภายหลัง"
             }
@@ -302,7 +361,7 @@ private fun PhoneReplacementControls(
 
 /** The card of a signed replacement before its post. It shows what it pays, its new fee and what the user must know, with the confirm and a way back. */
 @Composable
-private fun ReplacementCard(held: HeldReplacement, quote: FiatQuote?, onConfirm: () -> Unit, onDrop: () -> Unit) {
+private fun ReplacementCard(held: HeldReplacement, quote: FiatQuote?, enabled: Boolean, onConfirm: () -> Unit, onDrop: () -> Unit) {
     val amount = amountText(held.prepared.amountSats.toLong(), LocalBtcUnit.current)
     val copy = held.kind.copy
     Spacer(modifier = Modifier.height(12.dp))
@@ -325,7 +384,7 @@ private fun ReplacementCard(held: HeldReplacement, quote: FiatQuote?, onConfirm:
         Spacer(modifier = Modifier.height(6.dp))
         Text(copy.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.testTag("replacement_warning"))
         Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta(copy.confirm, "replacement_confirm", onConfirm, height = 44.dp)
+        PrimaryCta(copy.confirm, "replacement_confirm", onConfirm, enabled = enabled, height = 44.dp)
         Spacer(modifier = Modifier.height(4.dp))
         LinkRow(copy.drop, "replacement_drop", color = MbBody, onClick = onDrop)
     }
@@ -416,10 +475,22 @@ internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: Send
 @Composable
 internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการเดิมออกไปแล้ว", txid, "unconfirmed_repost_out")
 
-/** What a screen shows in place of a payment of unknown outcome that a read of the chain [found]: that it went out, or that its cancel did. No Penpot board has either line yet (open item 119). */
+/**
+ * What a screen shows in place of a payment of unknown outcome that is out, [found] by a read of the chain or when the nodes were asked: that it
+ * went out, or that its cancel did. One marked [PostedPayment.earlier] may be another than the user typed, so the line speaks of the earlier
+ * payment, and a second one says that what was typed did not go. No Penpot board has these lines yet (open item 119).
+ */
 @Composable
-internal fun PaymentFoundNote(found: PostedPayment) =
-    if (found.cancelled) CancelledNote(found.txid) else OutNote("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
+internal fun PaymentFoundNote(found: PostedPayment) {
+    when {
+        found.cancelled -> CancelledNote(found.txid)
+        found.earlier -> RepostOutNote(found.txid)
+        else -> OutNote("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
+    }
+    if (found.earlier && (found.request.destination.isNotEmpty() || found.request.amountSats > 0)) Note(TYPED_NOT_SENT, "payment_found_typed")
+}
+
+private const val TYPED_NOT_SENT = "รายการที่กรอกไว้ยังไม่ได้ส่ง ถ้าเป็นคนละรายการกับรายการเดิม ให้กรอกแล้วส่งใหม่ได้"
 
 @Composable
 private fun CancelledNote(txid: String) = OutNote("ยกเลิกรายการนี้แล้ว", txid, "payment_found_cancelled")
@@ -427,7 +498,22 @@ private fun CancelledNote(txid: String) = OutNote("ยกเลิกราย�
 @Composable
 private fun OutNote(line: String, txid: String, tag: String) {
     Spacer(modifier = Modifier.height(12.dp))
-    Text("$line · txid ${shorten(txid, "…")}", color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
+    TxidToCopy("$line · txid", txid, tag, rememberCopier())
+}
+
+/**
+ * [words], a chip that copies [txid] at their right, and the whole txid under them, for the user to find in an explorer. Lines that share
+ * a [copier] say คัดลอกแล้ว one at a time.
+ */
+@Composable
+private fun TxidToCopy(words: String, txid: String, tag: String, copier: Copier) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(words, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.weight(1f).testTag(tag))
+        Spacer(modifier = Modifier.width(12.dp))
+        CopyChip(copier.copied == txid, "cta_copy_$tag") { copier.copy(txid) }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    WholeTxid(txid, "${tag}_full")
 }
 
 /** How one repost on a screen ended, with the [txid] of the guard it posted again, and whether those bytes were a [cancel]. */
@@ -458,6 +544,9 @@ internal class RepostAttempt {
         private set
 
     val running: Boolean get() = step != null
+
+    /** Whether the user's clear asks the nodes now ([ClearExit]). No repost or replacement starts meanwhile, because the answer would not know of it. Back does not wait for it. */
+    var asking: Boolean by mutableStateOf(false)
 
     /** The last repost that passed the owner check, or null. */
     var done: Reposted? by mutableStateOf(null)
@@ -519,7 +608,7 @@ internal class RepostAttempt {
      * line that says why not.
      */
     fun startReplacement(scope: CoroutineScope, kind: Replacement, from: String, confirm: suspend () -> Boolean, sign: suspend () -> String?): Job = scope.launch {
-        if (running) return@launch
+        if (running || asking) return@launch
         step = Step.Sign(kind)
         signFailure = null
         try {
@@ -534,7 +623,7 @@ internal class RepostAttempt {
      * out drops [draft] in the same step, as [start] does, because a second review of that payment would pay twice.
      */
     fun postReplacement(scope: CoroutineScope, held: HeldReplacement, draft: SendDraft, post: suspend () -> Repost): Job = scope.launch {
-        if (running) return@launch
+        if (running || asking) return@launch
         step = Step.Post(held.kind)
         val figures = if (held.kind == Replacement.Cancel) figuresByTxid[held.replaces.txid] else held.prepared
         if (figures != null) figuresByTxid[held.prepared.txid] = figures
@@ -548,7 +637,7 @@ internal class RepostAttempt {
 
     /** Asks the owner through [confirm], the check that signing asks, and only then runs [post] off the main thread for the guard [txid]. */
     suspend fun run(txid: String, confirm: suspend () -> Boolean, cancel: Boolean = false, post: suspend () -> Repost) {
-        if (running) return
+        if (running || asking) return
         step = Step.Retry
         try {
             if (confirm()) done = Reposted(txid, withContext(Dispatchers.Default) { post() }, cancel)
@@ -584,11 +673,11 @@ internal class RepostAttempt {
 
 /** The text link of BottomActions, on its own. */
 @Composable
-internal fun LinkRow(label: String, tag: String, color: androidx.compose.ui.graphics.Color = MbNavy, onClick: () -> Unit) {
+internal fun LinkRow(label: String, tag: String, color: androidx.compose.ui.graphics.Color = MbNavy, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
-        modifier = Modifier.fillMaxWidth().height(29.dp).clickable(role = Role.Button, onClick = onClick).testTag(tag),
+        modifier = Modifier.fillMaxWidth().height(29.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = color, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = if (enabled) color else color.copy(alpha = 0.4f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
 }

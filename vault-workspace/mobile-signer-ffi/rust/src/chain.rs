@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bitcoin::block::Header;
@@ -15,7 +15,7 @@ use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::{Address, BlockHash, Transaction, TxMerkleNode, Txid};
 use serde_json::Value;
 
-use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE};
+use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, forget_lost_blocks};
 use crate::proof::NotProven;
 use crate::{KeyNetwork, MobileSignerError};
 
@@ -1217,6 +1217,149 @@ pub fn chain_node_status(network: KeyNetwork) -> NodeStatus {
     }
 }
 
+/// What the nodes in use say of one transaction, the answer that says less of it first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+pub enum TxSeen {
+    /// At least one node of this network answered that it does not know it, and none that answered knows it.
+    NotKnown,
+    /// A node knows it, and no block on the best chain of a node that does holds it.
+    Unconfirmed,
+    /// A block on a node's best chain holds it.
+    InBlock,
+}
+
+/// Asks every node in use on `network` for `txid`. Fails when none gave a usable answer, which says nothing of the
+/// transaction. Blocks up to 20 seconds.
+#[uniffi::export]
+pub fn chain_find_tx(txid: String, network: KeyNetwork) -> Result<TxSeen, MobileSignerError> {
+    let txid = Txid::from_str(&txid)
+        .map_err(|e| tx_error(format!("txid is not 64 hex characters: {e}")))?;
+    check_network(network)?;
+    let (hosts, _) = net_of(network).chosen.hosts_and_generation();
+    let hosts = hosts
+        .iter()
+        .map(|host| OneHost::new(*host, network))
+        .collect();
+    find_on(hosts, network, txid, FIND_TIMEOUT)
+}
+
+/// `chain_find_tx` over `hosts`, asked side by side, in at most `limit`. A host that knows `txid` wins over every host that
+/// does not, because each keeps its own mempool and only one of them may have been given the payment. A host still silent
+/// at `limit` gave no answer, and its thread ends by itself later.
+pub(crate) fn find_on<T: Transport + Send + 'static>(
+    hosts: Vec<T>,
+    network: KeyNetwork,
+    txid: Txid,
+    limit: Duration,
+) -> Result<TxSeen, MobileSignerError> {
+    let end = Instant::now() + limit;
+    let (answered, answers) = mpsc::channel();
+    for host in hosts {
+        let answered = answered.clone();
+        std::thread::spawn(move || {
+            // Nobody listens any more once `limit` passed.
+            let _ = answered.send(seen_on(&host, network, &txid));
+        });
+    }
+    drop(answered);
+    let mut best = None;
+    let mut failures = Vec::new();
+    while let Ok(answer) = answers.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        match answer {
+            Ok(seen) => best = best.max(Some(seen)),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    best.ok_or_else(|| {
+        tx_error(format!(
+            "transaction {txid}: no host gave a usable answer ({})",
+            failures.join("; ")
+        ))
+    })
+}
+
+/// What `host` says of `txid`. An error is no answer. Only the transaction itself says that the host knows it, as for
+/// `shows`, and it says so even when the rest of the answer, the tip or the look at its block fails, because a payment that
+/// is out must never read as one that is not. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says
+/// that the host does not know it. Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
+fn seen_on(
+    host: &dyn Transport,
+    network: KeyNetwork,
+    txid: &Txid,
+) -> Result<TxSeen, MobileSignerError> {
+    let get = |path: &str| host.get(&format!("{}{path}", host.canonical()));
+    let bad = |what: String| tx_error(format!("transaction {txid}: {what}"));
+    // `answered_404` looks for the path as it was asked, with its query.
+    let path = unseen_by_caches(format!("/tx/{txid}"));
+    let body = match get(&path) {
+        Err(e) if answered_404(&e, &path) => {
+            let (genesis, name) = genesis_of(network);
+            if get("/block-height/0")?.trim() == genesis {
+                return Ok(TxSeen::NotKnown);
+            }
+            return Err(bad(format!("404 from a host that is not on {name}")));
+        }
+        answer => answer?,
+    };
+    let tx: Value = serde_json::from_str(&body).map_err(|e| bad(format!("not JSON: {e}")))?;
+    if tx["txid"] != txid.to_string().as_str() {
+        return Err(bad("the answer is another transaction".into()));
+    }
+    let Ok(mut tx) = tx_view(&tx) else {
+        return Ok(TxSeen::Unconfirmed);
+    };
+    if tx.confirmed.is_some() {
+        match get("/blocks/tip/height").map(|text| tip_height(&text)) {
+            Ok(Ok(tip)) => forget_lost_blocks(&EsploraSource(host), [&mut tx], tip),
+            _ => tx.confirmed = None,
+        }
+    }
+    Ok(match tx.confirmed {
+        Some(_) => TxSeen::InBlock,
+        None => TxSeen::Unconfirmed,
+    })
+}
+
+/// One host asked by itself, for `chain_find_tx`: no pick, no retry and no verdict, so the question changes nothing of
+/// which host the wallet uses. Its request limit counts here as everywhere, and each request gets as long as its probe.
+struct OneHost {
+    base: &'static str,
+    network: KeyNetwork,
+    agent: ureq::Agent,
+}
+
+impl OneHost {
+    fn new(host: HostSpec, network: KeyNetwork) -> Self {
+        let limit = host.probe_timeout();
+        OneHost {
+            base: host.base,
+            network,
+            agent: agent(limit, limit, limit),
+        }
+    }
+}
+
+impl Transport for OneHost {
+    fn canonical(&self) -> &'static str {
+        self.base
+    }
+
+    fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+        Ok(attempt_unless_limited(
+            self.base,
+            &|| classify(self.agent.get(url).call()),
+            &net_of(self.network).limits,
+            &Instant::now,
+        )?)
+    }
+
+    fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+        Err(MobileSignerError::InvalidPsbtJson(
+            "broadcast: a question to one host posts nothing".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn hosts_with(own: Option<&'static str>) -> Vec<HostSpec> {
     hosts_with_on(KeyNetwork::Test, own)
@@ -1255,6 +1398,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// The own node answers in under 100 ms when Tailscale is up and not at all when it is down, so a
 /// phone off the tailnet loses at most this once per `HOST_TRUST` before the public hosts.
 const OWN_NODE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// The longest `chain_find_tx` waits for its hosts, whatever they do.
+const FIND_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a round in which no host passed is answered from memory. It counts from when that round's
 /// pick began, so a caller that began its pick inside it gets the same error with no probe, but one
 /// that queued more than this far into a slow round probes again.
@@ -1701,15 +1846,20 @@ pub(crate) fn on_host_from(canonical: &str, url: &str, base: &str) -> String {
     }
 }
 
-/// `url` with a query no earlier read used when it asks about an address, so the answer is the host's and not a
-/// cache's. blockstream.info keeps such an answer for 10 seconds in several caches that expire apart, so just after a
-/// payment one address could answer from before it and the next from after it. Measured on 2026-12-23: a request header
-/// `Cache-Control: no-cache` still got cached answers, and a new query got none in 12 reads.
+/// `url` through `unseen_by_caches` when it asks about an address. blockstream.info keeps such an answer for 10 seconds in
+/// several caches that expire apart, so just after a payment one address could answer from before it and the next from
+/// after it.
 fn past_caches(url: String) -> String {
-    static READS: AtomicU64 = AtomicU64::new(0);
-    if !url.contains("/address/") {
-        return url;
+    match url.contains("/address/") {
+        true => unseen_by_caches(url),
+        false => url,
     }
+}
+
+/// `url` with a query no earlier read used, so the answer is the host's and not a cache's. Measured on 2026-12-23 on
+/// blockstream.info: a request header `Cache-Control: no-cache` still got cached answers, and a new query got none in 12 reads.
+fn unseen_by_caches(url: String) -> String {
+    static READS: AtomicU64 = AtomicU64::new(0);
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
@@ -2414,7 +2564,7 @@ mod node_choice_tests {
     }
 
     /// Held by each test that changes the mainnet hosts, which every test of this process shares.
-    static MAINNET_IN_USE: Mutex<()> = Mutex::new(());
+    pub(super) static MAINNET_IN_USE: Mutex<()> = Mutex::new(());
 
     /// What `Http` asked a host for each of `paths`, read at the same time, as the host saw them.
     fn asked_of_a_host(paths: &[&str]) -> Vec<String> {
@@ -2515,5 +2665,413 @@ mod node_choice_tests {
         test.chosen.state().verdict = None;
         chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
         assert_eq!(main.chosen.hosts(), PUBLIC_MAINNET_HOSTS);
+    }
+}
+
+#[cfg(test)]
+mod find_tx_tests {
+    use super::node_choice_tests::MAINNET_IN_USE;
+    use super::*;
+    use std::sync::Arc;
+
+    const TXID: &str = "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b";
+    const BEST: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
+    const LOST: &str = "00000000000000000000000000000000000000000000000000000000000000bb";
+    const TIP: u64 = 150_000;
+
+    /// Every way a host can answer the question.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Is {
+        InMempool,
+        InBlock,
+        /// In a block that another one replaced on the host's own best chain.
+        InLostBlock,
+        /// In a block, and the host fails to say its tip.
+        InBlockNoTip,
+        /// The transaction with a part that nobody can read.
+        Unreadable,
+        Without,
+        /// A 404 from a host of the other network, or from no node at all.
+        OtherNetwork,
+        FourOhFourToAll,
+        SignInPage,
+        AnotherTx,
+        ServerError,
+        Refuses429,
+        UnderLimit,
+        NoConnection,
+        Silent,
+    }
+
+    const EVERY: [Is; 15] = [
+        Is::InMempool,
+        Is::InBlock,
+        Is::InLostBlock,
+        Is::InBlockNoTip,
+        Is::Unreadable,
+        Is::Without,
+        Is::OtherNetwork,
+        Is::FourOhFourToAll,
+        Is::SignInPage,
+        Is::AnotherTx,
+        Is::ServerError,
+        Is::Refuses429,
+        Is::UnderLimit,
+        Is::NoConnection,
+        Is::Silent,
+    ];
+
+    /// What one host's answer says of the payment, by the rules of the question. None is no answer.
+    fn says(host: Is) -> Option<TxSeen> {
+        match host {
+            Is::InBlock => Some(TxSeen::InBlock),
+            Is::InMempool | Is::InLostBlock | Is::InBlockNoTip | Is::Unreadable => {
+                Some(TxSeen::Unconfirmed)
+            }
+            Is::Without => Some(TxSeen::NotKnown),
+            _ => None,
+        }
+    }
+
+    fn tx_json(txid: &str, block: Option<&str>) -> String {
+        let status = match block {
+            Some(hash) => format!(
+                r#"{{"confirmed":true,"block_height":{},"block_hash":"{hash}","block_time":1700000000}}"#,
+                TIP - 1
+            ),
+            None => r#"{"confirmed":false}"#.to_string(),
+        };
+        format!(
+            r#"{{"txid":"{txid}","vin":[],"vout":[{{"value":1000}}],"size":100,"weight":400,"status":{status}}}"#
+        )
+    }
+
+    struct Fake(Is);
+
+    impl Transport for Fake {
+        fn canonical(&self) -> &'static str {
+            ESPLORA_TESTNET4
+        }
+
+        fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+            let refused = |what: String| {
+                Err(MobileSignerError::InvalidPsbtJson(format!(
+                    "esplora get: {what}"
+                )))
+            };
+            let status = |code: u16| refused(format!("{url}: status code {code}"));
+            let path = url.strip_prefix(ESPLORA_TESTNET4).unwrap();
+            match self.0 {
+                Is::ServerError => return status(500),
+                Is::Refuses429 => return refused("HTTP status 429".into()),
+                Is::UnderLimit => {
+                    let now = Instant::now();
+                    return refused(limited_text("a host", now + Duration::from_secs(60), now));
+                }
+                Is::NoConnection => return refused(format!("{url}: Connection Failed")),
+                Is::Silent => {
+                    std::thread::sleep(Duration::from_secs(4));
+                    return status(500);
+                }
+                Is::SignInPage => return Ok("<html>Sign in</html>".into()),
+                Is::FourOhFourToAll => return status(404),
+                _ => {}
+            }
+            match path {
+                "/block-height/0" => Ok(genesis_of(match self.0 {
+                    Is::OtherNetwork => KeyNetwork::Main,
+                    _ => KeyNetwork::Test,
+                })
+                .0
+                .to_string()),
+                "/blocks/tip/height" if self.0 == Is::InBlockNoTip => status(500),
+                "/blocks/tip/height" => Ok(TIP.to_string()),
+                _ if path.starts_with("/block-height/") => Ok(BEST.to_string()),
+                _ if path.split('?').next() == Some(&format!("/tx/{TXID}")) => match self.0 {
+                    Is::InMempool => Ok(tx_json(TXID, None)),
+                    Is::InBlock | Is::InBlockNoTip => Ok(tx_json(TXID, Some(BEST))),
+                    Is::InLostBlock => Ok(tx_json(TXID, Some(LOST))),
+                    Is::AnotherTx => Ok(tx_json(LOST, Some(BEST))),
+                    Is::Unreadable => Ok(format!(r#"{{"txid":"{TXID}","vin":7}}"#)),
+                    _ => status(404),
+                },
+                _ => panic!("the question asked for {path}"),
+            }
+        }
+
+        fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+            panic!("a question posts nothing")
+        }
+    }
+
+    fn asked_of(hosts: &[Is], limit: Duration) -> Option<TxSeen> {
+        let hosts: Vec<Fake> = hosts.iter().map(|host| Fake(*host)).collect();
+        find_on(hosts, KeyNetwork::Test, TXID.parse().unwrap(), limit).ok()
+    }
+
+    // The payment is out once one host knows it, whatever the others say, and is not only when a node of this network says so
+    // and none knows it. Nothing else a host can answer is a word on it.
+    #[test]
+    fn every_mix_of_one_to_three_hosts_answers_by_the_one_that_knows_most() {
+        // Three hosts at once are one of each thing a host can come to: a word of its own, a quick failure, or none in time.
+        let each = [
+            Is::InBlock,
+            Is::InMempool,
+            Is::Without,
+            Is::ServerError,
+            Is::Silent,
+        ];
+        let mut mixes: Vec<Vec<Is>> = EVERY.iter().map(|a| vec![*a]).collect();
+        mixes.extend(EVERY.iter().flat_map(|a| EVERY.map(|b| vec![*a, b])));
+        for a in each {
+            mixes.extend(each.iter().flat_map(|b| each.map(|c| vec![a, *b, c])));
+        }
+        assert_eq!(mixes.len(), 15 + 15 * 15 + 5 * 5 * 5);
+        let wrong = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for part in mixes.chunks(mixes.len() / 24 + 1) {
+                let wrong = &wrong;
+                scope.spawn(move || {
+                    for mix in part {
+                        let want = mix.iter().filter_map(|host| says(*host)).max();
+                        // Only a silent host uses the whole limit, and the others get it to answer.
+                        let got = asked_of(mix, Duration::from_millis(1_500));
+                        if got != want {
+                            wrong
+                                .lock()
+                                .unwrap()
+                                .push(format!("{mix:?}: {got:?}, not {want:?}"));
+                        }
+                    }
+                });
+            }
+        });
+        let wrong = wrong.into_inner().unwrap();
+        assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    #[test]
+    fn a_question_of_no_host_is_an_error() {
+        assert_eq!(asked_of(&[], Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn a_silent_host_costs_no_more_than_the_limit_and_leaves_the_others_answer() {
+        assert!(FIND_TIMEOUT <= Duration::from_secs(20));
+        let begun = Instant::now();
+        assert_eq!(asked_of(&[Is::Silent], Duration::from_millis(300)), None);
+        assert_eq!(
+            asked_of(&[Is::Silent, Is::InMempool], Duration::from_millis(300)),
+            Some(TxSeen::Unconfirmed)
+        );
+        assert_eq!(
+            asked_of(&[Is::Without, Is::Silent], Duration::from_millis(300)),
+            Some(TxSeen::NotKnown)
+        );
+        assert!(
+            begun.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            begun.elapsed()
+        );
+    }
+
+    /// What a host on this computer answers a path: the status and the body, or None to hold the request.
+    type Says = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
+
+    /// A host on this computer, and every path it was asked for.
+    fn serve(says: Says) -> (&'static str, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base: &'static str = format!("http://{}/api", listener.local_addr().unwrap()).leak();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let mut lines = BufReader::new(socket.try_clone().unwrap()).lines();
+                let Some(Ok(line)) = lines.next() else {
+                    continue;
+                };
+                for header in lines {
+                    if header.map_or(true, |header| header.is_empty()) {
+                        break;
+                    }
+                }
+                let path = line.split(' ').nth(1).unwrap();
+                let path = path.strip_prefix("/api").unwrap_or(path).to_string();
+                seen.lock().unwrap().push(path.clone());
+                match says(&path) {
+                    None => held.push(socket),
+                    Some((status, body)) => {
+                        let answer = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(answer.as_bytes());
+                    }
+                }
+            }
+        });
+        (base, asked)
+    }
+
+    fn node(tx: Option<String>) -> Says {
+        Box::new(move |path| {
+            Some(match (path, &tx) {
+                ("/block-height/0", _) => (200, MAINNET_GENESIS.into()),
+                ("/blocks/tip/height", _) => (200, TIP.to_string()),
+                (path, Some(tx)) if path.starts_with("/tx/") => (200, tx.clone()),
+                _ => (404, "Transaction not found".into()),
+            })
+        })
+    }
+
+    /// Runs `body` while the app's mainnet choice is `hosts`, with a verdict for the first, and puts the choice back.
+    fn while_in_use(hosts: &[&'static str], body: impl FnOnce()) {
+        let _in_use = MAINNET_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
+        let net = net_of(KeyNetwork::Main);
+        let specs = hosts
+            .iter()
+            .map(|base| HostSpec {
+                base,
+                operator: Operator::Blockstream,
+            })
+            .collect::<Vec<_>>();
+        let verdict = Some(HostVerdict::Chosen(hosts[0], Instant::now()));
+        {
+            let mut state = net.chosen.state();
+            state.hosts = specs.leak();
+            state.verdict = verdict.clone();
+        }
+        let generation = net.chosen.generation();
+        body();
+        assert_eq!(net.chosen.verdict(), verdict, "the host in use");
+        assert_eq!(net.chosen.generation(), generation);
+        let now: Vec<_> = net.chosen.hosts().iter().map(|host| host.base).collect();
+        assert_eq!(now, hosts, "the hosts in use");
+        chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
+    }
+
+    fn ask() -> Result<TxSeen, MobileSignerError> {
+        chain_find_tx(TXID.into(), KeyNetwork::Main)
+    }
+
+    // The export itself over real HTTP, on hosts of this computer: the second host has the payment that the host in use does not.
+    #[test]
+    fn the_export_asks_every_host_of_the_choice_and_changes_none_of_it() {
+        let (without, asked_without) = serve(node(None));
+        let (with, asked_with) = serve(node(Some(tx_json(TXID, None))));
+        while_in_use(&[without, with], || {
+            assert_eq!(ask().unwrap(), TxSeen::Unconfirmed);
+            assert_eq!(ask().unwrap(), TxSeen::Unconfirmed);
+        });
+        let of_tx = |asked: &Arc<Mutex<Vec<String>>>| -> Vec<String> {
+            let asked = asked.lock().unwrap();
+            asked
+                .iter()
+                .filter(|path| path.starts_with("/tx/"))
+                .cloned()
+                .collect()
+        };
+        for asked in [of_tx(&asked_without), of_tx(&asked_with)] {
+            assert_eq!(
+                asked.len(),
+                2,
+                "each host is asked once by each question: {asked:?}"
+            );
+            assert_ne!(
+                asked[0], asked[1],
+                "a cache could answer the second question"
+            );
+            for path in asked {
+                assert_eq!(path.split('?').next(), Some(&*format!("/tx/{TXID}")));
+                assert!(path.contains('?'), "{path}");
+            }
+        }
+    }
+
+    // A list of one, as for a node the user picked, with each status as ureq and `classify` word it.
+    #[test]
+    fn the_export_over_one_host_reads_each_real_answer_by_the_same_rule() {
+        let block = |hash| tx_json(TXID, Some(hash));
+        let best: fn(&str) -> Option<(u16, String)> = |path| {
+            (path.starts_with("/block-height/") && path != "/block-height/0")
+                .then(|| (200, BEST.to_string()))
+        };
+        let with_best = move |tx: String| -> Says {
+            let node = node(Some(tx));
+            Box::new(move |path| best(path).or_else(|| node(path)))
+        };
+        let always = |status, body: &'static str| -> Says {
+            Box::new(move |_| Some((status, body.to_string())))
+        };
+        let testnet: Says = Box::new(|path| {
+            Some(match path {
+                "/block-height/0" => (200, TESTNET4_GENESIS.into()),
+                _ => (404, "Transaction not found".into()),
+            })
+        });
+        let cases: Vec<(&str, Says, Option<TxSeen>)> = vec![
+            ("a node without it", node(None), Some(TxSeen::NotKnown)),
+            (
+                "in the mempool",
+                node(Some(tx_json(TXID, None))),
+                Some(TxSeen::Unconfirmed),
+            ),
+            ("in a block", with_best(block(BEST)), Some(TxSeen::InBlock)),
+            (
+                "in a lost block",
+                with_best(block(LOST)),
+                Some(TxSeen::Unconfirmed),
+            ),
+            ("a node of the other network", testnet, None),
+            ("a 404 to every path", always(404, "nothing here"), None),
+            ("a sign-in page", always(200, "<html>Sign in</html>"), None),
+            ("another transaction", node(Some(tx_json(LOST, None))), None),
+            ("a server error", always(500, "oops"), None),
+            ("a bad gateway", always(502, "oops"), None),
+            ("a request limit", always(429, "Too Many Requests"), None),
+        ];
+        for (what, says, want) in cases {
+            let (base, _) = serve(says);
+            while_in_use(&[base], || assert_eq!(ask().ok(), want, "{what}"));
+        }
+        while_in_use(&["http://127.0.0.1:1/api"], || {
+            assert_eq!(ask().ok(), None, "nobody listens")
+        });
+    }
+
+    #[test]
+    fn a_host_that_answers_429_is_left_alone_by_the_next_question() {
+        let (base, asked) = serve(Box::new(|_| Some((429, "Too Many Requests".into()))));
+        while_in_use(&[base], || {
+            assert!(ask().is_err());
+            assert!(ask().unwrap_err().to_string().contains("429"));
+        });
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            1,
+            "one request, then its limit"
+        );
+    }
+
+    #[test]
+    fn a_txid_that_is_none_is_refused_before_any_request() {
+        let (base, asked) = serve(node(None));
+        while_in_use(&[base], || {
+            for bad in [
+                "",
+                "ab",
+                &TXID[1..],
+                &format!("{TXID}00"),
+                &TXID.replace('4', "g"),
+                "../blocks",
+            ] {
+                let refused = chain_find_tx(bad.into(), KeyNetwork::Main).unwrap_err();
+                assert!(refused.to_string().contains("64 hex"), "{bad}: {refused}");
+            }
+        });
+        assert!(asked.lock().unwrap().is_empty());
     }
 }

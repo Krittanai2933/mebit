@@ -1444,6 +1444,8 @@ internal val UniffiVTableCallbackInterfaceSignStepsUniffiByValue.`uniffiFree`: U
 
 
 
+
+
 internal object UniffiLib {
     init {
             uniffiCallbackInterfacePairingCodes.register(this)
@@ -1624,6 +1626,15 @@ internal object UniffiLib {
         uniffiCallStatus: UniffiRustCallStatus,
     ): RustBufferByValue = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_fn_func_chain_check_node(
         `base`,
+        `network`,
+        uniffiCallStatus,
+    )
+    fun uniffi_mobile_signer_ffi_fn_func_chain_find_tx(
+        `txid`: RustBufferByValue,
+        `network`: RustBufferByValue,
+        uniffiCallStatus: UniffiRustCallStatus,
+    ): RustBufferByValue = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_fn_func_chain_find_tx(
+        `txid`,
         `network`,
         uniffiCallStatus,
     )
@@ -2475,6 +2486,9 @@ internal object UniffiLib {
     )
     fun uniffi_mobile_signer_ffi_checksum_func_chain_check_node(
     ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_chain_check_node(
+    )
+    fun uniffi_mobile_signer_ffi_checksum_func_chain_find_tx(
+    ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_chain_find_tx(
     )
     fun uniffi_mobile_signer_ffi_checksum_func_chain_node_status(
     ): Short = mobile_signer_ffi.cinterop.uniffi_mobile_signer_ffi_checksum_func_chain_node_status(
@@ -5051,6 +5065,24 @@ public object FfiConverterTypeQrScanProgress : FfiConverterRustBuffer<QrScanProg
 
 
 
+public object FfiConverterTypeTxSeen: FfiConverterRustBuffer<TxSeen> {
+    override fun read(buf: ByteBuffer): TxSeen = try {
+        TxSeen.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: TxSeen): ULong = 4UL
+
+    override fun write(value: TxSeen, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 public object FfiConverterTypeTxoOwner: FfiConverterRustBuffer<TxoOwner> {
     override fun read(buf: ByteBuffer): TxoOwner = try {
         TxoOwner.values()[buf.getInt() - 1]
@@ -5603,6 +5635,21 @@ public actual fun `chainCheckNode`(`base`: kotlin.String, `network`: KeyNetwork)
     return FfiConverterTypeNodeCheck.lift(uniffiRustCall { uniffiRustCallStatus ->
         UniffiLib.uniffi_mobile_signer_ffi_fn_func_chain_check_node(
             FfiConverterString.lower(`base`),
+            FfiConverterTypeKeyNetwork.lower(`network`),
+            uniffiRustCallStatus,
+        )
+    })
+}
+
+/**
+ * Asks every node in use on `network` for `txid`. Fails when none gave a usable answer, which says nothing of the
+ * transaction. Blocks up to 20 seconds.
+ */
+@Throws(MobileSignerException::class)
+public actual fun `chainFindTx`(`txid`: kotlin.String, `network`: KeyNetwork): TxSeen {
+    return FfiConverterTypeTxSeen.lift(uniffiRustCallWithError(MobileSignerExceptionErrorHandler) { uniffiRustCallStatus ->
+        UniffiLib.uniffi_mobile_signer_ffi_fn_func_chain_find_tx(
+            FfiConverterString.lower(`txid`),
             FfiConverterTypeKeyNetwork.lower(`network`),
             uniffiRustCallStatus,
         )

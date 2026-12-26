@@ -159,6 +159,7 @@ class OrganizeVaultSendSpecTest {
                     if (distinct() < m) note("post at ${distinct()} distinct fingerprints of $m")
                     HotSendResult(txid)
                 },
+                findTx = ASKS_NO_NODE,
             ),
             link = HardwareLink(pairings = null, network = KeyNetwork.TEST) { device(it.id.removePrefix("key").toInt()) },
         )

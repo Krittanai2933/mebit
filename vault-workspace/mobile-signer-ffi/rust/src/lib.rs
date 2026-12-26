@@ -989,6 +989,10 @@ mod tests {
                 "func_chain_node_status",
                 chain::uniffi_mobile_signer_ffi_checksum_func_chain_node_status(),
             ),
+            (
+                "func_chain_find_tx",
+                chain::uniffi_mobile_signer_ffi_checksum_func_chain_find_tx(),
+            ),
         ];
         for (name, checksum) in checksums {
             let check =

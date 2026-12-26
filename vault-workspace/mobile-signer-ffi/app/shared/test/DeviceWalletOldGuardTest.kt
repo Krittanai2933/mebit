@@ -128,7 +128,7 @@ class DeviceWalletOldGuardTest {
             removeBrokenRecord(old, run)
             assertFalse(run.app.pay(run.jadeOrSafe7), story)
 
-            assertTrue(run.chain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend, story)) }, story)
+            assertEquals(ClearAnswer.Cleared, run.chain().run { clearNow(assertNotNull(unconfirmedSend, story)) }, story)
             run.step()
             assertNull(run.chain().unconfirmedSend, "one clear is enough, $story")
             assertTrue(run.app.pay(run.jadeOrSafe7), story)
@@ -232,7 +232,7 @@ class DeviceWalletOldGuardTest {
             assertEquals(OTHER_SIGNED_TXID, assertIs<UnconfirmedSend>(run.chain().unconfirmedSend, story).txid, "its own first, $story")
             val own = run.chain()
             when (way) {
-                "clear" -> assertTrue(own.clearUnconfirmedSend(assertNotNull(own.unconfirmedSend)), story)
+                "clear" -> assertEquals(ClearAnswer.Cleared, own.clearNow(assertNotNull(own.unconfirmedSend)), story)
                 "repost" -> assertEquals(Repost.Out, own.repost(), story)
                 else -> {
                     run.app.history = listOf(HotTx(OTHER_SIGNED_TXID, -10_500, 0u, null))
@@ -245,11 +245,11 @@ class DeviceWalletOldGuardTest {
             run.posts.clear()
             assertFalse(run.app.pay(run.jadeOrSafe7), story)
             assertEquals(emptyList(), run.posts, story)
-            assertTrue(run.chain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }, story)
+            assertEquals(ClearAnswer.Cleared, run.chain().run { clearNow(assertNotNull(unconfirmedSend)) }, story)
             run.step()
             assertTrue(run.app.pay(run.jadeOrSafe7), story)
             run.launch()
-            assertNull(run.phone.guards.text, story)
+            assertEquals(emptyList(), run.phone.guards.guardLines(), story)
         }
     }
 
@@ -261,13 +261,13 @@ class DeviceWalletOldGuardTest {
         val seen = assertIs<UnconfirmedSend>(chain.unconfirmedSend)
         // The phone wallet of the key raised the fee of the older payment.
         assertEquals(Swap.Written, PendingPayments(run.phone.guards).swap(fp, seen, UnconfirmedSend(OTHER_SIGNED_TXID, 950L, OTHER_SIGNED_HEX, listOf(SIGNED_TXID))))
-        assertTrue(chain.clearUnconfirmedSend(seen))
+        assertEquals(ClearAnswer.Cleared, chain.clearNow(seen))
         assertEquals(OTHER_SIGNED_TXID, assertIs<UnconfirmedSend>(chain.unconfirmedSend).txid, "the replacement shows in its place")
         assertFalse(run.app.pay(run.jadeOrSafe7))
 
         // A damage the user did not see: the screen shows a payment while the file goes bad.
         run.phone.guards.text += "x"
-        assertTrue(chain.clearUnconfirmedSend(assertNotNull(chain.unconfirmedSend)))
+        assertEquals(ClearAnswer.Cleared, chain.clearNow(assertNotNull(chain.unconfirmedSend)))
         assertEquals(DamagedGuard, chain.unconfirmedSend)
         assertFalse(run.app.pay(run.jadeOrSafe7))
         assertEquals(emptyList(), run.posts)
@@ -291,8 +291,8 @@ class DeviceWalletOldGuardTest {
             val deviceChain = run.chain(taproot)
             assertNotNull(phoneChain.unconfirmedSend)
             assertNotNull(deviceChain.unconfirmedSend)
-            val cleared = if (byDevice) deviceChain.clearUnconfirmedSend(assertNotNull(deviceChain.unconfirmedSend)) else phoneChain.clearUnconfirmedSend(assertNotNull(phoneChain.unconfirmedSend))
-            assertTrue(cleared)
+            val cleared = if (byDevice) deviceChain.clearNow(assertNotNull(deviceChain.unconfirmedSend)) else phoneChain.clearNow(assertNotNull(phoneChain.unconfirmedSend))
+            assertEquals(ClearAnswer.Cleared, cleared)
             assertTrue(run.app.pay(phoneWallet), "byDevice=$byDevice")
             assertTrue(run.app.pay(taproot), "byDevice=$byDevice")
             assertFalse(run.app.pay(legacy), "its own payment is another one, byDevice=$byDevice")
@@ -353,7 +353,7 @@ class DeviceWalletOldGuardTest {
             val chain = run.chain()
             val older = assertIs<UnconfirmedSend>(chain.unconfirmedSend)
             run.keyDeletedInRead(read)
-            assertTrue(chain.clearUnconfirmedSend(older), "read $read")
+            assertEquals(ClearAnswer.Cleared, chain.clearNow(older), "read $read")
             if (run.app.wallets.listed.isNotEmpty()) {
                 assertTrue(read > 2, "the clear read the file ${read - 1} times")
                 return@runBlocking
@@ -410,7 +410,7 @@ class DeviceWalletOldGuardTest {
                 val wallet: GuardExits = if (byDevice) run.chain(jade) else run.app.singleSigs.chain(phoneWallet).apply { refresh() }
                 assertEquals(DamagedGuard, wallet.unconfirmedSend, story)
 
-                val deleted = run.keyDeletedAtLook(look) { assertTrue(wallet.clearUnconfirmedSend(DamagedGuard), story) }
+                val deleted = run.keyDeletedAtLook(look) { assertEquals(ClearAnswer.Cleared, wallet.clearNow(DamagedGuard), story) }
 
                 assertEquals(before, others.map(guards::guardOf), "the other wallets keep what they had, $story")
                 run.launch()
@@ -445,7 +445,7 @@ class DeviceWalletOldGuardTest {
             run.app.addHardware(WalletKind.TREZOR_SAFE7, fp, AddressType.LEGACY)
             assertFalse(run.app.pay(run.jadeOrSafe7), "$old")
             assertEquals(emptyList(), run.posts, "$old")
-            assertTrue(run.chain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }, "$old")
+            assertEquals(ClearAnswer.Cleared, run.chain().run { clearNow(assertNotNull(unconfirmedSend)) }, "$old")
             assertTrue(run.app.pay(run.jadeOrSafe7), "$old")
         }
     }
@@ -460,7 +460,7 @@ class DeviceWalletOldGuardTest {
             run.step()
             val chain = run.app.singleSigs.chain(wallet).apply { refresh() }
             assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(chain.unconfirmedSend).txid)
-            assertTrue(chain.clearUnconfirmedSend(assertNotNull(chain.unconfirmedSend)))
+            assertEquals(ClearAnswer.Cleared, chain.clearNow(assertNotNull(chain.unconfirmedSend)))
             run.step()
             assertTrue(run.app.pay(wallet), "restarts=$restarts")
             assertTrue(run.app.pay(run.jadeOrSafe7), "one clear speaks for the key's older payment, restarts=$restarts")
@@ -493,7 +493,7 @@ class DeviceWalletOldGuardTest {
             run.phone.shelf.places.values.forEach { it.write = WriteResult.Unavailable(Why.Other) }
             val chain = run.chain()
             val guard = assertNotNull(chain.unconfirmedSend, story)
-            assertFalse(chain.clearUnconfirmedSend(guard), story)
+            assertEquals(ClearAnswer.NotSaved, chain.clearNow(guard), story)
             assertEquals(guard, chain.unconfirmedSend, story)
             run.phone.guards.failWrite = false
             run.phone.guards.failDelete = false
@@ -501,7 +501,7 @@ class DeviceWalletOldGuardTest {
             assertFalse(run.app.pay(run.jadeOrSafe7), story)
             assertEquals(emptyList(), run.posts, story)
             removeBrokenRecord(old, run)
-            assertTrue(run.chain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }, story)
+            assertEquals(ClearAnswer.Cleared, run.chain().run { clearNow(assertNotNull(unconfirmedSend)) }, story)
             run.launch()
             assertTrue(run.app.pay(run.jadeOrSafe7), story)
         }
@@ -523,13 +523,13 @@ class DeviceWalletOldGuardTest {
             val own = assertIs<UnconfirmedSend>(wallet.unconfirmedSend, story)
             run.phone.guards.failWrite = true
             run.phone.guards.failDelete = true
-            assertFalse(wallet.clearUnconfirmedSend(own), story)
+            assertEquals(ClearAnswer.NotSaved, wallet.clearNow(own), story)
             assertEquals(own, wallet.unconfirmedSend, story)
             run.phone.guards.failWrite = false
             run.phone.guards.failDelete = false
             assertFalse(pay(), story)
             assertEquals(1, run.posts.size, "only the first payment reached the node, $story")
-            assertTrue(wallet.clearUnconfirmedSend(own), story)
+            assertEquals(ClearAnswer.Cleared, wallet.clearNow(own), story)
             assertTrue(pay(), story)
         }
     }
@@ -561,7 +561,7 @@ class DeviceWalletOldGuardTest {
         run.phone.guards.text = "* damaged\n${wallet.guardKey} cleared\n"
         assertEquals(DamagedGuard, run.chain(wallet).unconfirmedSend)
         assertTrue(run.chain(wallet).unconfirmedClearOffered(), "the way out is there at once")
-        assertTrue(run.chain(wallet).clearUnconfirmedSend(DamagedGuard))
+        assertEquals(ClearAnswer.Cleared, run.chain(wallet).clearNow(DamagedGuard))
         repeat(2) {
             run.launch()
             assertNull(run.chain(run.app.hardware.all.single()).unconfirmedSend)

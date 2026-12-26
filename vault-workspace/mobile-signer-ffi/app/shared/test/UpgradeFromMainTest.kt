@@ -120,6 +120,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
                     posts++
                     HotSendResult(SIGNED_TXID)
                 },
+                findTx = ASKS_NO_NODE,
             ),
             quoteSend = { _, _, _, _, _, amount, rate -> QuotedSend(rate * 141uL, amount ?: 50_000uL, 0uL, 141uL) },
             prepareAtRate = { _, _, _, _, _, amount, rate -> PreparedSend(SIGNED_TXID, SIGNED_HEX, rate * 141uL, amount) },
