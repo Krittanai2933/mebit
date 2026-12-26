@@ -1,5 +1,7 @@
 package com.mebit.app.feature.send
 
+import com.mebit.app.data.EARLIER_NOT_ASKED
+import com.mebit.app.data.EARLIER_WAITS
 import com.mebit.app.data.GUARD_NOT_SAVED
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -54,6 +56,19 @@ class ReviewIssueTest {
         assertNull(reviewIssue(refused = false, failed = false, failure = GUARD_NOT_SAVED), "a line from an attempt this screen did not make")
         assertEquals(ReviewIssue.SignRefused, reviewIssue(refused = true, failed = true, failure = GUARD_NOT_SAVED))
         assertEquals(ReviewIssue.BroadcastUnknown, reviewIssue(refused = false, failed = true, unconfirmedSend = true, failure = GUARD_NOT_SAVED))
+    }
+
+    // A payment that the user cleared may still be out. Nothing went this time, so the banner says so and what is missing, and never that it failed.
+    @Test
+    fun anEarlierPaymentThatMayBeOutNamesWhatIsMissing() {
+        for (line in listOf(EARLIER_NOT_ASKED, EARLIER_WAITS)) {
+            assertEquals(ReviewIssue("ยังไม่ได้ส่ง", line, "earlier_payment"), reviewIssue(refused = false, failed = true, failure = line))
+            assertNull(reviewIssue(refused = false, failed = false, failure = line), "a line from an attempt this screen did not make")
+            assertNull(reviewIssue(refused = false, failed = true, failure = line, reposted = true), "the page says where the payment went")
+            assertEquals(ReviewIssue.BroadcastUnknown, reviewIssue(refused = false, failed = true, unconfirmedSend = true, failure = line))
+        }
+        assertEquals("ยังถามโหนดไม่ได้ว่ารายการเดิมออกไปแล้วหรือยัง จึงยังส่งใหม่ไม่ได้ ลองอีกครั้ง หรือเปลี่ยนโหนดในหน้าตั้งค่า", EARLIER_NOT_ASKED)
+        assertEquals("โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้", EARLIER_WAITS)
     }
 
     // A block only the network would make says so. Before, every refused sign showed the failed-post banner, which named no reason
