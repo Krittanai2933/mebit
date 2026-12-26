@@ -157,6 +157,17 @@ private fun NamedApp.gateReturns(before: (Int) -> Unit = {}): Int {
     return 6
 }
 
+/** A store where another thread's [between] lands after the probe answered and before the sync, or the start over, goes on. */
+internal class SlowProbe(private val inner: FakeVaultsStorage) : VaultsStorage by inner {
+    var between: () -> Unit = {}
+
+    override fun probe(): VaultsProbe = inner.probe().also {
+        val run = between
+        between = {}
+        run()
+    }
+}
+
 /** GitHub issue #151: the passcode is turned off and set again while the app is in memory. */
 class BookAfterLockCycleTest {
     private suspend fun assertEverythingOpensLater(iphone: Iphone, app: NamedApp, before: VaultBook, keys: List<String>, case: String) {
@@ -528,17 +539,6 @@ class BookAfterLockCycleTest {
         app.gateReturns()
         iphone.phone.open()
         assertEquals(Marker.Kept, iphone.phone.shelf.marker)
-    }
-
-    /** A store where another thread's [between] lands after the probe answered and before the sync goes on. */
-    private class SlowProbe(private val inner: FakeVaultsStorage) : VaultsStorage by inner {
-        var between: () -> Unit = {}
-
-        override fun probe(): VaultsProbe = inner.probe().also {
-            val run = between
-            between = {}
-            run()
-        }
     }
 
     @Test

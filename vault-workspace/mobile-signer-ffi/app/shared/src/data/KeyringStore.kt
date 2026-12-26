@@ -324,7 +324,7 @@ class KeyringStore internal constructor(
             )
         }
         if (!saved) {
-            lastError = vaultsNoticeText(book.health) ?: vaultsNoticeText(VaultsHealth.SaveFailed)
+            lastError = if (book.health == VaultsHealth.KeyGone) START_LIST_FIRST_LINE else vaultsNoticeText(book.health) ?: vaultsNoticeText(VaultsHealth.SaveFailed)
             return false
         }
         stagedPairing?.let { pairings?.write(p.fingerprint, it) }

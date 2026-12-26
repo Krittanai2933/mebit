@@ -219,6 +219,7 @@ internal fun nameSaveLine(target: NameTarget, result: NameSave, health: VaultsHe
     NameSave.Taken -> if (target is NameTarget.Key) KEY_NAME_TAKEN_LINE else "มี Wallet อื่นใช้ชื่อนี้แล้ว"
     NameSave.NotSaved -> when (health) {
         VaultsHealth.Damaged, VaultsHealth.Newer -> vaultsNoticeText(health)
+        VaultsHealth.KeyGone -> START_LIST_FIRST_LINE
         VaultsHealth.Ok, VaultsHealth.SaveFailed -> "บันทึกชื่อไม่สำเร็จ ชื่อเดิมยังอยู่ ลองอีกครั้ง"
     }
 }

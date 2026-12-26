@@ -44,6 +44,7 @@ import com.mebit.app.data.CreateWalletDraft
 import com.mebit.app.data.DELETE_AUTH_FAILED_LINE
 import com.mebit.app.data.DeleteAuthOutcome
 import com.mebit.app.data.DeviceLink
+import com.mebit.app.data.confirmOwnerFor
 import com.mebit.app.data.confirmOwnerForDelete
 import com.mebit.app.data.FakeDevice
 import com.mebit.app.data.bleLink
@@ -81,12 +82,14 @@ import com.mebit.app.data.problemOf
 import com.mebit.app.data.Replacement
 import com.mebit.app.data.SaveState
 import com.mebit.app.data.ScanBlocked
+import com.mebit.app.data.START_LIST_FIRST_LINE
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.StartNotice
 import com.mebit.app.data.VaultCreate
 import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultRemoval
 import com.mebit.app.data.VaultSend
+import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.keySigners
 import com.mebit.app.data.Wallets
 import com.mebit.app.data.addRefusalLine
@@ -169,6 +172,9 @@ import com.mebit.app.feature.send.DEMO_TX
 import com.mebit.app.feature.send.VaultReceiveScreen
 import com.mebit.app.feature.send.DELETE_KEY_FAILED_LINE
 import com.mebit.app.feature.send.REMOVE_FAILED_LINE
+import com.mebit.app.feature.send.START_LIST_AUTH_FAILED_LINE
+import com.mebit.app.feature.send.START_LIST_FAILED_LINE
+import com.mebit.app.feature.send.START_LIST_REASON
 import com.mebit.app.feature.send.WalletChoice
 import com.mebit.app.feature.send.singleSigDeleteItem
 import com.mebit.app.feature.send.walletChoices
@@ -326,6 +332,9 @@ internal fun MebitNavHost(
         land(stackAfterOpen(backStack, stopFor(backStack.last(), route, place)))
     }
 
+    // Another try fails the same way while the saved list's key is gone, so the line then says what comes first.
+    fun orStartListFirst(line: String): String = if (vaults.health == VaultsHealth.KeyGone) START_LIST_FIRST_LINE else line
+
     // Confirm Key's tap in a one-key wallet's setup: the wallet of the key the device read, saved under the type picked, then 3.5.2 alone.
     suspend fun saveHardwareWallet(label: String): String? {
         val read = keyring.pending ?: return CREATE_FAILED_LINE
@@ -342,7 +351,7 @@ internal fun MebitNavHost(
                 null
             }
             is HardwareAdd.Duplicate -> duplicateLine(added.name)
-            is HardwareAdd.Unreadable, HardwareAdd.NotSaved -> CREATE_FAILED_LINE
+            is HardwareAdd.Unreadable, HardwareAdd.NotSaved -> orStartListFirst(CREATE_FAILED_LINE)
         }
     }
 
@@ -461,7 +470,7 @@ internal fun MebitNavHost(
             }
             is SingleSigAdd.Duplicate -> duplicateLine(added.name)
             SingleSigAdd.KeyNotSaved -> keyNotKeptText(phone.session)
-            is SingleSigAdd.Unreadable, SingleSigAdd.NotSaved -> CREATE_FAILED_LINE
+            is SingleSigAdd.Unreadable, SingleSigAdd.NotSaved -> orStartListFirst(CREATE_FAILED_LINE)
         }
     }
 
@@ -552,7 +561,7 @@ internal fun MebitNavHost(
             }
             when (result) {
                 KeyRemoval.Removed, KeyRemoval.Refused -> Unit
-                KeyRemoval.NotErased -> keyDeleteError = DELETE_KEY_FAILED_LINE
+                KeyRemoval.NotErased -> keyDeleteError = orStartListFirst(DELETE_KEY_FAILED_LINE)
             }
         }
     }
@@ -564,7 +573,24 @@ internal fun MebitNavHost(
         ) { check ->
             when (wallets.removeBrokenKey(key.place, vaults) { check(key.name) }) {
                 KeyRemoval.Removed, KeyRemoval.Refused -> Unit
-                KeyRemoval.NotErased -> keyDeleteError = DELETE_KEY_FAILED_LINE
+                KeyRemoval.NotErased -> keyDeleteError = orStartListFirst(DELETE_KEY_FAILED_LINE)
+            }
+        }
+    }
+
+    fun startNewList() {
+        if (deleteBusy) return
+        deleteBusy = true
+        scope.launch {
+            try {
+                removeLine = null
+                removeLine = when (confirmOwnerFor(biometrics, START_LIST_REASON)) {
+                    DeleteAuthOutcome.Passed -> if (withContext(Dispatchers.Default) { vaults.startOver() }) null else START_LIST_FAILED_LINE
+                    DeleteAuthOutcome.Cancelled -> null
+                    DeleteAuthOutcome.Failed -> START_LIST_AUTH_FAILED_LINE
+                }
+            } finally {
+                deleteBusy = false
             }
         }
     }
@@ -1008,6 +1034,7 @@ internal fun MebitNavHost(
                             onOpenHardware = { w -> openHardware(w.id, MovieRoute.HardwareHome) },
                             onRemoveHardware = { removeHardware(it) },
                             onRename = { naming = it },
+                            onStartList = { startNewList() },
                         )
                     }
                     MovieRoute.VaultDetail -> VaultDetailScreen(
@@ -1370,6 +1397,7 @@ internal fun MebitNavHost(
                             onChoose = { openReceive(it) },
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
+                            line = START_LIST_FIRST_LINE.takeIf { vaults.health == VaultsHealth.KeyGone },
                         )
                     }
                     MovieRoute.HardwareHome -> shownHardware?.let { w ->

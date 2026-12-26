@@ -55,8 +55,10 @@ import com.mebit.ffi.signer.WalletImport
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.HardwareWallet
 import com.mebit.app.data.NameTarget
+import com.mebit.app.data.START_LIST
 import com.mebit.app.data.SavedVaults
 import com.mebit.app.data.VaultDraft
+import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.VaultsNotice
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.feature.keys.renameAction
@@ -64,6 +66,7 @@ import com.mebit.app.feature.onboarding.NotSavedNotice
 import com.mebit.app.feature.send.ConfirmSheet
 import com.mebit.app.feature.send.RemoveHardwareSheet
 import com.mebit.app.feature.send.RemoveWalletSheet
+import com.mebit.app.feature.send.StartListSheet
 import com.mebit.app.feature.send.homeBalanceText
 import com.mebit.app.feature.send.removeSheetTitle
 import com.mebit.app.feature.send.removeVaultBody
@@ -148,7 +151,8 @@ internal fun walletsTotal(cards: List<SpendingCard>, vaults: List<Long?>, wallet
  * [SpendingCard.badge], then each Jade or Safe 7 one-key wallet (1.8.1), then one card per vault. No back chip, no Keyring link, no buttons under the list. Kept though no board
  * draws them: the vaults notice, the line for places that did not open, and [inUse]'s not-saved line, which tells the user straight after
  * setup that this phone does not hold the key. Each card's ⋯ renames it ([onRename]) or removes it after a confirm (1.8.8 and 1.8.9),
- * and [removeLine] says a removal failed. [vaultSats] is a vault's balance, null while unknown, and [vaultBadge] its card's [vaultKeyBadge].
+ * and [removeLine] says a removal failed. Under the notice for a book that will never open, a button starts a new list after a confirm
+ * ([onStartList]), and [removeLine] says that failed too. [vaultSats] is a vault's balance, null while unknown, and [vaultBadge] its card's [vaultKeyBadge].
  */
 @Composable
 fun VaultListScreen(
@@ -178,7 +182,9 @@ fun VaultListScreen(
     onOpenHardware: (HardwareWallet) -> Unit = {},
     onRemoveHardware: (HardwareWallet) -> Unit = {},
     onRename: (NameTarget) -> Unit = {},
+    onStartList: () -> Unit = {},
 ) {
+    var startingList by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<SpendingCard?>(null) }
     var removingVault by remember { mutableStateOf<CreatedVault?>(null) }
     var removingHardware by remember { mutableStateOf<HardwareWallet?>(null) }
@@ -224,6 +230,10 @@ fun VaultListScreen(
         listTotal(spending, vaults, vaultSats, walletUnopened = unopenedNotice != null, hardware = hardware, unit = LocalBtcUnit.current)?.let { TotalLine(it, "vaults_total") }
         Spacer(modifier = Modifier.height(25.dp))
         VaultsNotice(vaults)
+        if (vaults.health == VaultsHealth.KeyGone) {
+            SecondaryCta(START_LIST, "cta_start_list", { startingList = true })
+            Spacer(modifier = Modifier.height(12.dp))
+        }
         unopenedNotice?.let {
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, modifier = Modifier.testTag("wallets_unopened"))
             Spacer(modifier = Modifier.height(12.dp))
@@ -299,9 +309,18 @@ fun VaultListScreen(
             )
             Spacer(modifier = Modifier.height(11.dp))
         }
-        if (spending.isEmpty() && hardware.isEmpty() && draft.created.isEmpty()) {
+        if (spending.isEmpty() && hardware.isEmpty() && draft.created.isEmpty() && vaults.health != VaultsHealth.KeyGone) {
             Text("ยังไม่มี Wallet", modifier = Modifier.testTag("vaults_empty"))
         }
+    }
+    if (startingList) {
+        StartListSheet(
+            onConfirm = {
+                startingList = false
+                onStartList()
+            },
+            onCancel = { startingList = false },
+        )
     }
     if (adding) {
         AddWalletSheet(

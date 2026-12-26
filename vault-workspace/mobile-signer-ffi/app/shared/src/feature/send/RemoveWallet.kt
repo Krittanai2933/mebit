@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.data.BookSaving
 import com.mebit.app.data.KeySourceLabel
+import com.mebit.app.data.START_LIST
 import com.mebit.app.ui.components.CoverableSheet
 import com.mebit.app.ui.components.DeleteItem
 import com.mebit.app.ui.components.PrimaryCta
@@ -130,6 +133,7 @@ internal fun removeVaultBody(m: Int, n: Int) = "เหรียญยังอ�
 /**
  * Penpot 4.1.1.2's sheet, which every delete from a card's menu confirms in: [title], [body], then [buttons]. A swipe down or a tap outside is [onCancel].
  * An [icon] is drawn on a tile above the title, as 7.1.1's warning is.
+ * Where the sheet is taller than the page, the text and the buttons scroll as one, so the buttons come after the text.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,7 +144,14 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
         containerColor = MbWhite,
         modifier = Modifier.testTag(tag),
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
+        val scroll = rememberScrollState()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Off while everything fits. A scroll with nowhere to go still takes the drag before the sheet does, and iOS then drops a gentle flick's speed, so the sheet springs back.
+                .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+        ) {
             if (icon != null) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(MbIconWash), contentAlignment = Alignment.Center) {
                     Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(28.dp))
@@ -153,6 +164,28 @@ internal fun ConfirmSheet(tag: String, title: String, body: String, onCancel: ()
             Spacer(modifier = Modifier.height(16.dp))
             buttons()
         }
+    }
+}
+
+/** The OS prompt's reason for [StartListSheet]'s confirm. */
+internal const val START_LIST_REASON = "เริ่มรายการ Wallet ใหม่"
+
+internal const val START_LIST_AUTH_FAILED_LINE = "ยืนยันตัวตนไม่สำเร็จ · ยังไม่ได้$START_LIST"
+
+internal const val START_LIST_FAILED_LINE = "${START_LIST}ไม่สำเร็จ ลองอีกครั้ง"
+
+/** The confirm of the Wallet list's [START_LIST], for a book that will never open ([com.mebit.app.data.VaultsHealth.KeyGone]). No Penpot board has it. The owner check comes after its confirm. */
+@Composable
+internal fun StartListSheet(onConfirm: () -> Unit, onCancel: () -> Unit) {
+    ConfirmSheet(
+        tag = "dialog_start_list",
+        title = "เริ่มรายการ Wallet ใหม่ไหม",
+        body = "Wallet เดิมและกุญแจ Jade กับ Safe 7 ต้องเพิ่มกลับเอง · Wallet หลายกุญแจใช้ไฟล์ที่ส่งออกไว้ · Wallet กุญแจเดียวสร้างใหม่จากกุญแจเดิมได้ · กุญแจในเครื่องไม่ถูกลบ",
+        onCancel = onCancel,
+    ) {
+        PrimaryCta(START_LIST, "cta_start_list_confirm", onConfirm)
+        Spacer(modifier = Modifier.height(10.dp))
+        SecondaryCta("ยกเลิก", "cta_start_list_cancel", onCancel)
     }
 }
 
