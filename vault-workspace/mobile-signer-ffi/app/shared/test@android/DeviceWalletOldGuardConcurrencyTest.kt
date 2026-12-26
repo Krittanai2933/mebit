@@ -28,28 +28,6 @@ class DeviceWalletOldGuardConcurrencyTest {
     private val fp = fingerprintOfKey(wordsOfKey(1))
     private val line = "$fp $SIGNED_TXID 900 $SIGNED_HEX\n"
 
-    /** Runs every body at once. A thread that fails fails the test, and one that does not end in 30 s is a deadlock. */
-    private fun atOnce(vararg bodies: suspend () -> Unit) {
-        val go = CountDownLatch(1)
-        val failure = AtomicReference<Throwable?>(null)
-        val threads = bodies.map { body ->
-            thread(isDaemon = true) {
-                go.await()
-                try {
-                    runBlocking { body() }
-                } catch (e: Throwable) {
-                    failure.set(e)
-                }
-            }
-        }
-        go.countDown()
-        threads.forEach {
-            it.join(30_000)
-            check(!it.isAlive) { "a thread did not end in 30 s: deadlock at ${it.stackTrace.take(6)}" }
-        }
-        failure.get()?.let { throw AssertionError("a thread failed: $it", it) }
-    }
-
     /** A phone wallet of key 1 and a Jade wallet of the same words in another address type. */
     private inner class TwoWallets {
         val phone = NamedPhone()
@@ -92,7 +70,7 @@ class DeviceWalletOldGuardConcurrencyTest {
             val p = TwoWallets().open()
             p.bothSigned()
             p.phone.guards.text = line
-            atOnce({ assertFalse(p.phoneChain.post()) }, { assertFalse(p.jadeChain.post()) })
+            atOnce({ assertFalse(p.phoneChain.post(formOf("tb1qdest", 10_000L))) }, { assertFalse(p.jadeChain.post(formOf("tb1qdest", 10_000L))) })
             assertEquals(emptyList(), p.posts.toList())
             assertEquals(line, p.phone.guards.text)
         }
@@ -103,7 +81,7 @@ class DeviceWalletOldGuardConcurrencyTest {
         repeat(ROUNDS) {
             val p = TwoWallets().open()
             p.bothSigned()
-            atOnce({ assertTrue(p.phoneChain.post()) }, { assertTrue(p.jadeChain.post()) })
+            atOnce({ assertTrue(p.phoneChain.post(formOf("tb1qdest", 10_000L))) }, { assertTrue(p.jadeChain.post(formOf("tb1qdest", 10_000L))) })
             assertEquals(2, p.posts.size)
             assertNull(p.phone.guards.text)
         }
@@ -211,4 +189,26 @@ class DeviceWalletOldGuardConcurrencyTest {
     private companion object {
         const val ROUNDS = 400
     }
+}
+
+/** Runs every body at once. A thread that fails fails the test, and one that does not end in 30 s is a deadlock. */
+internal fun atOnce(vararg bodies: suspend () -> Unit) {
+    val go = CountDownLatch(1)
+    val failure = AtomicReference<Throwable?>(null)
+    val threads = bodies.map { body ->
+        thread(isDaemon = true) {
+            go.await()
+            try {
+                runBlocking { body() }
+            } catch (e: Throwable) {
+                failure.set(e)
+            }
+        }
+    }
+    go.countDown()
+    threads.forEach {
+        it.join(30_000)
+        check(!it.isAlive) { "a thread did not end in 30 s: deadlock at ${it.stackTrace.take(6)}" }
+    }
+    failure.get()?.let { throw AssertionError("a thread failed: $it", it) }
 }

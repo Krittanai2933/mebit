@@ -139,7 +139,8 @@ private fun refused(reason: Refusal) = PaymentLink.Refused(reason)
  */
 fun SendDraft.enterDestination(text: String, isValidAddress: (String) -> Boolean) {
     when (val link = parsePaymentLink(text, isValidAddress)) {
-        is PaymentLink.Valid -> {
+        // Both fields in one step, so no read that finds a payment meets the new address with the old amount.
+        is PaymentLink.Valid -> inOneStep {
             destination = link.address
             link.amountSats?.let { setAmountBtc(formatBtc(it).trimEnd('0').trimEnd('.')) }
         }

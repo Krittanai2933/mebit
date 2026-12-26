@@ -39,21 +39,21 @@ internal class OneKeyGuard(
         return if (still) shown else kept.firstOrNull()
     }
 
-    fun claim(send: UnconfirmedSend): Claim = when (val earlier = ofKey()) {
-        null -> payments.claim(guardKey, send)
+    fun claim(send: UnconfirmedSend, post: PostedSend): Claim = when (val earlier = ofKey()) {
+        null -> payments.claim(guardKey, send, post)
         is UnconfirmedSend -> Claim.Taken(earlier)
         DamagedGuard -> Claim.Damaged
     }
 
     /**
-     * Whether the chain shows [guard] settled: this wallet's [history] does, or for the key's older guard [lookUp] finds a payment of its
-     * chain by txid. The older one may be of any wallet of the key, one that no list on the phone names included, so no one wallet's
+     * The transaction that shows [guard] settled, or null: this wallet's [history] lists it, or for the key's older guard [lookUp] finds a payment
+     * of its chain by txid. The older one may be of any wallet of the key, one that no list on the phone names included, so no one wallet's
      * history can speak for it. A payment found that way needs a block, because an explorer still answers a txid whose block went stale, as
      * unconfirmed. A failed [lookUp] settles nothing.
      */
-    fun settledBy(guard: UnconfirmedSend, history: List<HotTx>, lookUp: (txid: String) -> HotTxDetail?): Boolean {
-        if (guard.settledBy(history)) return true
-        if ((ofKey() as? UnconfirmedSend)?.txid != guard.txid) return false
+    fun foundIn(guard: UnconfirmedSend, history: List<HotTx>, lookUp: (txid: String) -> HotTxDetail?): String? {
+        guard.foundIn(history)?.let { return it }
+        if ((ofKey() as? UnconfirmedSend)?.txid != guard.txid) return null
         val found = (guard.replaces + guard.txid).filter { it.isNotEmpty() }.mapNotNull { txid ->
             try {
                 lookUp(txid)?.tx
@@ -61,17 +61,30 @@ internal class OneKeyGuard(
                 null
             }
         }
-        return guard.settledBy(found.filter { it.confirmations > 0u })
+        return guard.foundIn(found.filter { it.confirmations > 0u })
     }
 
     /** The guard file's key for the line that holds [guard]: the fingerprint for an older one, else this wallet's own. */
     fun lineOf(guard: UnconfirmedSend): String =
         if ((payments.of(fingerprint) as? UnconfirmedSend)?.txid == guard.txid) fingerprint else guardKey
 
-    /** Drops [guard] from this wallet's line and from the key's, whichever holds it. A settle of a line that does not hold it changes nothing. */
-    fun settle(guard: Unsettled): Boolean = payments.settle(guardKey, guard) && when (guard) {
-        is UnconfirmedSend -> keys.settle(fingerprint, guard)
-        // The damage is the file's, not a key's. A session that a key delete empties now would write a line with no name, which damages the file again.
-        DamagedGuard -> payments.settle(fingerprint, guard)
+    /**
+     * Drops [guard] from the line that holds it, this wallet's or the key's, and in the same step hands [forget] the other guard the phone still
+     * keeps for this wallet, and whether the form lost the payment. [txid] is the transaction a read found, which its form loses in that step
+     * ([PendingPayments.letGo]). False, with nothing dropped, when the phone could not. No form of this run asked for a payment of the key's
+     * line, and that line stops every claim until it is gone, so only this wallet's own needs the one hold of the lock.
+     */
+    fun letGo(guard: Unsettled, txid: String? = null, forget: (kept: Unsettled?, formLost: Boolean) -> Unit): Boolean {
+        val dropped = when (guard) {
+            is UnconfirmedSend -> (ofKey() as? UnconfirmedSend)?.txid != guard.txid || run {
+                if (txid != null) payments.found(guard, txid)
+                keys.settle(fingerprint, guard)
+            }
+            // The damage is the file's, not a key's. A session that a key delete empties now would write a line with no name, which damages the file again.
+            DamagedGuard -> payments.settle(guardKey, guard) && payments.settle(fingerprint, guard)
+        }
+        if (!dropped) return false
+        val older = ofKey().takeUnless { it == guard }
+        return payments.letGo(guardKey, guard, txid) { formLost -> forget(payments.of(guardKey) ?: older, formLost) }
     }
 }

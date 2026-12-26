@@ -47,6 +47,7 @@ import com.mebit.app.data.CANNOT_REGISTER_NOTE
 import com.mebit.app.data.FieldPairingCodes
 import com.mebit.app.data.NOT_READY_NOTE
 import com.mebit.app.data.isJadeOtherNetwork
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.REGISTRATION_DECLINED_LINE
 import com.mebit.app.data.REGISTRATION_DECLINED_NOTE
 import com.mebit.app.data.SEVERAL_DEVICES_LINE
@@ -386,6 +387,14 @@ internal fun DeviceSignPage(
         below()
     }
 }
+
+/**
+ * What takes a sign page's place once a read of the chain [found] the payment it was to sign: where that payment went and the way back. Nothing
+ * of the signer is left on it, because the page would ask for a signature, or say that no money left.
+ */
+@Composable
+internal fun SignFound(found: PostedPayment, tag: String, onBack: (() -> Unit)?, onOpenCatalog: () -> Unit) =
+    MebitScreen(eyebrow = "SIGN", title = "ตรวจสอบบนอุปกรณ์", onBack = onBack, onOpenCatalog = onOpenCatalog, tag = tag) { PaymentFoundNote(found) }
 
 /** The pill at the right of the signer's row: its words, ink and fill, and 5.3.2's spinner while the signer is asked. */
 internal class SignPill(val label: String, val ink: Color, val fill: Color, val spinning: Boolean)

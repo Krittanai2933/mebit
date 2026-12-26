@@ -93,9 +93,12 @@ fun S5ReviewSignScreen(
     var notSigned by remember { mutableStateOf(false) }
     val attempt = remember { SignAttempt() }
     val repost = remember { RepostAttempt() }
-    // A repost or a replacement that runs, or put a transaction out, settles this draft. Signing it again could pay twice, and its first
-    // failure no longer stands. Running counts too, because the guard leaves a moment before the screen learns that the post is out.
-    val reposted = repost.running || repost.wentOut
+    // The payment signed here, once a read of the chain found it: no longer in the draft, so Review shows what was signed.
+    val found = draft.found
+    // A repost or a replacement that runs, or put a transaction out, settles this draft, and so does a read that found it out. Signing it
+    // again could pay twice, and its first failure no longer stands. Running counts too, because the guard leaves a moment before the
+    // screen learns that the post is out.
+    val reposted = repost.running || repost.wentOut || found != null
     // Back and cancel wait while a payment is in flight, because leaving would hide one that still goes out. The back chip stays so the header does not shift.
     val leave = onBack?.let { back -> { if (!attempt.running && !repost.running) back() } }
     // A payment held for the fee question, or a replacement held for its card, is signed and nothing more, so leaving the screen lets it
@@ -107,7 +110,7 @@ fun S5ReviewSignScreen(
         }
     }
     var retries by remember { mutableIntStateOf(0) }
-    val request = repost.sent ?: draft.request
+    val request = repost.sent ?: draft.shown
     var load by remember(request) { mutableStateOf<QuoteLoad>(QuoteLoad.Loading) }
     LaunchedEffect(request, retries) {
         load = QuoteLoad.Loading
@@ -117,8 +120,8 @@ fun S5ReviewSignScreen(
     val shown = (load as? QuoteLoad.Quoted)?.quote
     val question = shown?.let { wallet.heldQuestion(it) }
     val signed = repost.figures(wallet.unconfirmedSend)
-    val amountSats = signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
-    val feeSats = signed?.feeSats?.toLong() ?: shown?.feeSats
+    val amountSats = found?.amountSats ?: signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
+    val feeSats = found?.feeSats ?: signed?.feeSats?.toLong() ?: shown?.feeSats
 
     fun attemptTo(step: suspend () -> Boolean) {
         if (!attempt.begin()) return
@@ -136,17 +139,18 @@ fun S5ReviewSignScreen(
         onOpenCatalog = onOpenCatalog,
         amountSats = amountSats,
         sendAll = request.sendAll,
-        estimate = request.sendAll && shown == null && signed == null,
+        estimate = request.sendAll && shown == null && signed == null && found == null,
         destination = request.destination,
         from = wallet.wallet.name,
         fee = feeSats?.let { realFeeText(it, quote) } ?: if (load == QuoteLoad.Loading) "กำลังคำนวณ…" else "—",
         leavingSats = shown?.let { leavingSats(amountSats, feeSats ?: it.feeSats, it.toSelf) },
-        balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown },
+        // The balance the read that found the payment gave may already be without it, so what is left after it is not known.
+        balanceSats = wallet.balanceSats.takeIf { wallet.balanceKnown && found == null },
         quote = quote,
         bottom = {
             BottomActions(
                 primaryLabel = when {
-                    attempt.running -> "กำลังส่ง…"
+                    attempt.running && found == null -> "กำลังส่ง…"
                     appLockEnabled -> LockWords(getPlatform().biometricName).signCta
                     else -> "เซ็นและส่ง"
                 },
@@ -155,14 +159,14 @@ fun S5ReviewSignScreen(
                     shown?.let { quoted ->
                         attemptTo {
                             refused = !confirm()
-                            if (refused) return@attemptTo false
+                            // A read can find the payment while the owner is asked, and what was quoted for it then is never signed.
+                            if (refused || !draft.holds(quoted.request)) return@attemptTo false
                             val r = quoted.request
                             notSigned = !wallet.prepare(r.amountSats, r.rateSatVb, r.destination, sendAll = r.sendAll)
                             if (notSigned) return@attemptTo false
                             wallet.heldSend?.let { repost.keep(it.prepared) }
                             if (wallet.heldQuestion(quoted) != null) return@attemptTo false
-                            if (wallet.heldSend == null) return@attemptTo true
-                            failed = !wallet.post()
+                            failed = !wallet.post(draft)
                             !failed
                         }
                     }
@@ -182,7 +186,7 @@ fun S5ReviewSignScreen(
                 quote = quote,
                 onConfirm = {
                     attemptTo {
-                        failed = !wallet.post()
+                        failed = !wallet.post(draft)
                         !failed
                     }
                 },
@@ -202,7 +206,7 @@ fun S5ReviewSignScreen(
         }
         // The guard of this screen's own post has no answer yet, and only a guard of unknown outcome takes a retry, a replacement or a clear.
         if (!attempt.running) UnconfirmedClearControl(wallet, draft, quote, repost, scope, confirmRepost, confirmReplacement)
-        RepostedNote(repost, wallet)
+        RepostedNote(repost, wallet, draft)
         if (shown != null && !reposted && shown.totalSats > wallet.spendableSats) {
             Spacer(modifier = Modifier.height(12.dp))
             Text("ยอดไม่พอ", color = MaterialTheme.colorScheme.error)
@@ -337,7 +341,7 @@ private fun HighFeeConfirm(held: PreparedSend, question: FeeQuestion, quote: Fia
  * failed broadcast, because nothing was signed. [failure] is the wallet's line for the failed attempt, so a guard the phone could not
  * keep ([GUARD_NOT_SAVED]) names its own reason, and so does a sign that [notSigned] refused. That one has no line when the user left
  * while it ran, and then there is nothing to say. A quote that failed ([notQuoted], its line) comes last, because nothing was signed.
- * Once a repost or a replacement settled the payment ([reposted]), only a guard that is still set has anything to say.
+ * Once a repost, a replacement or a read that found it settled the payment ([reposted]), only a guard that is still set has anything to say.
  */
 internal fun reviewIssue(refused: Boolean, failed: Boolean, unconfirmedSend: Boolean = false, failure: String? = null, notSigned: Boolean = false, notQuoted: String? = null, reposted: Boolean = false): ReviewIssue? = when {
     unconfirmedSend -> ReviewIssue.BroadcastUnknown
@@ -457,8 +461,8 @@ fun S6SentScreen(
             sentAtSeconds = wallet.lastSentAtSeconds,
             amountSats = wallet.lastAmountSats,
             feeSats = wallet.lastFeeSats,
-            rateSatVb = draft.rateSatVb,
-            destination = draft.destination,
+            rateSatVb = draft.shown.rateSatVb,
+            destination = draft.shown.destination,
             walletName = walletName,
             node = node,
             network = network,

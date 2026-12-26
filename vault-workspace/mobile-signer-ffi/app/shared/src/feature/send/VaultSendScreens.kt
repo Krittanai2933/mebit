@@ -195,7 +195,7 @@ fun VaultSendScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m1_error"))
             }
-            send.repostedTxid?.let { RepostOutNote(it) }
+            draft.found?.let { PaymentFoundNote(it) } ?: send.repostedTxid?.let { RepostOutNote(it) }
         }
     }
 }
@@ -256,7 +256,7 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
             Repost.Unknown -> GuardNote(copy.unknown, "unconfirmed_repost_unknown")
             Repost.Refused -> GuardNote(copy.refused, "unconfirmed_repost_refused")
             Repost.Failed -> GuardNote(copy.failed, "unconfirmed_repost_failed")
-            Repost.Out, null -> Unit
+            Repost.Out, Repost.Found, null -> Unit
         }
     }
     if (!offered || send.busy != null) return
@@ -278,7 +278,7 @@ private fun GuardNote(line: String, tag: String) {
  * its signed row reading "เซ็นบน Jade" or "เซ็นบน Trezor" with the time, any other key an outlined เซ็น that does nothing, with its reason
  * under its line, and a key the payment no longer needs ([VaultSend.needsKey]) no เซ็น at all. Once ready the bars turn green beside ครบแล้ว ส่งได้เลย, as 5.8 draws. When
  * the node refused the payment ([postRefused]) it is 5.8.1: ส่งธุรกรรมไม่สำเร็จ over the signed keys, the banner, and ปรับค่าธรรมเนียม ([onAdjustFee]) back to 5.1. A null [send],
- * or one with nothing prepared, shows one line.
+ * or one with nothing prepared, shows one line, which says where the payment went when a read of the chain found it out.
  */
 @Composable
 fun CollectSignaturesScreen(
@@ -296,7 +296,7 @@ fun CollectSignaturesScreen(
     val payment = send?.payment
     if (send == null || payment == null) {
         MebitScreen(eyebrow = "SEND · WALLET", title = "เก็บลายเซ็น", onBack = onBack, onOpenCatalog = onOpenCatalog, tag = "screen_send/m2") {
-            Text(NO_PAYMENT, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m2_none"))
+            send?.draft?.found?.let { PaymentFoundNote(it) } ?: Text(NO_PAYMENT, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m2_none"))
         }
         return
     }
@@ -307,6 +307,8 @@ fun CollectSignaturesScreen(
     val ready = send.readyToBroadcast()
     // 5.8.1: these bytes can never go out, so the way on is a new payment from 5.1, signed again.
     val refused = postRefused(send.state)
+    // A read of the chain found the payment out after an unknown outcome, so it needs no signature and no review.
+    val sent = send.state is VaultSendState.Sent
     MebitScreen(
         eyebrow = "SEND · ${vault.name}",
         title = if (refused) "ส่งธุรกรรมไม่สำเร็จ" else "เก็บลายเซ็น",
@@ -333,14 +335,14 @@ fun CollectSignaturesScreen(
             Spacer(modifier = Modifier.weight(1f))
             if (ready) {
                 Text("ครบแล้ว ส่งได้เลย", color = MbSuccess, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.testTag("m2_ready"))
-            } else if (!refused) {
+            } else if (!refused && !sent) {
                 Text(signaturesLeftLine(signed, vault.m, needed), color = MbSlate, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             repeat(vault.m) { i ->
-                Box(modifier = Modifier.weight(1f).height(6.dp).clip(CircleShape).background(if (ready || refused) MbSuccess else if (i < signed) MbNavy else MbChip))
+                Box(modifier = Modifier.weight(1f).height(6.dp).clip(CircleShape).background(if (ready || refused || sent) MbSuccess else if (i < signed) MbNavy else MbChip))
             }
         }
         Spacer(modifier = Modifier.height(14.dp))
@@ -365,6 +367,7 @@ fun CollectSignaturesScreen(
             Spacer(modifier = Modifier.height(12.dp))
             Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m2_error"))
         }
+        send.draft.found?.let { PaymentFoundNote(it) }
     }
 }
 
@@ -478,8 +481,7 @@ private fun SignButton(signer: KeySigner, signed: Boolean, signing: Boolean, idl
  * posts the payment ([VaultSend.broadcast]) and is on only at [VaultSend.readyToBroadcast], with no owner check of its own because each
  * signature had one. ยกเลิก and Back return to 5.2 with the signatures kept. A refusal, an unknown outcome and the second tap that posts the
  * same bytes again read as they did on 5.2. Once the payment is out it calls [onSent] once, and once the node refused it ([postRefused])
- * [onRefused], so 5.2 shows 5.8.1. A null [send], or one with nothing prepared,
- * shows one line.
+ * [onRefused], so 5.2 shows 5.8.1. A null [send], or one with nothing prepared, shows one line, as 5.2 does.
  */
 @Composable
 fun VaultReviewScreen(
@@ -498,7 +500,7 @@ fun VaultReviewScreen(
     val payment = send?.payment
     if (send == null || payment == null) {
         MebitScreen(eyebrow = "SEND · ตรวจสอบ", title = "ตรวจก่อนส่ง", onBack = onBack, onOpenCatalog = onOpenCatalog, tag = "screen_send/m8") {
-            Text(NO_REVIEW, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m8_none"))
+            send?.draft?.found?.let { PaymentFoundNote(it) } ?: Text(NO_REVIEW, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("m8_none"))
         }
         return
     }
@@ -513,7 +515,7 @@ fun VaultReviewScreen(
         onBack = leave,
         onOpenCatalog = onOpenCatalog,
         amountSats = amount,
-        sendAll = send.draft.isSendAll,
+        sendAll = send.draft.shown.sendAll,
         estimate = false,
         destination = payment.destination,
         from = send.vault.name,
@@ -562,7 +564,7 @@ fun VaultSentScreen(send: VaultSend?, quotes: QuoteCache, node: NodeSetting, onH
         sentAtSeconds = sent.atSeconds,
         amountSats = sent.payment.amountSats.toLong(),
         feeSats = sent.payment.feeSats.toLong(),
-        rateSatVb = send.draft.rateSatVb,
+        rateSatVb = send.draft.shown.rateSatVb,
         destination = sent.payment.destination,
         walletName = send.vault.name,
         node = node,

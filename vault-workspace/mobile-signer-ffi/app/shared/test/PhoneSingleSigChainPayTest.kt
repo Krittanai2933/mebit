@@ -408,7 +408,7 @@ class PhoneSingleSigChainPayTest {
                 runBlocking { answered.awaitSoon() }
                 if (lost) throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) else HotSendResult(TXID)
             }
-            val screen = launch(Dispatchers.Default) { hot.wallet.post() }
+            val screen = launch(Dispatchers.Default) { hot.wallet.post(formOf(DESTINATION, 100_000)) }
             posting.awaitSoon()
             screen.cancel()
             answered.complete(Unit)
@@ -622,6 +622,29 @@ class PhoneSingleSigChainPayTest {
         assertEquals(UnconfirmedSend(TXID, SENT_AT), phone.afterRestart(), "what the next cold start restores")
     }
 
+    // A refresh that began on Home learns the guard of a payment that Review posts meanwhile, and then loads a history that lists it.
+    @Test
+    fun aRefreshThatSettlesAnUnknownPaymentDoesNotLetReviewPayItAgain() {
+        val hot = FakeHot()
+        hot.prepareResult = SIGNED_PAYMENT
+        hot.goLive()
+        val form = formOf(DESTINATION, 100_000)
+        val read = hot.snapshotResult
+        hot.snapshotResult = {
+            hot.snapshotResult = read
+            hot.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
+            assertFalse(hot.wallet.payNow(100_000, 8, DESTINATION, form = form))
+            assertEquals(SIGNED_GUARD, hot.wallet.unconfirmedSend)
+            hot.history = listOf(HotTx(SIGNED_TXID, -101_128L, 0u, null))
+            read()
+        }
+        hot.wallet.refreshNow()
+        assertNull(hot.wallet.unconfirmedSend)
+        assertEquals("" to 0L, form.destination to form.amountSats, "what Review would sign")
+        assertEquals(SIGNED_TXID, form.found?.txid, "what Review says")
+        assertEquals(1, hot.posts.size)
+    }
+
     @Test
     fun aReadWithASessionThatKnowsNoPaymentKeepsTheWalletsOwn() {
         val hot = FakeHot()
@@ -706,7 +729,7 @@ class PhoneSingleSigChainPayTest {
         val signed = PreparedSend(TXID, "hex-1", 2_760uL, 10_000uL)
         hot.prepareResult = { signed }
         assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
-        assertEquals(HeldSend(signed, KeyNetwork.TEST), hot.wallet.heldSend)
+        assertEquals(HeldSend(signed, KeyNetwork.TEST, SendRequest(DESTINATION, 10_000, 8, sendAll = false)), hot.wallet.heldSend)
         assertEquals(listOf(FeeReason.Changed), feeQuestion(signed, quoteOf(signed.copy(feeSats = 1_128uL)))?.reasons, "a fee Review's quote did not show")
         assertEquals(writes, hot.store.writes.size, "the phone was written before the user confirmed")
         assertEquals(0, hot.guards.writes, "the guard file was written before the user confirmed")
@@ -719,7 +742,7 @@ class PhoneSingleSigChainPayTest {
             onThePhone = hot.afterRestart()
             HotSendResult(TXID)
         }
-        assertTrue(hot.wallet.postNow())
+        assertTrue(hot.wallet.postNow(formOf(DESTINATION, 10_000)))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), onThePhone, "the guard on the phone when the post ran")
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-1", TXID)), hot.posts)
         assertNull(hot.wallet.heldSend, "the held payment once it is out")
@@ -743,7 +766,7 @@ class PhoneSingleSigChainPayTest {
         assertEquals(0, hot.guards.writes, "the guard file was written for a payment the user let go")
         assertNull(hot.wallet.unconfirmedSend)
         assertEquals(emptyList<PostCall>(), hot.posts)
-        assertFalse(hot.wallet.postNow(), "a post with nothing held")
+        assertFalse(hot.wallet.postNow(formOf(DESTINATION, 10_000)), "a post with nothing held")
         assertEquals(emptyList<PostCall>(), hot.posts, "a post with nothing held reached the node")
         // The user changed the tier and tried again.
         hot.prepareResult = { rate -> PreparedSend(TXID, "hex-1", rate * 345uL, 10_000uL) }
@@ -761,7 +784,7 @@ class PhoneSingleSigChainPayTest {
         hot.prepareResult = { PreparedSend(TXID, "hex-second", 1_128uL, 10_000uL) }
         assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         assertEquals("hex-second", hot.wallet.heldSend?.prepared?.hex)
-        assertTrue(hot.wallet.postNow())
+        assertTrue(hot.wallet.postNow(formOf(DESTINATION, 10_000)))
         assertEquals(listOf(PostCall(KeyNetwork.TEST, "hex-second", TXID)), hot.posts, "only the payment the user saw last")
         assertTrue(hot.wallet.prepareNow(10_000, 8, DESTINATION))
         hot.wallet.dropHeldSend()
@@ -777,7 +800,7 @@ class PhoneSingleSigChainPayTest {
         hot.prepareResult = { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: insufficient funds: have 1000000 confirmed, need 2000000") }
         assertFalse(hot.wallet.prepareNow(2_000_000, 8, DESTINATION))
         assertNull(hot.wallet.heldSend, "the payment held before the refusal")
-        assertFalse(hot.wallet.postNow())
+        assertFalse(hot.wallet.postNow(formOf(DESTINATION, 2_000_000)))
         assertEquals(emptyList<PostCall>(), hot.posts)
     }
 
@@ -786,7 +809,7 @@ class PhoneSingleSigChainPayTest {
         val hot = FakeHot(network = KeyNetwork.MAIN)
         hot.goLive()
         assertTrue(hot.wallet.prepareNow(100_000, 8, DESTINATION))
-        assertTrue(hot.wallet.postNow())
+        assertTrue(hot.wallet.postNow(formOf(DESTINATION, 100_000)))
         assertEquals(listOf(PostCall(KeyNetwork.MAIN, "hex-1", TXID)), hot.posts)
     }
 
@@ -896,7 +919,7 @@ class PhoneSingleSigChainPayTest {
         assertEquals(Claim.Written, PendingPayments(hot.guards).claim(OWN_LINE, other))
         hot.wallet.refreshNow()
         assertEquals(other, hot.wallet.unconfirmedSend, "the guard the read brought in")
-        assertFalse(hot.wallet.postNow(), "a post while a guard is set")
+        assertFalse(hot.wallet.postNow(formOf(DESTINATION, 10_000)), "a post while a guard is set")
         assertEquals(EARLIER_UNSETTLED, hot.wallet.lastError)
         assertEquals(emptyList<PostCall>(), hot.posts, "a post reached the node")
         assertEquals(other, hot.wallet.unconfirmedSend, "the other payment's guard on the wallet")
@@ -916,7 +939,7 @@ class PhoneSingleSigChainPayTest {
         assertFalse(hot.wallet.prepareNow(10_000, 1, DESTINATION), "a prepare whose payment was let go reads as out")
         assertNull(hot.wallet.heldSend, "a payment held after leaving the screen")
         assertNull(hot.wallet.lastError, "a drop is not a failure")
-        assertFalse(hot.wallet.postNow())
+        assertFalse(hot.wallet.postNow(formOf(DESTINATION, 10_000)))
         assertEquals(emptyList<PostCall>(), hot.posts)
         hot.prepareResult = { rate ->
             hot.wallet.dropHeldSend()
@@ -1172,8 +1195,8 @@ class PhoneSingleSigChainPayTest {
         }
         first.postResult = node
         second.postResult = node
-        val firstPost = async(Dispatchers.Default) { first.wallet.postNow().also { returned.incrementAndGet() } }
-        val secondPost = async(Dispatchers.Default) { second.wallet.postNow().also { returned.incrementAndGet() } }
+        val firstPost = async(Dispatchers.Default) { first.wallet.postNow(formOf(DESTINATION, 100_000)).also { returned.incrementAndGet() } }
+        val secondPost = async(Dispatchers.Default) { second.wallet.postNow(formOf(DESTINATION, 100_000)).also { returned.incrementAndGet() } }
         val sent = listOf(firstPost.await(), secondPost.await())
         assertEquals(1, first.posts.size + second.posts.size, "payments that reached the node")
         assertEquals(1, sent.count { it }, "posts that reported a payment out")

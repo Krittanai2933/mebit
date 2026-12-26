@@ -141,7 +141,7 @@ fun S4SendScreen(
         tag = "screen_send/s4",
         cannotSend = wallet.link.cannotSend(),
         unconfirmed = { quote -> UnconfirmedClearControl(wallet, draft, quote, repost, scope, confirmRepost, confirmReplacement) },
-        reposted = { RepostedNote(repost, wallet) },
+        reposted = { RepostedNote(repost, wallet, draft) },
     )
 }
 
@@ -177,7 +177,7 @@ fun HardwareSendScreen(
         onOpenCatalog = onOpenCatalog,
         tag = "screen_hw/send",
         unconfirmed = { UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost) },
-        reposted = { RepostedNote(repost, wallet) },
+        reposted = { RepostedNote(repost, wallet, draft) },
     )
 }
 
@@ -269,7 +269,7 @@ private fun SendForm(
                 }
                 null -> Unit
             }
-            // Outside the panel, which leaves with the guard the repost settled.
+            // Outside the panel, which leaves with the guard that a repost or a read of the chain settled.
             reposted()
         }
     }

@@ -27,10 +27,13 @@ import com.mebit.app.ReadResult
 import com.mebit.app.WriteResult
 import com.mebit.app.toNSData
 import com.mebit.app.Why
+import com.mebit.app.data.CANCEL_TX
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.CustodyPolicy
 import com.mebit.app.data.DescribedCore
 import com.mebit.app.data.DescribedWallet
+import com.mebit.app.data.FIRST_TX
+import com.mebit.app.data.FeeTier
 import com.mebit.app.data.FakeDeviceLink
 import com.mebit.app.data.FakePlainFile
 import com.mebit.app.data.FakeSecureStore
@@ -53,6 +56,9 @@ import com.mebit.app.data.PUBLIC_JADE_WALLET
 import com.mebit.app.data.PUBLIC_WORDS_12
 import com.mebit.app.data.PUBLIC_WORDS_24
 import com.mebit.app.data.QuoteCache
+import com.mebit.app.data.ReadIs
+import com.mebit.app.data.Replacement
+import com.mebit.app.data.Repost
 import com.mebit.app.data.SIGNED_HEX
 import com.mebit.app.data.SIGNED_TXID
 import com.mebit.app.data.SaveState
@@ -68,15 +74,28 @@ import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallets
 import com.mebit.app.data.SlowCore
 import com.mebit.app.data.HomeSource
+import com.mebit.app.data.POST_OUT
+import com.mebit.app.data.POST_UNKNOWN
+import com.mebit.app.data.PayingDeviceWallet
+import com.mebit.app.data.PayingPhoneWallet
+import com.mebit.app.data.PayingVault
+import com.mebit.app.data.PayingWallet
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.PhoneKeyLink
+import com.mebit.app.data.SECOND_TX
 import com.mebit.app.data.WalletMode
 import com.mebit.app.data.awaitSoon
 import com.mebit.app.data.phoneWallet
+import com.mebit.app.data.postReplacementNow
+import com.mebit.app.data.prepareReplacementNow
+import com.mebit.app.data.UNCONFIRMED_CLEAR_OFFER_SECONDS
 import com.mebit.app.data.VaultSend
 import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.Wallets
+import com.mebit.app.data.everyPayer
+import com.mebit.app.data.oneKeyPayers
 import com.mebit.app.data.keySigners
+import com.mebit.app.data.listing
 import com.mebit.app.data.vaultGuardKey
 import com.mebit.app.feature.keys.HardwareWalletScreen
 import com.mebit.app.feature.keys.VerifyKeyScreen
@@ -88,15 +107,21 @@ import com.mebit.app.feature.send.HardwareSignScreen
 import com.mebit.app.feature.send.S3ReceiveScreen
 import com.mebit.app.feature.send.S4SendScreen
 import com.mebit.app.feature.send.S5ReviewSignScreen
+import com.mebit.app.feature.send.S6SentScreen
+import com.mebit.app.feature.send.SentSlip
 import com.mebit.app.feature.send.SignOnDeviceScreen
+import com.mebit.app.feature.send.SignOnPhoneScreen
 import com.mebit.app.feature.send.VaultReviewScreen
 import com.mebit.app.feature.send.VaultSendScreen
+import com.mebit.app.feature.send.VaultSentScreen
+import com.mebit.app.feature.send.groupedAddress
 import com.mebit.app.ui.theme.MebitTheme
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.BleException
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
 import com.mebit.ffi.signer.HotSendResult
+import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.HotWalletSnapshot
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.MobileSignerException
@@ -127,6 +152,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -1829,6 +1855,817 @@ class NavHostIosTest {
             assertTrue("send_issue" in tags(), "the guard still on the phone still stops a payment")
             assertFalse(takesATap("cta_m1_review"))
             close()
+        }
+    }
+
+    /** One payment of [wallet] on its screens, at the page [at], as the app moves between them. */
+    private class SendVisit(val wallet: PayingWallet, start: SendPage) {
+        var at by mutableStateOf(start)
+        var confirm: suspend () -> Boolean = { true }
+
+        /** Whether a several-key wallet's Sign page asks a device, and not this phone. */
+        var onDevice = false
+        val quotes = QuoteCache({ null }, { 0L })
+        val node = NodeSettings(null, KeyNetwork.TEST, use = {}).current
+    }
+
+    /** Sign asks a device, or this phone for a several-key wallet, whose 5.2 is Collect. A phone wallet signs on Review. */
+    private enum class SendPage { Send, Collect, Review, Sign, Slip }
+
+    @Composable
+    private fun SendPages(visit: SendVisit) = key(visit.at) {
+        val go = { page: SendPage -> { visit.at = page } }
+        val (send, review, slip) = Triple(go(SendPage.Send), go(SendPage.Review), go(SendPage.Slip))
+        when (val wallet = visit.wallet) {
+            is PayingPhoneWallet -> when (visit.at) {
+                SendPage.Send -> S4SendScreen(wallet.chain, wallet.form, visit.quotes, { true }, { true }, review, {}, {}, {})
+                SendPage.Slip -> S6SentScreen(wallet.chain, wallet.form, visit.quotes, "กระเป๋า", "slip", visit.node, KeyNetwork.TEST, {}, null, {})
+                else -> S5ReviewSignScreen(wallet.chain, false, wallet.form, visit.quotes, { visit.confirm() }, { true }, { true }, slip, send, {})
+            }
+            is PayingDeviceWallet -> when (visit.at) {
+                SendPage.Send -> HardwareSendScreen(wallet.chain, wallet.form, visit.quotes, { true }, review, {}, {}, {})
+                SendPage.Sign -> HardwareSignScreen(wallet.chain, "Jade ของฉัน", { JADE_FOUND }, false, wallet.form, { true }, slip, review, {})
+                SendPage.Slip -> wallet.chain.run { SentSlip("screen_hw/sent", lastTxid, lastSentAtSeconds, lastAmountSats, lastFeeSats, wallet.form.shown.rateSatVb, wallet.form.shown.destination, "กระเป๋า", visit.node, KeyNetwork.TEST, visit.quotes, {}, {}) }
+                else -> HardwareReviewScreen(wallet.chain, wallet.form, visit.quotes, go(SendPage.Sign), send, {})
+            }
+            is PayingVault -> when (visit.at) {
+                SendPage.Send -> VaultSendScreen(wallet.send, visit.quotes, { true }, go(SendPage.Collect), {}, {}, {})
+                SendPage.Collect -> CollectSignaturesScreen(wallet.send, keySigners(wallet.vault, emptyList(), emptyList()), emptyList(), visit.quotes, {}, {}, review, {}, send, {})
+                SendPage.Slip -> VaultSentScreen(wallet.send, visit.quotes, visit.node, {}, null, {})
+                SendPage.Sign -> go(SendPage.Collect).let { back ->
+                    if (visit.onDevice) SignOnDeviceScreen(wallet.send, wallet.device, emptyList(), { JADE_FOUND }, { false }, sample = null, back, back, {})
+                    else SignOnPhoneScreen(wallet.send, wallet.words(0), emptyList(), { visit.confirm() }, sample = null, back, back, {})
+                }
+                else -> VaultReviewScreen(wallet.send, 1_000_000L, visit.quotes, slip, {}, go(SendPage.Collect), {})
+            }
+        }
+    }
+
+    /**
+     * A read of [wallet] that lists [listed] ends while the page is open. The user does what [meanwhile] does while the read is as far as [read].
+     * [each] looks at every frame, some before the read ends, the one it ends in and some after it.
+     */
+    private suspend fun Screen.aReadEnds(
+        wallet: PayingWallet,
+        listed: List<HotTx> = listing(FIRST_TX),
+        read: ReadIs = ReadIs.AtItsHistory,
+        meanwhile: suspend Screen.() -> Unit = {},
+        each: Screen.() -> Unit = {},
+    ) = coroutineScope {
+        val began = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val hangs = {
+            began.complete(Unit)
+            runBlocking { answer.awaitSoon() }
+        }
+        if (read == ReadIs.NotBegun) meanwhile()
+        wallet.onHistory = {
+            if (read != ReadIs.AtItsCoins) hangs()
+            wallet.listed = listed
+        }
+        if (read == ReadIs.AtItsCoins) wallet.onCoins = hangs
+        val reading = launch(Dispatchers.Default) { wallet.read() }
+        began.awaitSoon()
+        if (read != ReadIs.NotBegun) meanwhile()
+        repeat(5) {
+            frame()
+            each()
+        }
+        answer.complete(Unit)
+        var after = 0
+        while (after < 20) {
+            if (!reading.isActive) after++
+            frame()
+            each()
+        }
+        wallet.onHistory = {}
+    }
+
+    private val foundLine = "รายการนี้ส่งออกไปแล้ว · txid ${short(SIGNED_TXID)}"
+
+    /** What no page says once a read found its payment. */
+    private val saidOfAnUnknownPayment = listOf(
+        "send_unknown", "error", "not_quoted", "not_signed", "send_issue", "m1_error", "m2_error", "m2_refused", "m8_error",
+        "cta_s5_requote", "cta_hw_review_redraft", "unconfirmed_repost", "unconfirmed_cancel", "unconfirmed_bump", "unconfirmed_clear",
+    )
+
+    private fun Screen.saysOnlyThatItIsOut(where: String) {
+        assertEquals(emptyList(), tags().filter { it in saidOfAnUnknownPayment }, "$where: ${texts()}")
+        assertEquals(foundLine, text("payment_found_out"), where)
+        assertFalse("payment_found_cancelled" in tags(), where)
+    }
+
+    /** The unknown payment of each wallet, whose first post gets no answer, opened at [page]. */
+    private suspend fun unknownAt(page: SendPage, wallets: List<PayingWallet>, check: suspend Screen.(SendVisit) -> Unit) {
+        for (wallet in wallets) {
+            val visit = SendVisit(wallet.paysUnknown(payee = PAYEE), page)
+            Screen { SendPages(visit) }.run {
+                settle()
+                check(visit)
+                close()
+            }
+        }
+    }
+
+    // GitHub issue #165. Review held its failure and the filled form, so it said ส่งไม่สำเร็จ and turned Sign on again for a payment that was out.
+    @Test
+    fun reviewSaysOnlyThatThePaymentIsOutOnceAReadFindsItAndNoFrameOffersItAgain(): Unit = runBlocking {
+        for (wallet in listOf(PayingPhoneWallet(), PayingDeviceWallet())) {
+            val phone = wallet is PayingPhoneWallet
+            val sign = if (phone) "cta_s5_sign" else "cta_hw_review_sign"
+            wallet.fills(PAYEE)
+            if (!phone) wallet.paysUnknown(payee = PAYEE)
+            val visit = SendVisit(wallet, SendPage.Review)
+            Screen { SendPages(visit) }.run {
+                untilQuoted()
+                if (phone) {
+                    wallet.answer = POST_UNKNOWN
+                    tap(sign)
+                    until("unconfirmed_repost")
+                }
+                until("send_unknown")
+                settle()
+                val fee = row("ค่าธรรมเนียม")
+                aReadEnds(wallet) {
+                    val where = "$wallet, ${tags()}"
+                    assertFalse(takesATap(sign), "$where: signing it again pays twice")
+                    assertEquals("0.0010", text("send_amount"), where)
+                    assertEquals(groupedAddress(PAYEE).text, text("send_to"), where)
+                    if (phone) assertEquals(fee, row("ค่าธรรมเนียม"), where)
+                    assertTrue(("send_unknown" in tags()) != ("payment_found_out" in tags()), "$where: unknown, then out, with nothing between")
+                    if ("payment_found_out" in tags()) saysOnlyThatItIsOut(where)
+                }
+                saysOnlyThatItIsOut("$wallet")
+                assertEquals("1,128 sat", row("ค่าธรรมเนียม"), "$wallet: the fee that was signed")
+                assertEquals("—", row("คงเหลือ"), "$wallet: the balance may be from before or after the payment")
+                assertEquals(SendPage.Review, visit.at, "$wallet: the page stays open")
+
+                tap(if (phone) "cta_s5_cancel" else "cta_hw_review_cancel")
+                settle()
+                assertEquals(listOf("", ""), form(), "$wallet, Back: the form")
+                saysOnlyThatItIsOut("$wallet, Back")
+                assertFalse(takesATap("cta_s4_review"), "$wallet, Back")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun sendEmptiesItsFormOnceAReadFindsThePaymentAndNoFrameOffersItAgain(): Unit = runBlocking {
+        unknownAt(SendPage.Send, everyPayer()) { visit ->
+            val wallet = visit.wallet
+            val review = if (wallet is PayingVault) "cta_m1_review" else "cta_s4_review"
+            assertEquals(listOf(PAYEE, "0.001"), form(), "$wallet, before")
+            assertTrue("send_issue" in tags(), "$wallet, before: ${tags()}")
+            aReadEnds(wallet) {
+                assertFalse(takesATap(review), "$wallet, ${tags()}")
+                assertTrue(("send_issue" in tags()) != ("payment_found_out" in tags()), "$wallet, ${tags()}")
+                assertEquals(if ("send_issue" in tags()) listOf(PAYEE, "0.001") else listOf("", ""), form(), "$wallet: the guard and the form leave together")
+            }
+            saysOnlyThatItIsOut("$wallet")
+        }
+    }
+
+    @Test
+    fun aJadesSignPageKeepsWhatWasSignedAndSaysOnlyThatItIsOutOnceAReadFindsIt(): Unit = runBlocking {
+        val wallet = PayingDeviceWallet().apply { fills(PAYEE) }
+        assertTrue(wallet.signs())
+        val visit = SendVisit(wallet, SendPage.Sign)
+        Screen { SendPages(visit) }.run {
+            wallet.answer = POST_UNKNOWN
+            tap("cta_hw_send")
+            until("unconfirmed_repost")
+            settle()
+            val details = "hw_sign_details"
+            aReadEnds(wallet) {
+                assertFalse(takesATap("cta_hw_send"), tags().toString())
+                assertTrue(("send_unknown" in tags()) != ("payment_found_out" in tags()), "${tags()}")
+            }
+            saysOnlyThatItIsOut("Sign")
+            assertTrue(details in tags(), "what was signed stays: ${texts()}")
+            assertEquals(SendPage.Sign, visit.at)
+
+            visit.at = SendPage.Review
+            settle()
+            saysOnlyThatItIsOut("Back to Review")
+            assertEquals(groupedAddress(PAYEE).text, text("send_to"))
+            assertFalse(takesATap("cta_hw_review_sign"), "Back to Review")
+            close()
+        }
+    }
+
+    @Test
+    fun collectSignaturesSaysOnlyThatThePaymentIsOutOnceAReadFindsIt(): Unit = runBlocking {
+        unknownAt(SendPage.Collect, listOf(PayingVault())) { visit ->
+            assertTrue("m2_error" in tags(), "before: ${tags()}")
+            aReadEnds(visit.wallet) {
+                assertTrue("m2_summary" in tags())
+                assertTrue(("m2_error" in tags()) != ("payment_found_out" in tags()), "${tags()}")
+                if ("payment_found_out" in tags()) assertFalse(takesATap("cta_m2_review"), "nothing is left to send")
+            }
+            saysOnlyThatItIsOut("5.2")
+            assertTrue("เซ็นแล้ว 2 / 2" in texts(), texts().toString())
+
+            visit.at = SendPage.Send
+            settle()
+            saysOnlyThatItIsOut("Back to 5.1")
+            assertEquals(listOf("", ""), form(), "Back to 5.1")
+            assertFalse(takesATap("cta_m1_review"), "Back to 5.1")
+        }
+    }
+
+    /** What the slip on the screen says of its payment. */
+    private fun Screen.slipSays(): List<String> = listOf("slip_to", "send_amount", "slip_fee").map { text(it) }
+
+    @Test
+    fun aSeveralKeyReviewOpensTheSlipOnceAReadFindsItsPayment(): Unit = runBlocking {
+        val sent = PayingVault().apply { fills(PAYEE) }
+        assertTrue(sent.signs() && sent.posts())
+        val slip = Screen { SendPages(SendVisit(sent, SendPage.Slip)) }.run {
+            until("slip_to")
+            slipSays().also { close() }
+        }
+        unknownAt(SendPage.Review, listOf(PayingVault())) { visit ->
+            assertTrue("m8_error" in tags(), "before: ${tags()}")
+            aReadEnds(visit.wallet) { if ("m8_error" !in tags()) assertFalse(takesATap("cta_m8_send"), tags().toString()) }
+            assertEquals(SendPage.Slip, visit.at)
+            assertEquals(slip, slipSays())
+        }
+    }
+
+    // The read ends first, and then the post that waited is answered, so the slip opens over a form that holds nothing, not even the tier.
+    @Test
+    fun theSlipOfAPaymentThatAReadFoundDuringItsPostSaysWhatAnyOtherSlipSays(): Unit = runBlocking {
+        val normal = everyPayer()
+        for ((n, wallet) in everyPayer().withIndex()) {
+            val slips = listOf(normal[n] to false, wallet to true).map { (payer, found) ->
+                payer.fills(PAYEE)
+                payer.form.chooseTier(FeeTier.Fast)
+                assertTrue(payer.signs(), "$payer")
+                payer.listed = listing(FIRST_TX)
+                if (found) payer.answer = { txid ->
+                    payer.reads()
+                    POST_UNKNOWN(txid)
+                }
+                assertTrue(payer.posts(), "$payer")
+                assertEquals(if (found) "" else PAYEE, payer.form.destination, "$payer")
+                Screen { SendPages(SendVisit(payer, SendPage.Slip)) }.run {
+                    until("slip_to")
+                    settle()
+                    slipSays().also { close() }
+                }
+            }
+            assertEquals(slips[0], slips[1], "$wallet")
+            assertTrue(slips[1].all { it.isNotEmpty() } && "15 sat/vB" in slips[1].last(), "$wallet: ${slips[1]}")
+        }
+    }
+
+    // After the found payment the user opens Send again, as every way into it does, and pays someone else.
+    @Test
+    fun aNewSendAfterAFoundPaymentGoesFromFormToSlipWithNoWordOfTheLastOne(): Unit = runBlocking {
+        for (wallet in listOf(PayingPhoneWallet(), PayingDeviceWallet())) {
+            wallet.paysUnknown(payee = PAYEE)
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                aReadEnds(wallet)
+                saysOnlyThatItIsOut("$wallet")
+                visit.at = SendPage.Slip
+                wallet.opensSend()
+                settle()
+                visit.at = SendPage.Send
+                settle()
+                speaksOfNoEarlierPayment("$wallet, a new Send")
+
+                type("s4_address", ADDRESS)
+                type("s4_amount", "0.0005")
+                settle()
+                speaksOfNoEarlierPayment("$wallet, typed")
+                wallet.signsNext(SECOND_TX)
+                tap("cta_s4_review")
+                untilQuoted()
+                assertEquals("0.0005", text("send_amount"), "$wallet")
+                if (wallet is PayingPhoneWallet) tap("cta_s5_sign") else {
+                    tap("cta_hw_review_sign")
+                    tap("cta_hw_send")
+                }
+                until("slip_to")
+                settle()
+                assertEquals(listOf(SIGNED_TXID, OTHER_SIGNED_TXID), wallet.posted, "$wallet")
+                assertEquals(listOf<Any>(OTHER_SIGNED_TXID, 50_000L, 1_128L, ADDRESS, 8L), wallet.slip(), "$wallet")
+                assertTrue(text("send_amount").startsWith("0.0005 "), "$wallet: ${text("send_amount")}")
+                assertEquals(ADDRESS, text("slip_to").filterNot { it.isWhitespace() }, "$wallet")
+                close()
+            }
+        }
+    }
+
+    // The page still says กำลังส่ง when the read ends. The post's own answer, lost, then opens the slip.
+    @Test
+    fun aReadThatFindsThePaymentWhileItsPostWaitsLeadsToTheSlipWithNoFailureOnTheWay(): Unit = runBlocking {
+        for ((wallet, page, send) in listOf(
+            Triple(PayingPhoneWallet(), SendPage.Review, "cta_s5_sign"),
+            Triple(PayingDeviceWallet(), SendPage.Sign, "cta_hw_send"),
+            Triple(PayingVault(), SendPage.Review, "cta_m8_send"),
+        )) {
+            val atNode = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            wallet.fills(PAYEE)
+            if (wallet !is PayingPhoneWallet) assertTrue(wallet.signs(), "$wallet")
+            wallet.answer = { txid ->
+                atNode.complete(Unit)
+                runBlocking { answer.awaitSoon() }
+                POST_UNKNOWN(txid)
+            }
+            val visit = SendVisit(wallet, page)
+            Screen { SendPages(visit) }.run {
+                if (wallet is PayingPhoneWallet) untilQuoted() else settle()
+                tap(send)
+                atNode.awaitSoon()
+                aReadEnds(wallet) {
+                    assertFalse(takesATap(send), "$wallet: ${tags()}")
+                    assertFalse("error" in tags(), "$wallet: ${texts()}")
+                    if ("payment_found_out" in tags()) saysOnlyThatItIsOut("$wallet")
+                    if ("send_amount" in tags()) assertTrue(text("send_amount").startsWith("0.0010"), "$wallet: ${text("send_amount")}")
+                }
+                answer.complete(Unit)
+                until("slip_to")
+                settle()
+                assertEquals(PAYEE, text("slip_to").filterNot { it.isWhitespace() }, "$wallet")
+                assertTrue(text("send_amount").startsWith("0.0010"), "$wallet")
+                assertEquals(listOf(SIGNED_TXID), wallet.posted, "$wallet")
+                close()
+            }
+        }
+    }
+
+    // Every way into 5.1 makes a new send. The read that finds the payment tells only the one that posted it.
+    @Test
+    fun aNewSeveralKeySendSaysThatTheLastPaymentIsOutAndNeverOffersItAgain(): Unit = runBlocking {
+        val wallet = PayingVault()
+        wallet.paysUnknown(payee = PAYEE)
+        wallet.opensSend()
+        val visit = SendVisit(wallet, SendPage.Send)
+        Screen { SendPages(visit) }.run {
+            until("unconfirmed_repost")
+            type("s4_address", PAYEE)
+            type("s4_amount", "0.001")
+            settle()
+            assertFalse(takesATap("cta_m1_review"), "before the read")
+            aReadEnds(wallet) { }
+            if ("unconfirmed_repost" in tags()) {
+                tap("unconfirmed_repost")
+                settle()
+            }
+            assertFalse(takesATap("cta_m1_review"), "the form still holds the payment that is out: ${texts()}")
+            assertTrue("payment_found_out" in tags(), "nothing says where it went: ${texts()}")
+            close()
+        }
+    }
+
+    // The app was closed with the payment unknown, and the user typed it again. No send of this run is there to be told that a read found it.
+    @Test
+    fun aRepostOfAnEarlierRunsPaymentThatAReadFindsMeanwhileSaysThatItIsOutAndNeverOffersItAgain(): Unit = runBlocking {
+        val left = mutableListOf<String>()
+        for ((name, answer) in listOf("out" to POST_OUT, "unknown" to POST_UNKNOWN)) for (kind in everyPayer().indices) {
+            val file = everyPayer()[kind].paysUnknown(payee = PAYEE).file
+            val payments = PendingPayments(file)
+            val wallet = listOf(PayingPhoneWallet(file, payments), PayingDeviceWallet(file, payments), PayingVault(file, payments))[kind]
+            wallet.reads()
+            wallet.opensSend()
+            wallet.fills(PAYEE)
+            wallet.answer = { txid ->
+                wallet.listed = listing(FIRST_TX)
+                wallet.reads()
+                answer(txid)
+            }
+            Screen { SendPages(SendVisit(wallet, SendPage.Send)) }.run {
+                until("unconfirmed_repost")
+                tap("unconfirmed_repost")
+                var frames = 0
+                while (wallet.guard != null && frames++ < 200) frame()
+                settle()
+                val review = if (wallet is PayingVault) "cta_m1_review" else "cta_s4_review"
+                val says = tags().filter { it.startsWith("payment_found") || it.endsWith("_out") }
+                if (wallet.guard != null || says.isEmpty() || takesATap(review)) left += "$wallet, answered $name: guard ${wallet.guard != null}, says $says, form ${form()}, review takes a tap ${takesATap(review)}"
+                close()
+            }
+        }
+        assertEquals(emptyList(), left)
+    }
+
+    // The user cleared the guard and signs the payment again. The read that began before the clear ends while the owner sheet is up.
+    @Test
+    fun aReadThatFindsThePaymentWhileTheOwnerConfirmsItASecondTimeStopsTheSecond(): Unit = runBlocking {
+        for (read in ReadIs.entries) unknownAt(SendPage.Review, listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet
+            val owner = CompletableDeferred<Boolean>()
+            aReadEnds(wallet, read = read, meanwhile = {
+                assertTrue(wallet.clearGuard())
+                visit.confirm = { owner.await() }
+                wallet.signsNext(SECOND_TX)
+                tap("cta_s5_requote")
+                untilQuoted()
+                assertTrue(takesATap("cta_s5_sign"), "the user may send again: ${texts()}")
+                tap("cta_s5_sign")
+            })
+            assertTrue("payment_found_out" in tags(), "the read, $read, ended: ${texts()}")
+            assertEquals(emptyList(), texts().filter { "กำลังส่ง" in it }, "$read: nothing is being sent")
+            var signed = 0
+            wallet.onBuild = { signed++ }
+            owner.complete(true)
+            settle()
+            assertEquals(0, signed, "$read: the key signs nothing after the read")
+            assertEquals(listOf(SIGNED_TXID), wallet.posted, "$read: paid once")
+            saysOnlyThatItIsOut("Review, $read")
+            assertEquals(SendPage.Review, visit.at)
+        }
+    }
+
+    // The same with the second payment on the Jade's screen.
+    @Test
+    fun aReadThatFindsThePaymentWhileTheJadeShowsItASecondTimeSaysOnlyThatItIsOut(): Unit = runBlocking {
+        for (read in ReadIs.entries) unknownAt(SendPage.Review, listOf(PayingDeviceWallet())) { visit ->
+            val wallet = visit.wallet as PayingDeviceWallet
+            val pressed = CompletableDeferred<Unit>()
+            val shown = CompletableDeferred<Unit>()
+            wallet.onDevice = {
+                shown.complete(Unit)
+                pressed.await()
+            }
+            aReadEnds(wallet, read = read, meanwhile = {
+                assertTrue(wallet.clearGuard())
+                wallet.signsNext(SECOND_TX)
+                assertTrue(wallet.review())
+                settle()
+                tap("cta_hw_review_sign")
+                while (!shown.isCompleted) frame()
+            })
+            pressed.complete(Unit)
+            settle()
+            assertEquals(listOf(SIGNED_TXID), wallet.posted, "$read: paid once")
+            assertFalse(takesATap("cta_hw_send"))
+            saysOnlyThatItIsOut("Sign, $read")
+            assertFalse("hw_sign_failed_line" in tags(), texts().toString())
+        }
+    }
+
+    // The same with one key of a several-key wallet, which this phone or a device holds.
+    @Test
+    fun aSeveralKeySignPageSaysOnlyThatThePaymentIsOutOnceAReadFindsIt(): Unit = runBlocking {
+        for (read in ReadIs.entries) for (onDevice in listOf(false, true)) {
+            val where = "${if (onDevice) "a device" else "this phone"} signs, the read $read"
+            unknownAt(SendPage.Send, listOf(PayingVault())) { visit ->
+                val wallet = visit.wallet as PayingVault
+                val asked = CompletableDeferred<Unit>()
+                val answer = CompletableDeferred<Unit>()
+                val key: suspend () -> Unit = {
+                    asked.complete(Unit)
+                    answer.await()
+                }
+                visit.onDevice = onDevice
+                visit.confirm = { true.also { key() } }
+                wallet.onDevice = key
+                val asks = { tags().filter { it.startsWith("hw_sign") || it.startsWith("cta_m3") } }
+                aReadEnds(wallet, read = read, meanwhile = {
+                    assertTrue(wallet.clearGuard())
+                    wallet.signsNext(SECOND_TX)
+                    assertTrue(wallet.review())
+                    visit.at = SendPage.Sign
+                    while (!asked.isCompleted) frame()
+                }) {
+                    assertTrue(asks().isEmpty() == ("payment_found_out" in tags()), "$where: the page asks or says that it is out, never both: ${texts()}")
+                }
+                saysOnlyThatItIsOut(where)
+                answer.complete(Unit)
+                settle()
+                saysOnlyThatItIsOut("$where, once the key answered")
+                assertEquals(emptyList(), asks(), where)
+                assertEquals(emptySet(), wallet.send.signedFingerprints, where)
+                assertEquals(listOf(SIGNED_TXID), wallet.posted, where)
+            }
+        }
+    }
+
+    // The same on 5.2 with one signature of the two, and on the several-key Review with both. The page has no payment left then, and says why.
+    @Test
+    fun collectAndTheSeveralKeyReviewSayOnlyThatThePaymentIsOutOnceAReadTakesWhatWasSigned(): Unit = runBlocking {
+        for ((page, signed) in listOf(SendPage.Collect to 1, SendPage.Review to 2)) unknownAt(SendPage.Send, listOf(PayingVault())) { visit ->
+            val wallet = visit.wallet as PayingVault
+            aReadEnds(wallet, meanwhile = {
+                assertTrue(wallet.clearGuard())
+                wallet.signsNext(SECOND_TX)
+                assertTrue(wallet.review())
+                for (key in 0 until signed) assertTrue(wallet.send.sign(wallet.words(key)) { true }, "$page, key $key")
+                visit.at = page
+                settle()
+                assertEquals(emptyList(), saysWhereItWent(), "$page: before the read")
+            })
+            saysOnlyThatItIsOut("$page")
+            assertEquals(emptyList(), texts().filter { "กลับไปหน้าก่อน" in it }, "$page")
+            assertEquals(emptySet(), wallet.send.signedFingerprints, "$page")
+            assertEquals(listOf(SIGNED_TXID), wallet.posted, "$page")
+        }
+    }
+
+    // The card of a signed cancel is open when the read ends, or the user has tapped its confirm and the file still names the payment.
+    @Test
+    fun aCancelWhosePaymentAReadFindsFirstIsNeverPostedAndReviewSaysOnlyThatThePaymentIsOut(): Unit = runBlocking {
+        for (tapped in listOf(false, true)) unknownAt(SendPage.Review, listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet as PayingPhoneWallet
+            tap("unconfirmed_cancel")
+            until("replacement_confirm")
+            if (tapped) {
+                wallet.onClock = {
+                    wallet.listed = listing(FIRST_TX)
+                    wallet.reads()
+                }
+                tap("replacement_confirm")
+                settle()
+            } else {
+                aReadEnds(wallet)
+            }
+            val where = "tapped $tapped"
+            saysOnlyThatItIsOut(where)
+            assertFalse("replacement_card" in tags(), where)
+            assertFalse(tags().any { it.startsWith("replacement_") }, "$where: ${tags()}")
+            assertFalse(takesATap("cta_s5_sign"), where)
+            assertEquals(listOf(SIGNED_TXID), wallet.posted, "$where: the cancel stays on the phone")
+        }
+    }
+
+    /** The wallet of [before]'s kind and guard file in the app's next run, on Send with nothing typed. */
+    private suspend fun inTheNextRun(before: PayingWallet, check: suspend Screen.(SendVisit) -> Unit) {
+        val wallet = when (before) {
+            is PayingPhoneWallet -> PayingPhoneWallet(before.file)
+            is PayingDeviceWallet -> PayingDeviceWallet(before.file)
+            else -> PayingVault(before.file)
+        }
+        wallet.opensSend()
+        val visit = SendVisit(wallet, SendPage.Send)
+        Screen { SendPages(visit) }.run {
+            until("unconfirmed_repost")
+            check(visit)
+            close()
+        }
+    }
+
+    /** The lines on the page that say where a payment went. */
+    private fun Screen.saysWhereItWent(): List<String> = texts().filter { "txid" in it && "แล้ว" in it }
+
+    // The app was closed with the payment unknown, so this run cannot know that the user typed the same one again under the panel. It says that the
+    // earlier one is out and keeps what is typed. A several-key wallet's 5.1 keeps its panel, whose repost then says the same.
+    @Test
+    fun sendSaysThatAPaymentOfAnEarlierRunIsOutOnceAReadFindsItAndKeepsWhatIsTyped(): Unit = runBlocking {
+        for (before in everyPayer()) inTheNextRun(before.paysUnknown(payee = PAYEE)) { visit ->
+            val review = if (before is PayingVault) "cta_m1_review" else "cta_s4_review"
+            type("s4_address", PAYEE)
+            type("s4_amount", "0.001")
+            settle()
+            assertFalse(takesATap(review), "$before: before the read")
+            aReadEnds(visit.wallet) {
+                assertTrue("send_issue" in tags() || saysWhereItWent().isNotEmpty(), "$before: neither the panel nor where the payment went: ${texts()}")
+            }
+            if (before is PayingVault) {
+                assertFalse(takesATap(review), "$before: its panel still stops a payment")
+                tap("unconfirmed_repost")
+                settle()
+                assertEquals(emptyList(), visit.wallet.posted, "$before: nothing goes to the node")
+            } else {
+                assertEquals(listOf(PAYEE, "0.001"), form(), "$before: what is typed")
+            }
+            assertEquals(listOf("ส่งรายการเดิมออกไปแล้ว · txid ${short(SIGNED_TXID)}"), saysWhereItWent(), "$before")
+            assertFalse("send_issue" in tags(), "$before: ${texts()}")
+        }
+    }
+
+    // The last run ended with a cancel that got no answer. Either transaction of the two may be the one in a block.
+    @Test
+    fun sendNamesWhicheverOfAnEarlierRunsPaymentAndItsCancelABlockHolds(): Unit = runBlocking {
+        for ((held, line) in listOf(CANCEL_TX to "ยกเลิกรายการนี้แล้ว", FIRST_TX to "ส่งรายการเดิมออกไปแล้ว")) {
+            val before = PayingPhoneWallet().paysUnknown(payee = PAYEE) as PayingPhoneWallet
+            before.answer = POST_UNKNOWN
+            assertTrue(before.chain.prepareReplacementNow(Replacement.Cancel, 20))
+            assertEquals(Repost.Unknown, before.chain.postReplacementNow())
+            inTheNextRun(before) { visit ->
+                type("s4_address", PAYEE)
+                type("s4_amount", "0.001")
+                aReadEnds(visit.wallet, listing(held, confirmations = 1u))
+                assertEquals(listOf("$line · txid ${short(held.txid)}"), saysWhereItWent())
+                assertEquals(listOf(PAYEE, "0.001"), form(), "$line: what is typed")
+            }
+        }
+    }
+
+    // The user typed another payment under the panel. The read frees Send for it and says where the first one went.
+    @Test
+    fun sendSaysThatThePaymentIsOutOnceAReadFindsItAndKeepsAnotherOneTypedMeanwhile(): Unit = runBlocking {
+        unknownAt(SendPage.Send, everyPayer()) { visit ->
+            val wallet = visit.wallet
+            val review = if (wallet is PayingVault) "cta_m1_review" else "cta_s4_review"
+            type("s4_amount", "0.002")
+            settle()
+            assertFalse(takesATap(review), "$wallet: before the read")
+            aReadEnds(wallet) {
+                assertTrue(("send_issue" in tags()) != saysWhereItWent().isNotEmpty(), "$wallet: the panel, then where the payment went: ${texts()}")
+            }
+            assertEquals(listOf("ส่งรายการเดิมออกไปแล้ว · txid ${short(SIGNED_TXID)}"), saysWhereItWent(), "$wallet")
+            assertEquals(listOf(PAYEE, "0.002"), form(), "$wallet: what is typed")
+            assertTrue(takesATap(review), "$wallet: ${texts()}")
+        }
+    }
+
+    // The user cleared the guard and typed another payment before the read listed the first one, so no panel goes as the line comes.
+    @Test
+    fun aSeveralKeySendSaysThatAClearedPaymentIsOutOnceAReadFindsItAndKeepsAnotherOneTypedMeanwhile(): Unit = runBlocking {
+        unknownAt(SendPage.Send, listOf(PayingVault())) { visit ->
+            val wallet = visit.wallet
+            assertTrue(wallet.clearGuard())
+            settle()
+            assertFalse("send_issue" in tags(), "the panel")
+            type("s4_amount", "0.002")
+            settle()
+            assertEquals(emptyList(), saysWhereItWent(), "before the read")
+            aReadEnds(wallet)
+            assertEquals(listOf("ส่งรายการเดิมออกไปแล้ว · txid ${short(SIGNED_TXID)}"), saysWhereItWent())
+            assertEquals(listOf(PAYEE, "0.002"), form(), "what is typed")
+            assertTrue(takesATap("cta_m1_review"), texts().toString())
+        }
+    }
+
+    // The user left for Home and opened Send anew while a slow read of the wallet loads. The clear is the last thing that changes the panel, and the
+    // read then finds a payment that nothing on the page holds, so only the read itself can bring the line. No step touches the form after it.
+    @Test
+    fun aOneKeySendSaysThatAClearedPaymentIsOutOnceAReadFindsItAndKeepsAnotherOneTypedMeanwhile(): Unit = runBlocking {
+        for (wallet in oneKeyPayers()) {
+            wallet.paysUnknown(payee = PAYEE).opensSend()
+            opensSendAndClears(wallet, listing(FIRST_TX), "ส่งรายการเดิมออกไปแล้ว · txid ${short(SIGNED_TXID)}", "$wallet") { visit ->
+                type("s4_amount", "0.001")
+                settle()
+                wallet.signsNext(SECOND_TX)
+                tap("cta_s4_review")
+                untilQuoted()
+                if (wallet is PayingPhoneWallet) tap("cta_s5_sign") else {
+                    tap("cta_hw_review_sign")
+                    settle()
+                    tap("cta_hw_send")
+                }
+                until("payment_found_out")
+                settle()
+                saysOnlyThatItIsOut("$wallet, ${visit.at}")
+                visit.at = SendPage.Send
+                settle()
+                saysOnlyThatItIsOut("$wallet, Send again")
+                assertEquals(listOf(SIGNED_TXID), wallet.posted, "$wallet")
+            }
+        }
+    }
+
+    // The same with the cancel of a payment, which counts once a block holds it, and with the payment that came before its cancel.
+    @Test
+    fun aOneKeySendNamesWhicheverOfAClearedPaymentAndItsCancelABlockHoldsAndKeepsAnotherOneTypedMeanwhile(): Unit = runBlocking {
+        for ((held, line) in listOf(CANCEL_TX to "ยกเลิกรายการนี้แล้ว", FIRST_TX to "ส่งรายการเดิมออกไปแล้ว")) {
+            val wallet = PayingPhoneWallet().paysUnknown(payee = PAYEE) as PayingPhoneWallet
+            wallet.answer = POST_UNKNOWN
+            assertTrue(wallet.chain.prepareReplacementNow(Replacement.Cancel, 20))
+            assertEquals(Repost.Unknown, wallet.chain.postReplacementNow())
+            wallet.opensSend()
+            opensSendAndClears(wallet, listing(held, confirmations = 1u), "$line · txid ${short(held.txid)}", line) {}
+        }
+    }
+
+    /** On Send, opened anew while a read of [wallet] loads, the user clears the guard and types another payment. The read then lists [listed], and the page says [line] and keeps what is typed. */
+    private suspend fun opensSendAndClears(wallet: PayingWallet, listed: List<HotTx>, line: String, where: String, check: suspend Screen.(SendVisit) -> Unit) {
+        wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+        val visit = SendVisit(wallet, SendPage.Send)
+        Screen { SendPages(visit) }.run {
+            until("unconfirmed_clear")
+            aReadEnds(wallet, listed, ReadIs.AtItsCoins, meanwhile = {
+                tap("unconfirmed_clear")
+                tap("unconfirmed_clear_confirm")
+                settle()
+                assertFalse("send_issue" in tags(), "$where: ${texts()}")
+                type("s4_address", PAYEE)
+                type("s4_amount", "0.002")
+                settle()
+                assertEquals(emptyList(), saysWhereItWent(), "$where: before the read")
+            })
+            assertEquals(listOf(line), saysWhereItWent(), "$where: ${texts()}")
+            assertEquals(listOf(PAYEE, "0.002"), form(), "$where: what is typed")
+            assertTrue(takesATap("cta_s4_review"), "$where: ${texts()}")
+            check(visit)
+            close()
+        }
+    }
+
+    // The user looked the payment up and found none, so nothing on Send may go on saying not to send again, and the same payment goes on from there.
+    @Test
+    fun sendGoesOnAsBeforeOnceTheUserClearedThePaymentOfUnknownOutcome(): Unit = runBlocking {
+        val payers = everyPayer().onEach { it.paysUnknown(payee = PAYEE).clock += UNCONFIRMED_CLEAR_OFFER_SECONDS }
+        for (wallet in payers) {
+            val visit = SendVisit(wallet, SendPage.Send)
+            val screen = Screen { SendPages(visit) }
+            screen.goesOnOnceCleared(wallet, visit)
+            screen.close()
+        }
+    }
+
+    private suspend fun Screen.goesOnOnceCleared(wallet: PayingWallet, visit: SendVisit) {
+        until("unconfirmed_clear")
+        tap("unconfirmed_clear")
+        tap("unconfirmed_clear_confirm")
+        settle()
+        assertEquals(emptyList(), tags().filter { it in saidOfAnUnknownPayment }, "$wallet: ${texts()}")
+        assertEquals(emptyList(), texts().filter { "อย่าส่งซ้ำ" in it }, "$wallet")
+        assertEquals(emptyList(), saysWhereItWent(), "$wallet: nobody found it")
+        assertEquals(listOf(PAYEE, "0.001"), form(), "$wallet: what was typed")
+        wallet.signsNext(SECOND_TX)
+        if (wallet is PayingVault) {
+            tap("cta_m1_review")
+            settle()
+            assertEquals(SendPage.Collect, visit.at, "$wallet")
+            assertEquals(emptyList(), tags().filter { it in saidOfAnUnknownPayment }, "$wallet, 5.2: ${texts()}")
+        } else {
+            tap("cta_s4_review")
+            untilQuoted()
+            assertEquals(emptyList(), texts().filter { "อย่าส่งซ้ำ" in it }, "$wallet, Review")
+            if (wallet is PayingPhoneWallet) tap("cta_s5_sign") else {
+                tap("cta_hw_review_sign")
+                settle()
+                tap("cta_hw_send")
+            }
+            settle()
+            assertEquals(listOf(SIGNED_TXID, SECOND_TX.txid), wallet.posted, "$wallet: ${texts()}")
+            assertEquals(SendPage.Slip, visit.at, "$wallet")
+        }
+    }
+
+    // The read listed the first payment while another one was typed, so this form was never told. Typed again and signed, it stops at the post.
+    @Test
+    fun aPaymentThatAReadListedUnderAnotherOneIsNotPostedAgainAndTheSignPageSaysThatItIsOut(): Unit = runBlocking {
+        unknownAt(SendPage.Send, oneKeyPayers()) { visit ->
+            val wallet = visit.wallet
+            type("s4_amount", "0.002")
+            settle()
+            aReadEnds(wallet)
+            type("s4_amount", "0.001")
+            settle()
+            wallet.signsNext(SECOND_TX)
+            tap("cta_s4_review")
+            untilQuoted()
+            if (wallet is PayingPhoneWallet) tap("cta_s5_sign") else {
+                tap("cta_hw_review_sign")
+                tap("cta_hw_send")
+            }
+            until("payment_found_out")
+            settle()
+            saysOnlyThatItIsOut("$wallet")
+            assertEquals(listOf(SIGNED_TXID), wallet.posted, "$wallet")
+            assertTrue(visit.at != SendPage.Slip, "$wallet")
+        }
+    }
+
+    // The read ends after the tap on the card's confirm and before the file takes the cancel in place of the payment.
+    @Test
+    fun aCancelOfAnEarlierRunsPaymentThatAReadFindsAtTheTapSaysWhereItWent(): Unit = runBlocking {
+        inTheNextRun(PayingPhoneWallet().paysUnknown(payee = PAYEE)) { visit ->
+            val wallet = visit.wallet
+            type("s4_address", PAYEE)
+            type("s4_amount", "0.001")
+            tap("unconfirmed_cancel")
+            until("replacement_confirm")
+            wallet.onClock = {
+                wallet.listed = listing(FIRST_TX)
+                wallet.reads()
+            }
+            tap("replacement_confirm")
+            settle()
+            assertEquals(emptyList(), wallet.posted, "the cancel stays on the phone")
+            assertEquals(null, wallet.guard)
+            assertEquals(1 to false, saysWhereItWent().size to takesATap("cta_s4_review"), "the lines that say where it went, and whether the form offers it again: ${texts()}")
+        }
+    }
+
+    @Test
+    fun aCancelIsSaidDoneOnlyOnceABlockHoldsItAndNeverAsAPaymentThatWentOut(): Unit = runBlocking {
+        unknownAt(SendPage.Review, listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet as PayingPhoneWallet
+            tap("unconfirmed_cancel")
+            tap("replacement_confirm")
+            until("replacement_out")
+            settle()
+            aReadEnds(wallet, listing(CANCEL_TX)) {
+                assertTrue("replacement_out" in tags(), "a cancel in no block still waits: ${texts()}")
+                assertFalse(tags().any { it.startsWith("payment_found") }, "a cancel in no block: ${texts()}")
+                assertFalse(takesATap("cta_s5_sign"))
+            }
+            aReadEnds(wallet, listing(CANCEL_TX, confirmations = 1u)) {
+                assertFalse(texts().any { "ส่งออกไปแล้ว" in it }, texts().toString())
+                assertFalse(takesATap("cta_s5_sign"))
+            }
+            assertEquals("ยกเลิกรายการนี้แล้ว · txid ${short(CANCEL_TX.txid)}", text("payment_found_cancelled"))
+            assertEquals(emptyList(), tags().filter { it in saidOfAnUnknownPayment }, texts().toString())
+            assertEquals("0.0010", text("send_amount"), "the payment it takes back")
         }
     }
 

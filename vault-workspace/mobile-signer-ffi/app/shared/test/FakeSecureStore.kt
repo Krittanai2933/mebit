@@ -193,6 +193,9 @@ internal class FakePlainFile : PlainFile {
     var failDelete = false
     var unreadable = false
     var onRead: () -> Unit = {}
+
+    /** Runs as a write begins, inside the lock that every guard call holds. */
+    var onWrite: () -> Unit = {}
     var writes = 0
         private set
 
@@ -204,6 +207,7 @@ internal class FakePlainFile : PlainFile {
 
     override fun write(text: String): Boolean {
         writes++
+        onWrite()
         if (failWrite) return false
         this.text = text
         unreadable = false

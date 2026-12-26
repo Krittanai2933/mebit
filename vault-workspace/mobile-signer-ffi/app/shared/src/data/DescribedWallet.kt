@@ -1,9 +1,5 @@
 package com.mebit.app.data
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.ffi.signer.FeeTiers
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.HotScan
@@ -123,6 +119,9 @@ internal fun leavingSats(amountSats: Long, feeSats: Long, toSelf: Boolean): Long
 
 /** A payment of a [DescribedWallet], from Review to the post. */
 sealed interface DevicePayment {
+    /** What it was drafted for, so it cannot go for a form that asks for something else. */
+    val request: SendRequest
+
     /** The payment as wallet_draft built it, and as the device will show it. */
     val review: SpendReview
 
@@ -130,10 +129,10 @@ sealed interface DevicePayment {
     val toSelf: Boolean
 
     /** Review 4.5's payment. Nothing is signed. */
-    data class Drafted(override val review: SpendReview, override val toSelf: Boolean = false) : DevicePayment
+    data class Drafted(override val request: SendRequest, override val review: SpendReview, override val toSelf: Boolean = false) : DevicePayment
 
     /** The device signed it and the core finished it into [prepared], the bytes [DescribedWallet.post] sends. */
-    data class Signed(override val review: SpendReview, val prepared: PreparedSend, override val toSelf: Boolean = false) : DevicePayment
+    data class Signed(override val request: SendRequest, override val review: SpendReview, val prepared: PreparedSend, override val toSelf: Boolean = false) : DevicePayment
 }
 
 /**
@@ -160,40 +159,40 @@ class DescribedWallet internal constructor(
     /** The network of the book that holds [wallet], which every read, post and device call of it is on. */
     val network: KeyNetwork get() = wallet.network
 
-    override var mode: WalletMode by mutableStateOf(WalletMode.Demo)
+    override var mode: WalletMode by SteppedState(WalletMode.Demo)
         private set
-    override var scan: HotScan by mutableStateOf(HotScan.COMPLETE)
+    override var scan: HotScan by SteppedState(HotScan.COMPLETE)
         private set
-    override var balanceSats: Long by mutableStateOf(0L)
+    override var balanceSats: Long by SteppedState(0L)
         private set
-    override var spendableSats: Long by mutableStateOf(0L)
+    override var spendableSats: Long by SteppedState(0L)
         private set
 
-    override var receiveAddress: String by mutableStateOf("")
+    override var receiveAddress: String by SteppedState("")
         private set
-    override var history: List<HotTx> by mutableStateOf(emptyList())
+    override var history: List<HotTx> by SteppedState(emptyList())
         private set
-    override var lastError: String? by mutableStateOf(null)
+    override var lastError: String? by SteppedState(null)
         private set
 
     /** The Rust text of what the last refresh could not load, for a debug build's line. */
-    override var lastFailure: String? by mutableStateOf(null)
+    override var lastFailure: String? by SteppedState(null)
         private set
 
     /** The payment that may be out, as [PhoneSingleSigChain.unconfirmedSend] is for a phone wallet: set before the post, so no second payment can start. */
-    override var unconfirmedSend: Unsettled? by mutableStateOf(null)
+    override var unconfirmedSend: Unsettled? by SteppedState(null)
         private set
-    override var lastTxid: String by mutableStateOf("")
+    override var lastTxid: String by SteppedState("")
         private set
-    override var lastFeeSats: Long by mutableStateOf(0L)
+    override var lastFeeSats: Long by SteppedState(0L)
         private set
-    override var lastAmountSats: Long by mutableStateOf(0L)
+    override var lastAmountSats: Long by SteppedState(0L)
         private set
-    override var lastSentAtSeconds: Long by mutableStateOf(0L)
+    override var lastSentAtSeconds: Long by SteppedState(0L)
         private set
 
     /** The payment between Review and the post, or null. Nothing of it is guarded or out. */
-    var payment: DevicePayment? by mutableStateOf(null)
+    var payment: DevicePayment? by SteppedState(null)
         private set
 
     override val balanceKnown: Boolean get() = figuresKnown(mode, scan)
@@ -202,7 +201,7 @@ class DescribedWallet internal constructor(
     override val addressIsReal: Boolean get() = receiveAddress.isNotEmpty()
 
     /** Counts the drops of [payment], so a draft or a sign that returns after [dropPayment] holds nothing. */
-    private var paymentEpoch = 0
+    private var paymentEpoch: Int by SteppedState(0)
 
     /** Runs Home's refresh and a list's refresh one after the other, so an older one can never end last. */
     private val refreshLock = Mutex()
@@ -215,7 +214,7 @@ class DescribedWallet internal constructor(
 
     /**
      * Snapshot, then history, as [PhoneSingleSigChain.refresh] reads a phone wallet. A wallet with no guard takes the one the phone keeps
-     * for it ([OneKeyGuard.held]), and [OneKeyGuard.settledBy] settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
+     * for it ([OneKeyGuard.held]), and [OneKeyGuard.foundIn] settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
      */
     override suspend fun refresh(): Unit = refreshLock.withLock {
         withContext(io) {
@@ -224,13 +223,13 @@ class DescribedWallet internal constructor(
             // The wallets of one key share its older guard, so another of them may have cleared or replaced it since.
             val shown = unconfirmedSend
             val held = guards.heldAfter(shown)
-            if (unconfirmedSend == shown) unconfirmedSend = held
+            // In one step, because a post that claims its guard between the test and the write would lose it here.
+            inOneStep { if (unconfirmedSend == shown) unconfirmedSend = held }
             // Before the read, which can wait on a host for minutes, and which holds the scan this asks.
             if (receiveAddress.isEmpty()) receiveAddress = core.keptReceive(wallet.descriptor, network, wallet.address)
             try {
                 show(core.snapshot(wallet.descriptor, network))
-                // The history can speak only for the guard held as it begins to load.
-                val judged = unconfirmedSend as? UnconfirmedSend
+                val awaited = payments.awaited(wallet.guardKey, unconfirmedSend)
                 // A history failure is not the wallet's, so its own try keeps it from changing the mode or reaching lastError.
                 val loaded = try {
                     core.history(wallet.descriptor, network)
@@ -239,7 +238,7 @@ class DescribedWallet internal constructor(
                     null
                 }
                 history = loaded ?: emptyList()
-                if (loaded != null && judged != null && guards.settledBy(judged, loaded) { core.detail(wallet.descriptor, network, it) }) clearUnconfirmedSend(judged)
+                if (loaded != null) for (send in awaited + payments.postedSince(wallet.guardKey, awaited)) guards.foundIn(send, loaded) { core.detail(wallet.descriptor, network, it) }?.let { letGo(send, it) }
             } catch (e: Exception) {
                 // Mode first, so no frame shows the cleared balance as a known one.
                 mode = WalletMode.Unavailable
@@ -255,7 +254,7 @@ class DescribedWallet internal constructor(
     }
 
     /** Takes [snap]'s figures and status in one snapshot of the state, so no frame pairs a new partial sum with an old complete status. */
-    private fun show(snap: HotWalletSnapshot) = Snapshot.withMutableSnapshot {
+    private fun show(snap: HotWalletSnapshot) = inOneStep {
         scan = snap.scan
         receiveAddress = snap.receiveAddress
         balanceSats = snap.balanceSats.toLong()
@@ -299,7 +298,8 @@ class DescribedWallet internal constructor(
         val drafted = try {
             withContext(io) {
                 val review = core.draft(wallet.descriptor, network, destination, amountSats?.toULong(), rateSatVb.toULong())
-                DevicePayment.Drafted(review, core.toSelf(wallet.descriptor, network, destination))
+                val request = SendRequest(destination, amountSats ?: review.payments.sumOf { it.sats }.toLong(), rateSatVb, sendAll = amountSats == null)
+                DevicePayment.Drafted(request, review, core.toSelf(wallet.descriptor, network, destination))
             }
         } catch (e: CancellationException) {
             throw e
@@ -329,7 +329,7 @@ class DescribedWallet internal constructor(
         }
         val prepared = withContext(io) { core.finish(wallet.descriptor, network, signed.psbt, review.unsignedTxid) }
         if (epoch != paymentEpoch) return false
-        payment = DevicePayment.Signed(review, prepared, drafted.toSelf)
+        payment = DevicePayment.Signed(drafted.request, review, prepared, drafted.toSelf)
         return true
     }
 
@@ -340,26 +340,28 @@ class DescribedWallet internal constructor(
     }
 
     /**
-     * Posts the signed payment once the user confirmed it, through [postWithGuard] under this wallet's guard key. Once it is out,
-     * [lastTxid], [lastFeeSats], [lastAmountSats] and [lastSentAtSeconds] hold what the slip shows. False with a Thai [lastError]
-     * whenever it is not out, and false with nothing posted when no payment is signed.
+     * Posts the signed payment once the user confirmed it and only while [form] still asks for it, through [postWithGuard] under this wallet's
+     * guard key. Once it is out, or a [refresh] found it on the chain while the post waited, [lastTxid], [lastFeeSats], [lastAmountSats] and
+     * [lastSentAtSeconds] hold what the slip shows. False with a Thai [lastError] whenever it is not out, and false with nothing posted and no
+     * error when no payment is signed or a [refresh] took it off [form].
      */
-    suspend fun post(): Boolean = withContext(io) {
+    suspend fun post(form: SendDraft): Boolean = withContext(io) {
         lastError = null
         // Another payment may be out: this one must not go, and that payment's guard must not be overwritten.
         if (unconfirmedSend != null) {
             lastError = EARLIER_UNSETTLED
             return@withContext false
         }
-        val prepared = (payment as? DevicePayment.Signed)?.prepared ?: return@withContext false
+        val (request, _, prepared) = payment as? DevicePayment.Signed ?: return@withContext false
         payment = null
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
+        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost -> guardLeft(formLost) }
         val posted = postWithGuard(
             pending,
             prepared.hex,
             network,
             core.postHex,
-            claim = { send -> guards.claim(send).also { if (it == Claim.Written) unconfirmedSend = send } },
+            claim = { send -> guards.claim(send, post).also { if (it == Claim.Written) unconfirmedSend = send } },
             clear = { clearUnconfirmedSend(it) },
         )
         when (posted) {
@@ -368,7 +370,9 @@ class DescribedWallet internal constructor(
             else -> Unit
         }
         lastError = postedLine(posted)
-        if (posted != Posted.Out) return@withContext false
+        if (posted != Posted.Out && !(posted.began && payments.isFound(pending))) return@withContext false
+        payments.answered(wallet.guardKey, pending)
+        lastError = null
         lastTxid = prepared.txid
         lastFeeSats = prepared.feeSats.toLong()
         lastAmountSats = prepared.amountSats.toLong()
@@ -381,29 +385,39 @@ class DescribedWallet internal constructor(
         true
     }
 
-    /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice. Only [Repost.Out] drops the guard. */
-    override suspend fun repost(): Repost = withContext(io) {
-        val pending = unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
+    /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard. */
+    override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
+        val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
         val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
-        if (outcome == Repost.Out && !pending.holdsCancel) {
-            guards.settle(pending)
-            letGo(pending)
+        if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
+            // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.
+            if (!letGo(pending) && unconfirmedSend == pending) unconfirmedSend = null
+            payments.answered(wallet.guardKey, pending)
         }
-        outcome
+        payments.ended(pending, outcome)
     }
+
+    override fun foundUntold(txid: String): String? = payments.untold[txid]
 
     /**
      * The payment of [guard] is out, refused or listed, or the user checked the explorer and found none: drops that guard here and on
      * the phone, and only that one. False, with it kept, when the phone could not drop it.
      */
-    override fun clearUnconfirmedSend(guard: Unsettled): Boolean {
-        if (!guards.settle(guard)) return false
-        letGo(guard)
-        return true
+    override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
+
+    /** As [PhoneSingleSigChain.letGo]: another guard the phone still keeps for this wallet shows in place of [guard], and the payment [txid] a [refresh] found leaves its form in the same step. */
+    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept, formLost ->
+        if (unconfirmedSend == guard) unconfirmedSend = kept
+        guardLeft(formLost)
     }
 
-    /** Takes [settled] off this screen's state. Another guard the phone still keeps for this wallet shows in its place. */
-    private fun letGo(settled: Unsettled) {
-        if (unconfirmedSend == settled) unconfirmedSend = guards.held().takeUnless { it == settled }
+    /**
+     * What this wallet shows because of a guard, which leaves in the step that drops the guard. Another wallet of the same key, removed since,
+     * may have posted the payment. Once the form lost it, only what the last read said of the wallet itself stays.
+     */
+    private fun guardLeft(formLost: Boolean) {
+        // The same payment signed again, after the user cleared its guard, must not follow the one that is out.
+        if (formLost) dropPayment()
+        if (formLost || unconfirmedSend == null && (lastError == SEND_UNKNOWN || lastError == EARLIER_UNSETTLED)) lastError = scanErrorThai(scan)
     }
 }

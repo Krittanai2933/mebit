@@ -32,11 +32,17 @@ internal fun PhoneSingleSigChain.refreshNow() = runBlocking { refresh() }
 internal fun PhoneSingleSigChain.prepareNow(amountSats: Long, feeRateSatVb: Long, destination: String, sendAll: Boolean = false): Boolean =
     runBlocking { prepare(amountSats, feeRateSatVb, destination, sendAll) }
 
-internal fun PhoneSingleSigChain.postNow(): Boolean = runBlocking { post() }
+/** The form of a payment of [amountSats] to [destination], as the user filled it on Send and as Review hands it to the post. Priced without the native library. */
+internal fun formOf(destination: String, amountSats: Long, sendAll: Boolean = false) = SendDraft(141L).apply {
+    this.destination = destination
+    if (sendAll) setSendAll(amountSats) else setAmountInSats(amountSats)
+}
 
-/** Prepare, then post with no question between, as the Review screen does when the fee needs none ([feeQuestion]). */
-internal fun PhoneSingleSigChain.payNow(amountSats: Long, feeRateSatVb: Long, destination: String, sendAll: Boolean = false): Boolean =
-    prepareNow(amountSats, feeRateSatVb, destination, sendAll) && postNow()
+internal fun PhoneSingleSigChain.postNow(form: SendDraft): Boolean = runBlocking { post(form) }
+
+/** Prepare, then post with no question between, as the Review screen does when the fee needs none ([feeQuestion]), from [form], a screen's own or one filled with just this payment. */
+internal fun PhoneSingleSigChain.payNow(amountSats: Long, feeRateSatVb: Long, destination: String, sendAll: Boolean = false, form: SendDraft = formOf(destination, amountSats, sendAll)): Boolean =
+    prepareNow(amountSats, feeRateSatVb, destination, sendAll) && postNow(form)
 
 internal fun PhoneSingleSigChain.quoteNow(request: SendRequest): QuoteLoad.Done = runBlocking { quote(request) }
 

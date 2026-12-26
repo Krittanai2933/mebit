@@ -157,7 +157,7 @@ class DeviceWalletOldGuardTest {
                 else -> "garbage\n"
             }
             val before = run.phone.guards.text
-            assertFalse(chain.post(), story)
+            assertFalse(chain.post(formOf("tb1qdest", 10_000L)), story)
             assertEquals(emptyList(), run.posts, story)
             assertEquals(before, run.phone.guards.text, "and no guard of its own is left behind, $story")
             assertEquals(old.damaged, chain.unconfirmedSend == DamagedGuard, story)
@@ -328,7 +328,7 @@ class DeviceWalletOldGuardTest {
         val chain = run.chain()
         assertTrue(run.app.signOnDevice(run.jadeOrSafe7))
         run.keyDeletedInRead(1)
-        assertFalse(chain.post())
+        assertFalse(chain.post(formOf("tb1qdest", 10_000L)))
         run.assertKeyWasDeletedInTheRead()
         assertEquals(emptyList(), run.posts)
         assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(chain.unconfirmedSend, "Send says why").txid)
@@ -343,23 +343,28 @@ class DeviceWalletOldGuardTest {
         assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(chain.unconfirmedSend).txid)
     }
 
-    // The clear asks an emptied session, so it may drop nothing, and then the payment must go on stopping the wallet.
+    // The clear reads the key's line more than once, and the session it asks is empty from the delete on. The payment must not stay in the file then,
+    // where it would stop the wallet again after the next start.
     @Test
-    fun aKeyDeletedWhileItsOlderPaymentIsClearedNeverFreesTheWalletWithThePaymentStillKept(): Unit = runBlocking {
-        val run = keyJadeWalletAndUnreadRecord()
-        assertNull(run.app.wallets.proveOwner("test"))
-        val chain = run.chain()
-        val older = assertIs<UnconfirmedSend>(chain.unconfirmedSend)
-        run.keyDeletedInRead(2) // the first read is for the wallet's own line
-        chain.clearUnconfirmedSend(older)
-        run.assertKeyWasDeletedInTheRead()
-        assertEquals(older, run.phone.guards.guardOf(fp), "nothing was dropped")
-        assertFalse(run.app.signOnDevice(run.jadeOrSafe7) && chain.post(), "whatever the screen shows, the payment is refused")
-        assertEquals(emptyList(), run.posts)
-
-        assertTrue(run.chain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }, "and a second clear works")
-        assertTrue(run.app.pay(run.jadeOrSafe7))
-        assertEquals(listOf(OTHER_SIGNED_TXID), run.posts)
+    fun aKeyDeletedWhileItsOlderPaymentIsClearedStillLeavesNothingOfThatPayment(): Unit = runBlocking {
+        for (read in 1..50) {
+            val run = keyJadeWalletAndUnreadRecord()
+            assertNull(run.app.wallets.proveOwner("test"))
+            val chain = run.chain()
+            val older = assertIs<UnconfirmedSend>(chain.unconfirmedSend)
+            run.keyDeletedInRead(read)
+            assertTrue(chain.clearUnconfirmedSend(older), "read $read")
+            if (run.app.wallets.listed.isNotEmpty()) {
+                assertTrue(read > 2, "the clear read the file ${read - 1} times")
+                return@runBlocking
+            }
+            run.phone.guards.onRead = {}
+            assertNull(run.phone.guards.guardOf(fp), "read $read")
+            assertNull(chain.unconfirmedSend, "read $read")
+            assertTrue(run.app.pay(run.jadeOrSafe7), "read $read")
+            assertEquals(listOf(OTHER_SIGNED_TXID), run.posts, "read $read")
+        }
+        error("the clear never ended without the delete")
     }
 
     /** Runs [action] and deletes key 1 at its [look]-th look at that key's fingerprint, as another thread could. False when it looked fewer times. */

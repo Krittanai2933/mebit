@@ -200,7 +200,7 @@ class RenameTest {
         val chain = f.app.singleSigs.chain(f.app.singleSigs.all.single()).apply { refresh() }
         assertTrue(chain.prepare(10_000L, 5L, "tb1qdest"))
         assertEquals(NameSave.Saved, f.app.names.rename(f.singleSig, "ค่าขนม"))
-        assertTrue(chain.post())
+        assertTrue(chain.post(formOf("tb1qdest", 10_000L)))
         assertEquals(SIGNED_TXID, chain.lastTxid)
     }
 

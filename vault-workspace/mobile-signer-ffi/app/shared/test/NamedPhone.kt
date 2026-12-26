@@ -238,7 +238,7 @@ internal class NamedApp(private val phone: NamedPhone) {
     /** Pays from [wallet] as Send, Review and the device do. True when the node took it. */
     suspend fun pay(wallet: HardwareWallet): Boolean {
         val chain = hardware.chain(wallet).apply { refresh() }
-        return signOnDevice(wallet) && chain.post()
+        return signOnDevice(wallet) && chain.post(formOf("tb1qdest", 10_000L))
     }
 
     /** Send, Review and the device's signature of [wallet], up to the post. */
@@ -250,7 +250,7 @@ internal class NamedApp(private val phone: NamedPhone) {
 
     suspend fun pay(wallet: SingleSigRecord): Boolean {
         val chain = singleSigs.chain(wallet).apply { refresh() }
-        return chain.prepare(10_000L, 5L, "tb1qdest") && chain.post()
+        return chain.prepare(10_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 10_000L))
     }
 
     suspend fun pay(vault: CreatedVault): Boolean {

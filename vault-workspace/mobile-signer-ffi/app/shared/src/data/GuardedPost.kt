@@ -1,9 +1,14 @@
 package com.mebit.app.data
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import com.mebit.ffi.signer.HotSendResult
 import com.mebit.ffi.signer.HotTx
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.MobileSignerException
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlin.reflect.KProperty
 
 /** A payment that may be out, which stops every new one: [UnconfirmedSend] when the phone's guard names it, [DamagedGuard] when the guard file is damaged. */
 sealed interface Unsettled
@@ -25,11 +30,12 @@ data class UnconfirmedSend(
     val holdsCancel: Boolean = false,
 ) : Unsettled {
     /**
-     * Whether [history] shows this chain settled. It must list the txid or one this replaced, and once the chain holds a cancel only
-     * with a block behind it, because until a block holds one transaction of the chain the payment it cancels may still confirm.
+     * The transaction of this chain that [history] shows is out, which settles it, or null. It is the txid or one this replaced, and once the
+     * chain holds a cancel only one with a block behind it, because until a block holds one transaction of the chain the payment it cancels
+     * may still confirm.
      */
-    fun settledBy(history: List<HotTx>): Boolean =
-        history.any { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }
+    fun foundIn(history: List<HotTx>): String? =
+        history.filter { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }.maxByOrNull { it.confirmations }?.txid
 }
 
 /** The guard file is on the phone but cannot be read or decoded, so a payment may be out whose txid and time are lost. No explorer can settle it, only the user. */
@@ -37,6 +43,9 @@ data object DamagedGuard : Unsettled
 
 /** How one [postWithGuard] ended. The wallet sets its own state from it, and [postedLine] is what its screens say. */
 sealed interface Posted {
+    /** Whether the post began, because only then can a read that found the payment mean this post of it. */
+    val began: Boolean get() = this == Out || this == Unknown || this is Refused
+
     /** The node took it, and its guard was dropped. */
     data object Out : Posted
 
@@ -54,6 +63,9 @@ sealed interface Posted {
 
     /** The guard could not be written, so the phone may not hold it. Nothing was posted. */
     data object NotSaved : Posted
+
+    /** The form no longer holds the payment, because a read of the chain found it out. Nothing was posted. */
+    data object Gone : Posted
 }
 
 /**
@@ -74,6 +86,7 @@ internal fun postWithGuard(
         is Claim.Taken -> return Posted.Taken(claimed.earlier)
         Claim.Damaged -> return Posted.Damaged
         Claim.NotSaved -> return Posted.NotSaved
+        Claim.Gone -> return Posted.Gone
     }
     try {
         postHex(network, hex, send.txid)
@@ -91,9 +104,43 @@ internal fun postWithGuard(
     return Posted.Out
 }
 
-/** The line a screen shows for [posted], null once it is out. */
+/** Held by the one step that runs. A thread takes it last, after a several-key send's own lock and after the guard file's. */
+private val stepLock = SynchronizedObject()
+
+/**
+ * Runs [change] as one step for every screen, and again from the start when something else wrote the same state meanwhile, so the user's
+ * typing is never lost under it. Only state may change in it, because it can run more than once. It takes no lock that its thread does not
+ * hold already, and throws only before its first write.
+ * No two steps of the process overlap, and a state that a step writes is written in no other way, which [SteppedState] sees to. Two writers of
+ * one state at once make a step fail, and Compose drops a failed step in two moves. A thread that ends its own step between them can throw
+ * away the last good value, and then every read and write of that state throws until the app closes.
+ */
+internal fun <T> inOneStep(change: () -> T): T = synchronized(stepLock) { appliedStep(change) }
+
+private fun <T> appliedStep(change: () -> T): T {
+    while (true) {
+        val step = Snapshot.takeMutableSnapshot()
+        try {
+            val answer = step.enter(change)
+            if (step.apply().succeeded) return answer
+        } finally {
+            step.dispose()
+        }
+    }
+}
+
+/** A state of a wallet or a send, which threads of reads, posts and screens write: every write of it is a step of its own, or part of the one around it ([inOneStep]). */
+internal class SteppedState<T>(initial: T) {
+    private val state = mutableStateOf(initial)
+
+    operator fun getValue(owner: Any?, property: KProperty<*>): T = state.value
+
+    operator fun setValue(owner: Any?, property: KProperty<*>, value: T) = inOneStep { state.value = value }
+}
+
+/** The line a screen shows for [posted], null once it is out, and for [Posted.Gone], where the form says where the payment went ([SendDraft.found]). */
 internal fun postedLine(posted: Posted): String? = when (posted) {
-    Posted.Out -> null
+    Posted.Out, Posted.Gone -> null
     Posted.Unknown -> SEND_UNKNOWN
     is Posted.Refused -> sendErrorThai(posted.message)
     is Posted.Taken, Posted.Damaged -> EARLIER_UNSETTLED
@@ -123,8 +170,14 @@ interface GuardExits {
     /** Whether the clear may be offered now: once the payment is old enough by the phone clock ([clearOffered]), at once for a damaged guard. */
     fun unconfirmedClearOffered(): Boolean
 
-    /** Posts the guard's own signed bytes again, the same transaction, so it can never pay twice. Only [Repost.Out] drops the guard. */
-    suspend fun repost(): Repost
+    /**
+     * Posts the signed bytes of [guard], the payment the user was asked about, or else of [unconfirmedSend] again: the same transaction, so it
+     * can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard.
+     */
+    suspend fun repost(guard: UnconfirmedSend? = null): Repost
+
+    /** The transaction of the chain of the guard [txid] that a read found with no form to tell, or null. A state ([PendingPayments.untold]), so a screen that asked draws again when a read finds it. */
+    fun foundUntold(txid: String): String?
 
     /** Drops [guard] here and on the phone once the user checked it is not out. False, with it kept, when the phone could not drop it. */
     fun clearUnconfirmedSend(guard: Unsettled): Boolean

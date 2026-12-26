@@ -506,7 +506,7 @@ private class LostAnswer {
 
     init {
         wallet.refreshNow()
-        assertFalse(wallet.payNow(draft.amountSats, draft.rateSatVb, draft.destination), "the first post")
+        assertFalse(wallet.payNow(draft.amountSats, draft.rateSatVb, draft.destination, form = draft), "the first post")
         assertEquals(SIGNED_HEX, (wallet.unconfirmedSend as? UnconfirmedSend)?.hex, "the guard keeps the bytes")
     }
 

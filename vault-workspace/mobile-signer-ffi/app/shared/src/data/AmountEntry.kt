@@ -89,22 +89,14 @@ class AmountEntry(private val draft: SendDraft) {
 
     /** Sets the amount to the balance minus the fee estimate, whichever unit is shown. It stays send all until something else sets the amount, and the core then sets the real amount. */
     fun sendAll(balanceSats: Long) {
-        draft.setSendAll((balanceSats - draft.feeSats).coerceAtLeast(0))
+        draft.sendAllOf(balanceSats)
     }
 
     /** Picks the fee tier. While the amount is send all, it is worked out again for the new fee. */
-    fun chooseTier(tier: FeeTier, balanceSats: Long) {
-        val keepAll = draft.sendAllMarked
-        draft.chooseTier(tier)
-        if (keepAll) sendAll(balanceSats)
-    }
+    fun chooseTier(tier: FeeTier, balanceSats: Long) = draft.chooseTier(tier, balanceSats)
 
     /** Takes the fetched rates. While the amount is send all, it is worked out again for the new fee, as [chooseTier] does. */
-    fun applyTiers(tiers: LiveFeeTiers, balanceSats: Long) {
-        val keepAll = draft.sendAllMarked
-        draft.takeTiers(tiers)
-        if (keepAll) sendAll(balanceSats)
-    }
+    fun applyTiers(tiers: LiveFeeTiers, balanceSats: Long) = draft.takeTiers(tiers, balanceSats)
 
     /**
      * The amount field's text: the BTC text as typed, the digits of the sats in sat, or in baht the digits of the baht, empty for zero.
