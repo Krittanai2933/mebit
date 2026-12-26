@@ -66,9 +66,9 @@ internal fun keptText(balanceSats: Long?, leavingSats: Long?, unit: BtcUnit = Bt
 /** Baht as the 5.9.2 slip writes it, such as `18,010 บาท`. Null when there is no price. */
 internal fun slipBaht(sats: Long, quote: FiatQuote?): String? = bahtText(sats, quote)?.removePrefix("฿")?.let { "$it บาท" }
 
-/** The fee on the slip with the rate the user picked, such as `41 บาท · 8 sat/vB`; the sats in place of the baht without a price. */
-internal fun slipFeeText(feeSats: Long, rateSatVb: Long, quote: FiatQuote?): String =
-    "${slipBaht(feeSats, quote) ?: "${thousands(feeSats)} sat"} · $rateSatVb sat/vB"
+/** The fee on the slip with the rate the user picked, such as `41 บาท · 8 sat/vB`; the sats in place of the baht without a price, and the fee alone without a rate. */
+internal fun slipFeeText(feeSats: Long, rateSatVb: Long?, quote: FiatQuote?): String =
+    listOfNotNull(slipBaht(feeSats, quote) ?: "${thousands(feeSats)} sat", rateSatVb?.let { "$it sat/vB" }).joinToString(" · ")
 
 /** [text] in groups of four, [perLine] groups to a line, such as `bc1q xy2k gdyg\njrsq tzq2`. */
 internal fun groupedLines(text: String, perLine: Int): String =

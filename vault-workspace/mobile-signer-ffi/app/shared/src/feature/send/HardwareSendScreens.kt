@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.mebit.app.data.DescribedWallet
 import com.mebit.app.data.DevicePayment
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SendDraft
 import com.mebit.app.data.leavingSats
@@ -113,8 +114,9 @@ fun HardwareReviewScreen(
  * of 2.3.4, or 2.3.6's when this phone kept a pairing it forgot ([pairingKept]). "ส่งธุรกรรม" posts the signed payment, and [onSent] then
  * shows the slip; until then nothing is out, and Back or "ยกเลิกการเซ็น" lets the payment go. A post that ends unknown keeps its guard, and
  * under its banner come the retry of the kept bytes behind [confirmRepost] and the clear, as under a phone wallet's on Review 4.5. Once a
- * read of the chain found that payment out ([SendDraft.found]), the details of what was signed and a line of where it went take their place,
- * or [SignFound] when this page posted nothing, because the device then shows the same payment a second time.
+ * read of the chain found that payment out ([SendDraft.found]), [onSent] shows its slip too ([SlipOnceFound]), and while the page must wait
+ * for that, the details of what was signed and a line of where it went take their place. When this page posted nothing [SignFound] does,
+ * because the device then shows the same payment a second time.
  */
 @Composable
 fun HardwareSignScreen(
@@ -124,7 +126,7 @@ fun HardwareSignScreen(
     pairingKept: Boolean,
     draft: SendDraft,
     confirmRepost: suspend () -> Boolean,
-    onSent: () -> Unit,
+    onSent: (PostedPayment) -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
 ) {
@@ -138,8 +140,8 @@ fun HardwareSignScreen(
     }
     var posting by remember { mutableStateOf(false) }
     var postFailed by remember { mutableStateOf(false) }
-    // The post lets the payment go, so the page keeps what it showed for a payment found out later.
-    var posted by remember { mutableStateOf<SpendReview?>(null) }
+    // The post lets the payment go, so the page keeps what it showed for a payment found out later, and that it signed that one.
+    var posted by remember { mutableStateOf<DevicePayment.Signed?>(null) }
     // Back waits while the payment or its kept bytes are posted, because leaving would hide one that still goes out.
     val leave = onBack?.let { back ->
         {
@@ -153,6 +155,7 @@ fun HardwareSignScreen(
     // Only a drafted payment goes to the device; the debug catalog opens this screen with none. The run ends with what it draws.
     LaunchedEffect(Unit) { if (wallet.payment is DevicePayment.Drafted) run.start() }
     DisposableEffect(Unit) { onDispose(run::cancel) }
+    SlipOnceFound(wallet, draft, running = posting || repost.running, signedHere = { it == posted?.prepared?.txid }, open = onSent)
     DeviceSignPage(
         run = run,
         word = deviceWord(hw.kind),
@@ -160,7 +163,7 @@ fun HardwareSignScreen(
         fingerprint = hw.fingerprint,
         eyebrow = "SIGN · ${hw.name}",
         signedSubtitle = "${deviceWord(hw.kind)} เซ็นแล้ว ตรวจรายการด้านล่างอีกครั้ง ส่งแล้วยกเลิกไม่ได้",
-        review = wallet.payment?.review ?: posted.takeIf { draft.found != null },
+        review = wallet.payment?.review ?: posted?.review.takeIf { draft.found != null },
         changeTo = hw.name,
         pairingKept = pairingKept,
         tag = "screen_hw/sign",
@@ -176,11 +179,14 @@ fun HardwareSignScreen(
                         if (!posting) {
                             posting = true
                             postFailed = false
-                            posted = wallet.payment?.review
+                            posted = wallet.payment as? DevicePayment.Signed
                             scope.launch {
                                 val out = wallet.post(draft)
-                                posting = false
-                                if (out) onSent() else postFailed = true
+                                // The post of one that is out never ends here, so its slip opens once and not from [SlipOnceFound] too.
+                                if (out != null) onSent(out) else {
+                                    posting = false
+                                    postFailed = true
+                                }
                             }
                         }
                     },

@@ -45,6 +45,7 @@ import com.mebit.app.data.EARLIER_WAITS
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GuardExits
 import com.mebit.app.data.HeldReplacement
+import com.mebit.app.data.HomeSource
 import com.mebit.app.data.PhoneSingleSigChain
 import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.Replacement
@@ -490,6 +491,19 @@ internal fun PaymentFoundNote(found: PostedPayment) {
     if (found.earlier && (found.request.destination.isNotEmpty() || found.request.amountSats > 0)) Note(TYPED_NOT_SENT, "payment_found_typed")
 }
 
+/**
+ * Opens the slip of a payment of unknown outcome, once, when a read of the chain or the user's clear found it out: a one-key page that posts then
+ * goes where a post that is out goes ([open]). [draft] must have lost it, as the payment that [wallet] posted ([HomeSource.lastSent]), so a found
+ * cancel, an earlier payment that stopped a new one, and a payment of another wallet of the key open nothing. [signedHere] says of a txid whether
+ * this visit of the page signed it. The page waits, with [PaymentFoundNote], while [running] says that it signs or posts something, and while any
+ * guard is left, because another payment may be out then.
+ */
+@Composable
+internal fun SlipOnceFound(wallet: HomeSource, draft: SendDraft, running: Boolean, signedHere: (txid: String) -> Boolean, open: (PostedPayment) -> Unit) {
+    val sent = draft.found?.takeIf { !running && it == wallet.lastSent && wallet.unconfirmedSend == null && signedHere(it.txid) }
+    LaunchedEffect(sent) { sent?.let(open) }
+}
+
 private const val TYPED_NOT_SENT = "รายการที่กรอกไว้ยังไม่ได้ส่ง ถ้าเป็นคนละรายการกับรายการเดิม ให้กรอกแล้วส่งใหม่ได้"
 
 @Composable
@@ -573,6 +587,9 @@ internal class RepostAttempt {
     fun keep(payment: PreparedSend) {
         figuresByTxid[payment.txid] = payment
     }
+
+    /** Whether the transaction [txid] was signed on this screen: a payment ([keep]) or a replacement of one. */
+    fun signed(txid: String): Boolean = txid in figuresByTxid
 
     /** The figures of the payment that waits as [guard], or else of the one a post here put out. Null when it was not signed here. */
     fun figures(guard: Unsettled?): PreparedSend? {

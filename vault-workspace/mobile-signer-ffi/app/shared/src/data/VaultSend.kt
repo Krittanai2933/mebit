@@ -56,7 +56,7 @@ sealed interface VaultSendState {
      */
     data class Collecting(val payment: VaultPayment, val stale: Boolean = false) : VaultSendState
 
-    /** The node took [payment]'s transaction, or a read found it on the chain. The review still draws it while it leaves, and the phone learned so at [atSeconds], 5.9's date. */
+    /** The node took [payment]'s transaction, or a read found it on the chain. The review still draws it while it leaves. Its first post began at [atSeconds], when the user sent it: 5.9's date. */
     data class Sent(val payment: VaultPayment, val atSeconds: Long) : VaultSendState
 }
 
@@ -338,8 +338,9 @@ class VaultSend internal constructor(
             val stop = core.earlierStops(network, unseen) { earlier, txid -> guards.tell(guardKey, earlier, txid, payment, draft, ::dropHeld) }
             if (stop != null) return@synchronized postedLine(stop)?.let(::fail) ?: false
             val pending = UnconfirmedSend(ready.txid, nowSeconds(), ready.hex.takeIf { txidOf(it) == ready.txid })
-            val post = PostedSend(payment, draft, ::lost)
-            val out = when (val claim = guards.claim(guardKey, pending, post, unseen)) {
+            val post = PostedSend(payment.copy(sinceSeconds = pending.sinceSeconds), draft, ::lost)
+            val claim = guards.claim(guardKey, pending, post, unseen)
+            val out = when (claim) {
                 Claim.Written -> firstPost(held, pending, ready.hex)
                 is Claim.Taken -> if (claim.earlier.txid == ready.txid) repostSame(held, claim.earlier) else return@synchronized stopped(claim.earlier, EARLIER_UNSETTLED)
                 Claim.Damaged -> return@synchronized stopped(DamagedGuard, EARLIER_UNSETTLED)
@@ -347,8 +348,9 @@ class VaultSend internal constructor(
                 Claim.Gone -> return@synchronized false
                 Claim.Unasked -> return@synchronized fail(EARLIER_NOT_ASKED)
             }
-            // A read can find the payment while its answer is written down. It is out then, whatever the answer was.
-            out || guards.isFound(pending) && out(held, pending)
+            // A read can find the payment while its answer is written down. It is out then, whatever the answer was, and one posted again keeps its first time.
+            val sent = (claim as? Claim.Taken)?.earlier ?: pending
+            out || guards.isFound(sent) && out(held, sent)
         } catch (e: Exception) {
             fail(sendErrorThai(e.message))
         } finally {
@@ -444,7 +446,7 @@ class VaultSend internal constructor(
         repostedTxid = payment.txid.takeIf { !formLost && guard == null }
         val held = (state as? VaultSendState.Collecting)?.payment ?: return
         if (held.txid == payment.txid) {
-            state = VaultSendState.Sent(held, nowSeconds())
+            state = VaultSendState.Sent(held, payment.sinceSeconds)
         } else if (held.request.samePayment(payment.request)) {
             dropHeld()
         }
@@ -490,7 +492,7 @@ class VaultSend internal constructor(
         guards.answered(guardKey, sent)
         guard = null
         lastError = null
-        if (state !is VaultSendState.Sent) state = VaultSendState.Sent(held, nowSeconds())
+        if (state !is VaultSendState.Sent) state = VaultSendState.Sent(held, sent.sinceSeconds)
         return true
     }
 

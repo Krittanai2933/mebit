@@ -62,6 +62,7 @@ import com.mebit.app.data.nameSaveLine
 import com.mebit.app.data.KeyRemoval
 import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.PhoneKeyLink
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SingleSigAdd
 import com.mebit.app.data.SingleSigRemoval
@@ -222,8 +223,9 @@ private val ImplementedRoutes = MovieRoute.entries.toSet()
  * One screen on the Back stack and the active phone-key slot. A key switch is a push of a Stop with another place, and Back undoes it.
  * [hardware] is the id of the Jade or Safe 7 wallet a hardware screen shows ([MovieRoute.hardware]), null on every other screen.
  * [singleSig] is the id of the phone single-sig wallet a single-sig screen shows ([MovieRoute.singleSig]), null on every other screen.
+ * [sent] is the payment a one-key wallet's slip was opened for ([stackAfterSent]), null on every other screen and on a slip the debug catalog opens.
  */
-data class Stop(val route: MovieRoute, val place: Place, val hardware: String? = null, val singleSig: String? = null)
+data class Stop(val route: MovieRoute, val place: Place, val hardware: String? = null, val singleSig: String? = null, val sent: PostedPayment? = null)
 
 /**
  * [WalletGate] passes the wallets, the Stop a saved wallet opens at, Welcome's [startNotice], the book and the Safe 7 [pairings].
@@ -1230,15 +1232,15 @@ internal fun MebitNavHost(
                             confirm = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการเซ็นส่งเงิน") },
                             confirmRepost = confirmRepost,
                             confirmReplacement = confirmReplacement,
-                            onSigned = { land(stackAfterSent(backStack, MovieRoute.S6SentSlip)) },
+                            onSigned = { land(stackAfterSent(backStack, MovieRoute.S6SentSlip, it)) },
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
+                    // A slip shows the payment it was opened for. Only the debug catalog opens one with none, which shows the wallet's last.
                     MovieRoute.S6Sent -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "default",
@@ -1251,8 +1253,7 @@ internal fun MebitNavHost(
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S6SentSlip -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "slip",
@@ -1265,8 +1266,7 @@ internal fun MebitNavHost(
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S6SentBlock -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "block",
@@ -1279,8 +1279,7 @@ internal fun MebitNavHost(
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S6SentPoster -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "poster",
@@ -1453,22 +1452,15 @@ internal fun MebitNavHost(
                             pairingKept = remember(w) { hardware.link.keeps(w.fingerprint) },
                             draft = hardware.sendDraft(w),
                             confirmRepost = confirmRepost,
-                            onSent = { land(stackAfterSent(backStack, MovieRoute.HardwareSent)) },
+                            onSent = { land(stackAfterSent(backStack, MovieRoute.HardwareSent, it)) },
                             onBack = onBack?.let { { land(stackBehindSign(backStack, drafted = hardware.sendDraft(w).destination.isNotEmpty())) } },
                             onOpenCatalog = openCatalog,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.HardwareSent -> shownHardware?.let { w ->
-                        val chain = hardware.chain(w)
-                        val draft = hardware.sendDraft(w)
                         SentSlip(
                             tag = "screen_hw/sent",
-                            txid = chain.lastTxid,
-                            sentAtSeconds = chain.lastSentAtSeconds,
-                            amountSats = chain.lastAmountSats,
-                            feeSats = chain.lastFeeSats,
-                            rateSatVb = draft.shown.rateSatVb,
-                            destination = draft.shown.destination,
+                            sent = current.sent ?: hardware.chain(w).lastSent,
                             walletName = w.name,
                             node = nodeSettings.current,
                             network = w.network,

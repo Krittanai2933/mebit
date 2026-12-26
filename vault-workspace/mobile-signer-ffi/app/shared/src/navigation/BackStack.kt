@@ -2,6 +2,7 @@ package com.mebit.app.navigation
 
 import com.mebit.app.Place
 import com.mebit.app.data.OnboardingSession
+import com.mebit.app.data.PostedPayment
 
 /**
  * Pure. The Back stack after [stop] opens. A bar tab ([MovieRoute.tab], the Wallet list and the Keyring) becomes the only entry however it
@@ -53,10 +54,12 @@ private val PaymentScreens = mapOf(
 )
 
 /**
- * Pure. The [slip] 4.6 of the phone or hardware wallet on top of [stack], once its payment is out. The payment's screens leave, so Back
- * from the slip lands where the payment began, Home or a chooser, and never on a screen that could sign the same payment again.
+ * Pure. The [slip] 4.6 of the phone or hardware wallet on top of [stack], once its payment [sent] is out. The payment's screens leave, so Back
+ * from the slip lands where the payment began, Home or a chooser, and never on a screen that could sign the same payment again. The slip keeps
+ * [sent] with its place on the stack, so nothing that happens later can change what it shows, and one already open is not opened again.
  */
-internal fun stackAfterSent(stack: List<Stop>, slip: MovieRoute): List<Stop> = stackBeforePayment(stack, slip) + stopFor(stack.last(), slip)
+internal fun stackAfterSent(stack: List<Stop>, slip: MovieRoute, sent: PostedPayment): List<Stop> =
+    stackAfterOpen(stackBeforePayment(stack, slip), stopFor(stack.last(), slip).copy(sent = sent))
 
 /** Pure. [stack] without the screens of the payment whose slip is [slip], so where that payment began. */
 internal fun stackBeforePayment(stack: List<Stop>, slip: MovieRoute): List<Stop> =

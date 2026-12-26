@@ -23,11 +23,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GUARD_NOT_SAVED
-import com.mebit.app.data.HomeSource
 import com.mebit.app.feature.onboarding.LockWords
 import com.mebit.app.getPlatform
 import com.mebit.app.data.NodeSetting
 import com.mebit.app.data.PhoneSingleSigChain
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.QuoteLoad
 import com.mebit.app.data.Replacement
@@ -75,6 +75,11 @@ import com.mebit.app.ui.theme.MbNavy
 import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbWhite
 
+/**
+ * Penpot 4.5 Review & Sign of a phone wallet: signs and posts what it quoted, and hands [onSigned] the payment once it is out, for its slip. After
+ * a post of unknown outcome come the ways out of its guard ([UnconfirmedClearControl]), and the slip opens too once that payment is found
+ * ([SlipOnceFound]). A retry, a fee bump or a cancel that a node took keeps the page, with a line of where it went.
+ */
 @Composable
 fun S5ReviewSignScreen(
     wallet: PhoneSingleSigChain,
@@ -84,7 +89,7 @@ fun S5ReviewSignScreen(
     confirm: suspend () -> Boolean,
     confirmRepost: suspend () -> Boolean,
     confirmReplacement: suspend (Replacement) -> Boolean,
-    onSigned: () -> Unit,
+    onSigned: (PostedPayment) -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
 ) {
@@ -127,16 +132,18 @@ fun S5ReviewSignScreen(
     val amountSats = paid?.amountSats ?: signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
     val feeSats = paid?.feeSats ?: signed?.feeSats?.toLong() ?: shown?.feeSats ?: found?.feeSats
 
-    fun attemptTo(step: suspend () -> Boolean) {
+    // Answers the payment once it is out. The attempt of one that is out never ends, so its slip opens here and not from [SlipOnceFound] too.
+    fun attemptTo(step: suspend () -> PostedPayment?) {
         if (!attempt.begin()) return
         scope.launch {
             failed = false
             notSigned = false
             val out = step()
-            if (out) onSigned()
-            attempt.end(paid = out)
+            out?.let(onSigned)
+            attempt.end(paid = out != null)
         }
     }
+    SlipOnceFound(wallet, draft, running = attempt.running || repost.running, signedHere = repost::signed, open = onSigned)
     ReviewPage(
         tag = "screen_send/s5",
         onBack = leave,
@@ -164,14 +171,13 @@ fun S5ReviewSignScreen(
                         attemptTo {
                             refused = !confirm()
                             // A read can find the payment while the owner is asked, and what was quoted for it then is never signed.
-                            if (refused || !draft.holds(quoted.request)) return@attemptTo false
+                            if (refused || !draft.holds(quoted.request)) return@attemptTo null
                             val r = quoted.request
                             notSigned = !wallet.prepare(r.amountSats, r.rateSatVb, r.destination, sendAll = r.sendAll)
-                            if (notSigned) return@attemptTo false
+                            if (notSigned) return@attemptTo null
                             wallet.heldSend?.let { repost.keep(it.prepared) }
-                            if (wallet.heldQuestion(quoted) != null) return@attemptTo false
-                            failed = !wallet.post(draft)
-                            !failed
+                            if (wallet.heldQuestion(quoted) != null) return@attemptTo null
+                            wallet.post(draft).also { failed = it == null }
                         }
                     }
                 },
@@ -189,10 +195,7 @@ fun S5ReviewSignScreen(
                 why,
                 quote = quote,
                 onConfirm = {
-                    attemptTo {
-                        failed = !wallet.post(draft)
-                        !failed
-                    }
+                    attemptTo { wallet.post(draft).also { failed = it == null } }
                 },
                 onCancel = {
                     wallet.dropHeldSend()
@@ -449,10 +452,10 @@ internal fun ReviewDivider() {
     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
 }
 
+/** The slip of a phone wallet's payment [sent], or the [variant] of it that only the debug catalog opens. The catalog can open each with nothing sent. */
 @Composable
 fun S6SentScreen(
-    wallet: HomeSource,
-    draft: SendDraft,
+    sent: PostedPayment?,
     quotes: QuoteCache,
     walletName: String,
     variant: String,
@@ -465,12 +468,7 @@ fun S6SentScreen(
     if (variant == "slip") {
         SentSlip(
             tag = "screen_send/s6_slip",
-            txid = wallet.lastTxid,
-            sentAtSeconds = wallet.lastSentAtSeconds,
-            amountSats = wallet.lastAmountSats,
-            feeSats = wallet.lastFeeSats,
-            rateSatVb = draft.shown.rateSatVb,
-            destination = draft.shown.destination,
+            sent = sent,
             walletName = walletName,
             node = node,
             network = network,
@@ -494,8 +492,8 @@ fun S6SentScreen(
         subtitle = "เหรียญออกจากกระเป๋าของคุณแล้ว",
         tag = "screen_send/s6_$variant",
     ) {
-        Text("txid · ${wallet.lastTxid}", modifier = Modifier.testTag("s6_txid"))
-        Text("${draft.amountSats} sats → ${draft.destination.take(20)}…")
+        Text("txid · ${sent?.txid.orEmpty()}", modifier = Modifier.testTag("s6_txid"))
+        Text("${sent?.amountSats ?: 0} sats → ${sent?.request?.destination.orEmpty().take(20)}…")
         Spacer(modifier = Modifier.height(12.dp))
         Text("รูปแบบแชร์ · $variant", style = MaterialTheme.typography.labelLarge)
         Spacer(modifier = Modifier.height(20.dp))

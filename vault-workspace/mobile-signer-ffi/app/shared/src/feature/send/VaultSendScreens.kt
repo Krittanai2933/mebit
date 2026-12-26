@@ -545,7 +545,7 @@ fun VaultReviewScreen(
 }
 
 /**
- * Penpot 5.9 Sent · wallet, S6's slip ([SentSlip]) for the payment this send put out: when the node took it, the amount and its baht, from
+ * Penpot 5.9 Sent · wallet, S6's slip ([SentSlip]) for the payment this send put out: when the user sent it, the amount and its baht, from
  * this wallet, to its destination, the fee at the rate picked on 5.1, the txid, แชร์สลิป, and กลับหน้าหลัก ([onHome]), which the system Back
  * also does. Only a payment that went out has a slip, so anything else shows one line.
  */
@@ -565,7 +565,7 @@ fun VaultSentScreen(send: VaultSend?, quotes: QuoteCache, node: NodeSetting, onH
         sentAtSeconds = sent.atSeconds,
         amountSats = sent.payment.amountSats.toLong(),
         feeSats = sent.payment.feeSats.toLong(),
-        rateSatVb = send.draft.shown.rateSatVb,
+        rateSatVb = sent.payment.request.rateSatVb,
         destination = sent.payment.destination,
         walletName = send.vault.name,
         node = node,

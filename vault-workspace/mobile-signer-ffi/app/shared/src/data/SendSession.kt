@@ -273,8 +273,20 @@ data class SendRequest(val destination: String, val amountSats: Long, val rateSa
  * [feeSats]. A cancel of it is [cancelled], with its own [txid] and the figures of the payment it takes back.
  * One marked [earlier] is a payment whose form or figures this run does not know, or another than the form asked for. Its [txid] is out, and
  * the rest is of the payment that the form lost because of it ([SendDraft.takeEarlier]), which did not go.
+ * [rateSatVb] is the rate it was signed at, null for a fee bump, because the core can raise the rate asked and does not say to what.
+ * [sinceSeconds] is when the user sent it: the phone clock as its post began, which its guard keeps ([UnconfirmedSend.sinceSeconds]), so a
+ * post of the same bytes again does not change it. 0 before its post began.
  */
-data class PostedPayment(val txid: String, val request: SendRequest, val amountSats: Long, val feeSats: Long, val cancelled: Boolean = false, val earlier: Boolean = false)
+data class PostedPayment(
+    val txid: String,
+    val request: SendRequest,
+    val amountSats: Long,
+    val feeSats: Long,
+    val cancelled: Boolean = false,
+    val earlier: Boolean = false,
+    val rateSatVb: Long? = request.rateSatVb,
+    val sinceSeconds: Long = 0L,
+)
 
 /** What Review shows for [request]: the fee, amount and folded change the core would sign for it on the chain as [quoted] read it, and whether it pays the wallet itself. */
 data class SendQuote(val request: SendRequest, val quoted: QuotedSend, val toSelf: Boolean = false) {
