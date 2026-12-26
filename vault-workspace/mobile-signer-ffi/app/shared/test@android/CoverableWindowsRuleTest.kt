@@ -75,9 +75,7 @@ class CoverableWindowsRuleTest {
     @Test
     fun onlyTheCoverableHelpersOpenAWindow() {
         val app = appRoot()
-        val sources = app.listFiles { f -> File(f, "module.yaml").isFile }.orEmpty()
-            .flatMap { module -> module.listFiles { f -> f.isDirectory && f.name.startsWith("src") }.orEmpty().toList() }
-            .flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
+        val sources = sourcesOf(app)
         val offenders = sources.flatMap { file ->
             val path = file.relativeTo(app).invariantSeparatorsPath
             val code = codeOnly(file.readText())
@@ -105,13 +103,18 @@ class CoverableWindowsRuleTest {
         assertEquals(listOf("a", "b", "e", "h", "j"), Regex("""\w+""").findAll(code).map { it.value }.toList())
     }
 
-    private fun appRoot(): File {
-        val here = File(checkNotNull(System.getProperty("user.dir"))).absoluteFile
-        val app = generateSequence(here) { it.parentFile }.firstOrNull { File(it, "shared/src").isDirectory }
-        return assertNotNull(app, "an app folder holding shared/src above $here")
-    }
+    internal companion object {
+        fun appRoot(): File {
+            val here = File(checkNotNull(System.getProperty("user.dir"))).absoluteFile
+            val app = generateSequence(here) { it.parentFile }.firstOrNull { File(it, "shared/src").isDirectory }
+            return assertNotNull(app, "an app folder holding shared/src above $here")
+        }
 
-    private companion object {
+        /** Every Kotlin file in a src folder of every module of [app]. */
+        fun sourcesOf(app: File): List<File> = app.listFiles { f -> File(f, "module.yaml").isFile }.orEmpty()
+            .flatMap { module -> module.listFiles { f -> f.isDirectory && f.name.startsWith("src") }.orEmpty().toList() }
+            .flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
+
         private const val DOT = """\s*\.\s*"""
 
         /** [pkg].<one of [names]>, however it is spaced or backticked. */
