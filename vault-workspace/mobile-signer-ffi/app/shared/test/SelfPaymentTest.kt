@@ -54,6 +54,7 @@ internal class SelfPaymentRig(
     private fun answer(review: SpendReview) = review.also { drafts[it.psbt] = it }
 
     private val core = DescribedCore(
+        lastReceive = { _, _ -> "tb1qnextunused" },
         snapshot = { _, n -> HotWalletSnapshot("tb1qnextunused", balanceSats.toULong(), balanceSats.toULong(), n, HotScan.COMPLETE) },
         history = { _, _ -> emptyList() },
         feeTiers = { FeeTiers(1uL, 1uL, 1uL, true) },

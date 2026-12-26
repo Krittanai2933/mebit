@@ -112,6 +112,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
             unopened = { wallets.unopened },
             payments = wallets.payments,
             core = DescribedCore(
+                lastReceive = { _, _ -> "tb1qreceive" },
                 snapshot = { _, n -> HotWalletSnapshot("tb1qreceive", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
                 detail = { _, _, _ -> null },

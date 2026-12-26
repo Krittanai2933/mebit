@@ -270,6 +270,8 @@ fn mark_scans_stale() {
 pub(crate) struct Wallet<K = OwnKey> {
     scans: [ChainScan; 2],
     keys: [Vec<K>; 2],
+    /// The key of the receive address the wallet hands out, by `Synced::receive`, which may lie past `keys`.
+    receive: K,
     balances: [Vec<u64>; 2],
     status: ScanStatus,
     /// The coins this app's payments spent, by `ScanStore::spent`, which the source may still list.
@@ -277,10 +279,15 @@ pub(crate) struct Wallet<K = OwnKey> {
 }
 
 impl<K: Owner> Wallet<K> {
-    /// The address the wallet hands out next on `chain`, by `ChainScan::issued`.
+    /// The address the wallet hands out next on `chain`: `receive`, or the change address `ChainScan::issued` names.
     pub(crate) fn next_unused(&self, chain: Chain) -> &K {
-        let chain = chain as usize;
-        &self.keys[chain][self.scans[chain].issued() as usize]
+        match chain {
+            Chain::External => &self.receive,
+            Chain::Internal => {
+                let chain = chain as usize;
+                &self.keys[chain][self.scans[chain].issued() as usize]
+            }
+        }
     }
 
     /// Each index the sync saw, with its key, what it keeps of the index and its balance.
@@ -349,6 +356,8 @@ fn finished(status: &ScanStatus) -> Result<(), MobileSignerError> {
 /// What a sync left of a wallet, copied out of its store entry, so the caller derives keys or sums with no lock held.
 struct Synced {
     scan: WalletScan,
+    /// The receive index the sync handed out.
+    receive: u32,
     balances: [Vec<u64>; 2],
     status: ScanStatus,
     spent: HashSet<OutPoint>,
@@ -392,6 +401,7 @@ fn sync_scan(
     {
         return Ok(Synced {
             scan: entry.scan.clone(),
+            receive: entry.scan.receive_unread(),
             balances: entry.balances.clone(),
             status: last.status.clone(),
             spent: store.spent(clock()),
@@ -401,6 +411,8 @@ fn sync_scan(
     let started = clock();
     let entry = &mut *entry;
     let scan = &mut entry.scan;
+    // Before anything the scan knows is cleared.
+    scan.handed_out = Some(scan.receive_unread());
     let start_full = match scan.full {
         None => true,
         Some(FullPass::Running(_)) => false,
@@ -469,6 +481,12 @@ fn sync_scan(
         scan.full = None;
         entry.round = None;
     }
+    // Only a whole read may take the address back, as after a reorg. Any other end knows only a part of what was used.
+    let receive = match pass {
+        Ok(ScanStatus::Complete) => scan.chains[Chain::External as usize].issued(),
+        _ => scan.receive_unread(),
+    };
+    scan.handed_out = Some(receive);
     store.save(&id, &held, scan);
     entry.last = None;
     let last = Last {
@@ -477,9 +495,9 @@ fn sync_scan(
         status: pass?,
     };
     entry.last = Some(last.clone());
-    entry.handed_out = Some(entry.scan.chains[Chain::External as usize].issued());
     Ok(Synced {
         scan: entry.scan.clone(),
+        receive,
         balances: entry.balances.clone(),
         status: last.status,
         spent: store.spent(clock()),
@@ -561,6 +579,7 @@ fn wallet_of<K>(
             keys_of(key, Chain::External, &synced.scan.chains[0])?,
             keys_of(key, Chain::Internal, &synced.scan.chains[1])?,
         ],
+        receive: key(Chain::External, synced.receive)?,
         scans: synced.scan.chains,
         balances: synced.balances,
         status: synced.status,
@@ -970,20 +989,13 @@ pub fn wallet_last_receive_address(
     last_receive(&Described::parse_on(&descriptor, network)?, &SCAN_STORE)
 }
 
-/// The receive address `wallet` would get from `store` alone. Waits for a sync of the wallet in progress, whose lock
-/// it takes.
+/// The receive address `wallet` would get from `store` alone, as of its last sync that ended. Never waits for a sync in
+/// progress.
 fn last_receive(
     wallet: &dyn AddressSource,
     store: &ScanStore,
 ) -> Result<String, MobileSignerError> {
-    let held = store.wallet(&wallet.id());
-    let index = {
-        let entry = held.lock().unwrap_or_else(PoisonError::into_inner);
-        let from_scan = entry.scan.chains[Chain::External as usize].issued_offline();
-        entry
-            .handed_out
-            .map_or(from_scan, |shown| shown.max(from_scan))
-    };
+    let index = store.receive(&wallet.id());
     Ok(wallet.address(Chain::External, index)?.to_string())
 }
 
@@ -3152,6 +3164,7 @@ pub(crate) mod tests {
     use bitcoin::sighash::EcdsaSighashType;
     use std::fs;
 
+    mod cut_short_receive;
     mod spent_coins;
     mod two_reads;
 
@@ -7704,14 +7717,15 @@ pub(crate) mod tests {
             58 + AGREEING + 2 * PROOF_READS + 14 + AGREEING + 4,
             "each chain's proven index proven again, a routine sync, the read that agrees and the coin lists"
         );
-        // The file holds flags and each chain's proven index. No address, amount, key or txid.
+        // The file holds flags, each chain's proven index and the receive index shown last. No address, amount, key or txid.
         let [file] = folder.files().try_into().unwrap();
         let text = fs::read_to_string(folder.0.join(file)).unwrap();
         assert!(!text.contains("tb1"), "{text}");
         let json: Value = serde_json::from_str(&text).unwrap();
         let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["chains", "full", "version", "wallet"]);
+        assert_eq!(keys, ["chains", "full", "handedOut", "version", "wallet"]);
+        assert_eq!(json["handedOut"], 3, "an index and nothing else");
         for chain in json["chains"].as_array().unwrap() {
             let mut keys: Vec<&String> = chain.as_object().unwrap().keys().collect();
             keys.sort();

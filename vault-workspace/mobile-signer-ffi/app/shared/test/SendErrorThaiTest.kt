@@ -98,6 +98,7 @@ class SendErrorThaiTest {
             PendingPayments(FakePlainFile()),
             HardwareLink(null, KeyNetwork.TEST) { FakeDeviceLink() },
             DescribedCore(
+                lastReceive = { _, _ -> PUBLIC_JADE_WALLET.address },
                 snapshot = { _, _ -> HotWalletSnapshot(PUBLIC_JADE_WALLET.address, 50_000uL, 40_000uL, KeyNetwork.TEST, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
                 draft = { _, _, _, _, _ -> throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: not this wallet's payment: it pays no one but this wallet") },

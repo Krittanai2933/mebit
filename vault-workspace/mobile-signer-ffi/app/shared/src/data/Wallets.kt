@@ -667,7 +667,8 @@ class Wallets internal constructor(
 
     /**
      * [vault]'s Receive address by its scan, with no request: the next unused one the last read handed out, else the one the scan file
-     * gives, else the address 0 the book holds. It waits for a read of the vault in progress, so call it off the main thread.
+     * gives, else the address 0 the book holds. It never waits for a read of the vault in progress, but it may
+     * read the scan file, so call it off the main thread.
      */
     fun vaultReceiveAddress(vault: CreatedVault): String =
         try {

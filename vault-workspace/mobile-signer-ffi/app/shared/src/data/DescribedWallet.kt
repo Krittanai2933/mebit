@@ -47,7 +47,7 @@ internal inline fun detailLoad(read: () -> HotTxDetail?): TxDetailLoad.Done = tr
 
 /**
  * What Home 4.1, Receive, Send and the slip 4.6 read of a one-key wallet, whichever signs its payments: [PhoneSingleSigChain] for the
- * phone's own key, [DescribedWallet] for a Jade or a Safe 7. Read state only; each says how to refresh it and how to pay.
+ * phone's own key, [DescribedWallet] for a Jade or a Safe 7. Each says how to pay.
  */
 interface HomeSource {
     /** [WalletMode.Demo] until the first refresh ends, then Live or Unavailable. */
@@ -58,6 +58,8 @@ interface HomeSource {
 
     /** False until a refresh read the whole wallet: screens show a dash, not [balanceSats], and no payment can start. */
     val balanceKnown: Boolean
+
+    /** Empty until the first [refresh] of this run asked the scan this phone keeps: receive address 0 may be a used one. */
     val receiveAddress: String
     val addressIsReal: Boolean
     val history: List<HotTx>
@@ -72,6 +74,8 @@ interface HomeSource {
     fun unconfirmedClearOffered(): Boolean
 
     fun boundWithin(seconds: Long): Boolean
+
+    suspend fun refresh()
 }
 
 /**
@@ -90,13 +94,21 @@ internal class DescribedCore(
     val describe: (String, KeyNetwork) -> WalletShape = { d, n -> walletDescribe(d, n) },
     /** A balance from the scan alone, with no coin list: the wallet list's figure and a several-key wallet's detail. */
     val balance: (String, KeyNetwork) -> WalletBalance = { d, n -> walletBalance(d, n) },
-    /** The receive address the scan this phone keeps gives, with no request, for a refresh that could not reach the chain. */
+    /** The receive address the scan this phone keeps gives, with no request. It never waits for a read of the wallet in progress. */
     val lastReceive: (String, KeyNetwork) -> String = { d, n -> walletLastReceiveAddress(d, n) },
     private val ownsAddress: (String, KeyNetwork, String) -> Boolean = { d, n, address -> walletOwnsAddress(d, n, address) },
     /** (descriptor, network, psbt, the unsigned txid the user was shown, words, passphrase). */
     val signWithWords: (String, KeyNetwork, String, String, List<String>, String) -> SpendReview =
         { d, n, psbt, txid, words, passphrase -> walletSignWithWords(d, n, psbt, txid, words, passphrase) },
 ) {
+    /** [lastReceive], or [first], the wallet's receive address 0, when the core cannot say. */
+    fun keptReceive(descriptor: String, network: KeyNetwork, first: String): String =
+        try {
+            lastReceive(descriptor, network)
+        } catch (_: Exception) {
+            first
+        }
+
     /** Whether [destination] is the wallet's own, so a payment to it leaves only the fee. False when the core cannot say, because Review's figures must not stop a payment. */
     fun toSelf(descriptor: String, network: KeyNetwork, destination: String): Boolean =
         try {
@@ -157,8 +169,7 @@ class DescribedWallet internal constructor(
     override var spendableSats: Long by mutableStateOf(0L)
         private set
 
-    /** Receive address 0, which the book checked against the key at open, until a refresh names the next unused one. */
-    override var receiveAddress: String by mutableStateOf(wallet.address)
+    override var receiveAddress: String by mutableStateOf("")
         private set
     override var history: List<HotTx> by mutableStateOf(emptyList())
         private set
@@ -206,7 +217,7 @@ class DescribedWallet internal constructor(
      * Snapshot, then history, as [PhoneSingleSigChain.refresh] reads a phone wallet. A wallet with no guard takes the one the phone keeps
      * for it ([OneKeyGuard.held]), and [OneKeyGuard.settledBy] settles it. A failed snapshot leaves no figures and the address the scan this phone keeps gives, receive address 0 when that fails.
      */
-    suspend fun refresh(): Unit = refreshLock.withLock {
+    override suspend fun refresh(): Unit = refreshLock.withLock {
         withContext(io) {
             lastError = null
             lastFailure = null
@@ -214,6 +225,8 @@ class DescribedWallet internal constructor(
             val shown = unconfirmedSend
             val held = guards.heldAfter(shown)
             if (unconfirmedSend == shown) unconfirmedSend = held
+            // Before the read, which can wait on a host for minutes, and which holds the scan this asks.
+            if (receiveAddress.isEmpty()) receiveAddress = core.keptReceive(wallet.descriptor, network, wallet.address)
             try {
                 show(core.snapshot(wallet.descriptor, network))
                 // The history can speak only for the guard held as it begins to load.
@@ -235,11 +248,7 @@ class DescribedWallet internal constructor(
                 balanceSats = 0L
                 spendableSats = 0L
                 history = emptyList()
-                receiveAddress = try {
-                    core.lastReceive(wallet.descriptor, network)
-                } catch (_: Exception) {
-                    wallet.address
-                }
+                receiveAddress = core.keptReceive(wallet.descriptor, network, wallet.address)
             }
             lastBoundSeconds = nowSeconds()
         }
