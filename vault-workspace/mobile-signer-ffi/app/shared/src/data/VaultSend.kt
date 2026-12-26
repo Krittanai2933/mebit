@@ -70,6 +70,9 @@ sealed interface VaultBusy {
     data class Signing(val keyIndex: Int) : VaultBusy
 
     data object Posting : VaultBusy
+
+    /** The user's clear of the guard asks the nodes. The user may leave 5.1 meanwhile, which gives the clear up ([VaultSend.mayLeave]). */
+    data object Asking : VaultBusy
 }
 
 /**
@@ -80,7 +83,7 @@ sealed interface VaultBusy {
  * wallet's BSMS line 2, so tests need no native library, and every device through [link]. One call changes the send at a time: [busy] is
  * its claim, taken and dropped under the lock and held without it for as long as a signature takes, so a prepare, a broadcast or a second
  * signature meanwhile is refused before Rust, and each signature builds on the PSBT the last one returned. [sign] runs Rust on [worker]
- * after the owner check. A read that finds a payment of [vault] on the chain takes it off this send at any of these moments ([lost]).
+ * after the owner check, and [clearGuard] its question to the nodes. A read that finds a payment of [vault] on the chain takes it off this send at any of these moments ([lost]).
  */
 class VaultSend internal constructor(
     val vault: CreatedVault,
@@ -130,6 +133,9 @@ class VaultSend internal constructor(
 
     var busy: VaultBusy? by SteppedState(null)
         private set
+
+    /** Whether 5.1's Back and รับ may go: not while a call runs that would leave a payment half made. */
+    val mayLeave: Boolean get() = busy == null || busy == VaultBusy.Asking
 
     /** Thai: why the last call did not go through, or null. */
     var lastError: String? by SteppedState(null)
@@ -364,8 +370,7 @@ class VaultSend internal constructor(
             val outcome = guards.ended(earlier, answer)
             if (outcome == Repost.Out) {
                 draft.reset()
-                state = VaultSendState.Form
-                signedAt = emptyMap()
+                dropHeld()
                 lastError = null
                 repostedTxid = guards.foundUntold(earlier.txid) ?: earlier.txid
             }
@@ -383,15 +388,36 @@ class VaultSend internal constructor(
     }
 
     /**
-     * The user checked the explorer and found no such transaction: drops the guard here with its line, and in the file, so a payment can start. A damaged
-     * file stays damaged for every other several-key wallet, since any of them may have a payment out. False, with the guard kept, when the phone could not drop it.
+     * The user checked the explorer and found no such transaction: asks the nodes too ([clearAsked]), and drops the guard here with its line, and in
+     * the file, so a payment can start, only when they do not know it. Once they know it, [draft] loses the payment as after a read ([lost]), or
+     * with one of an earlier run whatever it holds, the payment held for signatures included. A damaged file stays damaged for every other
+     * several-key wallet, since any of them may have a payment out. The send is [VaultBusy.Asking] meanwhile, without [lock], so no other call
+     * starts, and [ClearAnswer.NotAsked] while another one runs. Cancelled, it ends the claim and drops nothing.
      */
-    fun clearGuard(): Boolean = synchronized(lock) {
-        val pending = guard ?: return@synchronized true
-        guards.letGo(guardKey, pending) {
-            guard = null
-            lastError = null
+    suspend fun clearGuard(): ClearAnswer {
+        val pending = guard ?: return ClearAnswer.Cleared
+        val claimed = synchronized(lock) { (busy == null).also { if (it) busy = VaultBusy.Asking } }
+        if (!claimed) return ClearAnswer.NotAsked
+        try {
+            val needsBlock = pending is UnconfirmedSend && pending.holdsCancel
+            return core.clearAsked(pending, needsBlock, network, guards, nowSeconds, worker) { txid, notKnown ->
+                synchronized(lock) {
+                    guards.letGo(guardKey, pending, txid, notKnown, draft) {
+                        if (guard == pending) guard = null
+                        lastError = null
+                        if (draft.found?.earlier == true) dropHeld()
+                    }
+                }
+            }
+        } finally {
+            synchronized(lock) { busy = null }
         }
+    }
+
+    /** Lets the payment held go with its signatures. */
+    private fun dropHeld() {
+        state = VaultSendState.Form
+        signedAt = emptyMap()
     }
 
     /** The payment key [index] may sign now: held, one the node may still take, and still needing that key. */
@@ -414,14 +440,12 @@ class VaultSend internal constructor(
         if (held.txid == payment.txid) {
             state = VaultSendState.Sent(held, nowSeconds())
         } else if (held.request.samePayment(payment.request)) {
-            state = VaultSendState.Form
-            signedAt = emptyMap()
+            dropHeld()
         }
     }
 
     private fun firstPost(held: VaultPayment, pending: UnconfirmedSend, hex: String): Boolean = try {
-        core.postHex(network, hex, pending.txid)
-        out(held, pending)
+        guards.posting(guardKey, pending.txid) { core.postHex(network, hex, pending.txid) }?.let { out(held, pending) } ?: fail(GUARD_NOT_SAVED)
     } catch (e: MobileSignerException.BroadcastUnknown) {
         unknown(held, pending)
     } catch (e: MobileSignerException.InvalidPsbtJson) {

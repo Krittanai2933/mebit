@@ -470,9 +470,9 @@ class PhoneSingleSigChain internal constructor(
             pending,
             prepared.hex,
             net,
-            core.postHex,
+            postHex = { net, hex, txid -> payments.posting(wallet.guardKey, txid) { core.postHex(net, hex, txid) } },
             claim = { send -> guards.claim(send, post).also { if (it == Claim.Written) unconfirmedSend = send } },
-            clear = { clearUnconfirmedSend(it) },
+            clear = { letGo(it) },
         )
         when (posted) {
             is Posted.Taken -> unconfirmedSend = posted.earlier
@@ -589,12 +589,12 @@ class PhoneSingleSigChain internal constructor(
         }
         val outcome = payments.repost(guards.lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
         if (payments.isFound(next)) {
-            clearUnconfirmedSend(next)
+            letGo(next)
             payments.answered(wallet.guardKey, next)
             return@withContext payments.ended(next, outcome)
         }
         if (outcome == Repost.Out && !next.holdsCancel) {
-            clearUnconfirmedSend(next)
+            letGo(next)
             payments.answered(wallet.guardKey, next)
             lastTxid = prepared.txid
             lastFeeSats = prepared.feeSats.toLong()
@@ -606,7 +606,8 @@ class PhoneSingleSigChain internal constructor(
 
     override fun foundUntold(txid: String): String? = payments.untold[txid]
 
-    override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
+    override suspend fun clearUnconfirmedSend(guard: Unsettled, form: SendDraft): ClearAnswer =
+        core.clearAsked(guard, guards.needsBlock(guard), network, payments, nowSeconds, io) { txid, notKnown -> letGo(guard, txid, notKnown, form) }
 
     /** Whether an older guard of the key ([OneKeyGuard.ofKey]) other than [pending] stops the replacement of [pending]. It then shows in [pending]'s place, so the user can settle it. */
     private fun stoppedByKey(pending: UnconfirmedSend): Boolean {
@@ -617,8 +618,11 @@ class PhoneSingleSigChain internal constructor(
         return true
     }
 
-    /** Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] a [refresh] found off its form, all in one step. */
-    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept, formLost ->
+    /**
+     * Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] that a
+     * [refresh] or the user's clear found out off its form, all in one step. [notKnown] and [form] are that clear's ([PendingPayments.letGo]).
+     */
+    private fun letGo(guard: Unsettled, txid: String? = null, notKnown: NotKnown? = null, form: SendDraft? = null): Boolean = guards.letGo(guard, txid, notKnown, form) { kept, formLost ->
         if (unconfirmedSend == guard) unconfirmedSend = kept
         guardLeft(formLost)
     }

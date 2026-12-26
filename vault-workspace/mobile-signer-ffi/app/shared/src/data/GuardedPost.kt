@@ -74,13 +74,13 @@ sealed interface Posted {
 /**
  * The pay-twice protocol of every wallet that broadcasts: [claim] writes the guard [send] on the phone first, so an app killed during the
  * post still refuses the payment after a restart, then [hex] is posted, then [clear] drops the guard once the payment is out or was
- * refused. An unknown outcome keeps it.
+ * refused. An unknown outcome keeps it. [postHex] answers null, with nothing posted, when that guard left again before the post ([PendingPayments.posting]).
  */
 internal fun postWithGuard(
     send: UnconfirmedSend,
     hex: String,
     network: KeyNetwork,
-    postHex: (KeyNetwork, String, String) -> HotSendResult,
+    postHex: (KeyNetwork, String, String) -> HotSendResult?,
     claim: (UnconfirmedSend) -> Claim,
     clear: (UnconfirmedSend) -> Unit,
 ): Posted {
@@ -93,7 +93,7 @@ internal fun postWithGuard(
         Claim.Unasked -> return Posted.Stopped(EARLIER_NOT_ASKED)
     }
     try {
-        postHex(network, hex, send.txid)
+        postHex(network, hex, send.txid) ?: return Posted.NotSaved
     } catch (e: MobileSignerException.BroadcastUnknown) {
         return Posted.Unknown
     } catch (e: MobileSignerException.InvalidPsbtJson) {
@@ -184,8 +184,11 @@ interface GuardExits {
     /** The transaction of the chain of the guard [txid] that a read found with no form to tell, or null. A state ([PendingPayments.untold]), so a screen that asked draws again when a read finds it. */
     fun foundUntold(txid: String): String?
 
-    /** Drops [guard] here and on the phone once the user checked it is not out. False, with it kept, when the phone could not drop it. */
-    fun clearUnconfirmedSend(guard: Unsettled): Boolean
+    /**
+     * The user checked that [guard] is not out: asks the nodes too, and drops it here and on the phone only when they do not know its payment
+     * ([clearAsked]). Once they know it, [form], the one on the screen, loses the payment. Cancelled while they are asked, it drops nothing.
+     */
+    suspend fun clearUnconfirmedSend(guard: Unsettled, form: SendDraft): ClearAnswer
 }
 
 /** Whether a screen may offer the control that clears [guard] when the clock reads [nowSeconds]: by [offersUnconfirmedClear] for a payment, at once for a damaged guard. */

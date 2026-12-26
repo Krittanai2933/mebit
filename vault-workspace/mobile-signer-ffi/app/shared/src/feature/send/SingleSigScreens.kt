@@ -120,8 +120,10 @@ fun S5ReviewSignScreen(
     val shown = (load as? QuoteLoad.Quoted)?.quote
     val question = shown?.let { wallet.heldQuestion(it) }
     val signed = repost.figures(wallet.unconfirmedSend)
-    val amountSats = found?.amountSats ?: signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
-    val feeSats = found?.feeSats ?: signed?.feeSats?.toLong() ?: shown?.feeSats
+    // An earlier payment's own figures are not known, so the page keeps those of the payment that did not go because of it.
+    val paid = found?.takeUnless { it.earlier }
+    val amountSats = paid?.amountSats ?: signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
+    val feeSats = paid?.feeSats ?: signed?.feeSats?.toLong() ?: shown?.feeSats ?: found?.feeSats
 
     fun attemptTo(step: suspend () -> Boolean) {
         if (!attempt.begin()) return

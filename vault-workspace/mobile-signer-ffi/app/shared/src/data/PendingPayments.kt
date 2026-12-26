@@ -387,22 +387,38 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      * the file keeps the guard. Tells nothing while the file names a replacement of that payment, because the guard has not left then. A form that
      * lost the payment is told once, because a second read that ends later may meet a new payment in it. One that holds another payment, or names
      * another found one, is told nothing, so the next reads go on looking, and a [claim] tells it when it asks for that payment again.
+     * [notKnown] and [form] are the user's clear's: what the nodes said, which [settle] asks for, and the form on the screen. What a payment of
+     * an earlier run paid, this one cannot know, so once it is out [form] loses whatever it holds ([SendDraft.takeEarlier]).
      */
-    fun letGo(fingerprint: String, guard: Unsettled, txid: String? = null, forget: (formLost: Boolean) -> Unit = {}): Boolean = synchronized(guardLock) {
+    fun letGo(
+        fingerprint: String,
+        guard: Unsettled,
+        txid: String? = null,
+        notKnown: NotKnown? = null,
+        form: SendDraft? = null,
+        forget: (formLost: Boolean) -> Unit = {},
+    ): Boolean = synchronized(guardLock) {
         val send = guard as? UnconfirmedSend
         // Screens hear of it below, in the step that drops the guard or empties the form.
         if (send != null && txid != null) keepFound(send, txid)
-        if (!settle(fingerprint, guard)) {
+        if (!settle(fingerprint, guard, notKnown)) {
             if (send != null) show(send.txid)
             return@synchronized false
         }
         val waits = send != null && (file?.guards()?.of(fingerprint) as? UnconfirmedSend)?.covers(send) == true
         val post = posts[fingerprint]
-        val payment = send?.takeUnless { waits }?.let { foundTxs[it.txid] }?.let { post?.posted?.get(it.txid) }
+        val found = send?.takeUnless { waits }?.let { foundTxs[it.txid] }
+        val payment = found?.let { post?.posted?.get(it.txid) }
         if (send == null || post == null || payment == null) {
+            val told = form != null && send != null && found != null && !found.formLost
             inOneStep {
-                forget(false)
-                if (send != null) show(send.txid)
+                if (told) form.takeEarlier(found.txid, cancelled = send.cancelledBy(found.txid))
+                forget(told)
+                if (send != null) show(send.txid, lost = told)
+            }
+            if (told) {
+                foundTxs[send.txid] = FoundTx(found.txid, formLost = true)
+                answered(fingerprint, send)
             }
             return@synchronized true
         }
@@ -488,6 +504,9 @@ private fun UnconfirmedSend.writable(): Boolean =
 
 /** Every transaction of this guard's chain, oldest first, of which at most one can be out. */
 internal val UnconfirmedSend.chain: List<String> get() = replaces + txid
+
+/** Whether [txid] of this guard's chain is the cancel that ends it. */
+private fun UnconfirmedSend.cancelledBy(txid: String): Boolean = holdsCancel && txid == this.txid
 
 /** Whether this guard stops what [send]'s would: it is the same payment, or a later one of its chain. */
 private fun UnconfirmedSend.covers(send: UnconfirmedSend): Boolean = txid == send.txid || send.txid in replaces

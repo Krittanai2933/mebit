@@ -271,8 +271,10 @@ data class SendRequest(val destination: String, val amountSats: Long, val rateSa
 /**
  * A payment this run posted: what the form asked ([request]) and what was signed. A fee bump of it has its own [txid], [amountSats] and
  * [feeSats]. A cancel of it is [cancelled], with its own [txid] and the figures of the payment it takes back.
+ * One marked [earlier] is a payment whose form or figures this run does not know, or another than the form asked for. Its [txid] is out, and
+ * the rest is of the payment that the form lost because of it ([SendDraft.takeEarlier]), which did not go.
  */
-data class PostedPayment(val txid: String, val request: SendRequest, val amountSats: Long, val feeSats: Long, val cancelled: Boolean = false)
+data class PostedPayment(val txid: String, val request: SendRequest, val amountSats: Long, val feeSats: Long, val cancelled: Boolean = false, val earlier: Boolean = false)
 
 /** What Review shows for [request]: the fee, amount and folded change the core would sign for it on the chain as [quoted] read it, and whether it pays the wallet itself. */
 data class SendQuote(val request: SendRequest, val quoted: QuotedSend, val toSelf: Boolean = false) {
@@ -414,7 +416,7 @@ class SendDraft(val typicalVsize: Long) {
         set(value) = change { copy(destination = value) }
     val amountText: String get() = form.amountText
 
-    /** The payment this form lost to [takeFound], while nothing is typed since, so no screen speaks of it over a new one. */
+    /** The payment this form lost to [takeFound] or [takeEarlier], while nothing is typed since, so no screen speaks of it over a new one. */
     val found: PostedPayment? get() = form.run { found.takeIf { isBlank } }
 
     /** What a screen past the form shows: the [found] payment, which the form no longer holds, else [request]. */
@@ -433,6 +435,15 @@ class SendDraft(val typicalVsize: Long) {
         val ofPayment = found == null && (now.destination.isEmpty() || now.destination == payment.request.destination) && (form.amountText.isEmpty() || now.sameAmount(payment.request))
         if (ofPayment) form = Form(tiers = form.tiers, found = payment)
         ofPayment
+    }
+
+    /**
+     * Empties the form because the earlier payment [txid], or the cancel of one, is out, and nobody can say that the form asks for another one. So
+     * the user reads that before anything goes. [found] keeps what the page showed, [shown] or else what the form holds, marked [PostedPayment.earlier].
+     */
+    internal fun takeEarlier(txid: String, cancelled: Boolean, shown: PostedPayment? = null) = change {
+        val lost = shown ?: PostedPayment(txid, request, amountSats, feeSats(typicalVsize))
+        Form(tiers = tiers, found = lost.copy(txid = txid, cancelled = cancelled, earlier = true))
     }
 
     /** A new payment: nothing typed, normal fee. */

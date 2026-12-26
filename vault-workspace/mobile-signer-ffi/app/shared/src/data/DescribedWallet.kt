@@ -12,8 +12,10 @@ import com.mebit.ffi.signer.PairingCodes
 import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.SignSteps
 import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.TxSeen
 import com.mebit.ffi.signer.WalletBalance
 import com.mebit.ffi.signer.WalletShape
+import com.mebit.ffi.signer.chainFindTx
 import com.mebit.ffi.signer.hotBroadcast
 import com.mebit.ffi.signer.hotFeeTiers
 import com.mebit.ffi.signer.walletBalance
@@ -96,6 +98,8 @@ internal class DescribedCore(
     /** (descriptor, network, psbt, the unsigned txid the user was shown, words, passphrase). */
     val signWithWords: (String, KeyNetwork, String, String, List<String>, String) -> SpendReview =
         { d, n, psbt, txid, words, passphrase -> walletSignWithWords(d, n, psbt, txid, words, passphrase) },
+    /** What the nodes in use know of a txid. Throws when none could say. Asked through [askNodes]. */
+    val findTx: (KeyNetwork, String) -> TxSeen = { n, txid -> chainFindTx(txid, n) },
 ) {
     /** [lastReceive], or [first], the wallet's receive address 0, when the core cannot say. */
     fun keptReceive(descriptor: String, network: KeyNetwork, first: String): String =
@@ -360,9 +364,9 @@ class DescribedWallet internal constructor(
             pending,
             prepared.hex,
             network,
-            core.postHex,
+            postHex = { net, hex, txid -> payments.posting(wallet.guardKey, txid) { core.postHex(net, hex, txid) } },
             claim = { send -> guards.claim(send, post).also { if (it == Claim.Written) unconfirmedSend = send } },
-            clear = { clearUnconfirmedSend(it) },
+            clear = { letGo(it) },
         )
         when (posted) {
             is Posted.Taken -> unconfirmedSend = posted.earlier
@@ -399,14 +403,11 @@ class DescribedWallet internal constructor(
 
     override fun foundUntold(txid: String): String? = payments.untold[txid]
 
-    /**
-     * The payment of [guard] is out, refused or listed, or the user checked the explorer and found none: drops that guard here and on
-     * the phone, and only that one. False, with it kept, when the phone could not drop it.
-     */
-    override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
+    override suspend fun clearUnconfirmedSend(guard: Unsettled, form: SendDraft): ClearAnswer =
+        core.clearAsked(guard, guards.needsBlock(guard), network, payments, nowSeconds, io) { txid, notKnown -> letGo(guard, txid, notKnown, form) }
 
-    /** As [PhoneSingleSigChain.letGo]: another guard the phone still keeps for this wallet shows in place of [guard], and the payment [txid] a [refresh] found leaves its form in the same step. */
-    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept, formLost ->
+    /** As [PhoneSingleSigChain.letGo]: another guard the phone still keeps for this wallet shows in place of [guard], and the payment [txid] that is out leaves its form in the same step. */
+    private fun letGo(guard: Unsettled, txid: String? = null, notKnown: NotKnown? = null, form: SendDraft? = null): Boolean = guards.letGo(guard, txid, notKnown, form) { kept, formLost ->
         if (unconfirmedSend == guard) unconfirmedSend = kept
         guardLeft(formLost)
     }
