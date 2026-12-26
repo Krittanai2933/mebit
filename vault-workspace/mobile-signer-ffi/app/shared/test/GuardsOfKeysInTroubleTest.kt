@@ -98,7 +98,7 @@ class GuardsOfKeysInTroubleTest {
             if (file != File.Own) assertFalse(app.pay(app.hardware.all.single()), "nor does the Jade of the same words, $story")
             assertEquals(emptyList(), app.posts, story)
 
-            assertTrue(chain.clearUnconfirmedSend(assertNotNull(chain.unconfirmedSend, story)), "the clear needs no key, $story")
+            assertEquals(ClearAnswer.Cleared, chain.clearNow(assertNotNull(chain.unconfirmedSend, story)), "the clear needs no key, $story")
             assertNull(app.phoneChain().unconfirmedSend, "one clear is enough, $story")
             assertEquals(QuoteLoad.Failed(line), chain.quoted(), "then the key is what is left, $story")
             assertFalse(app.pay(app.phoneWallet()), story)
@@ -124,7 +124,7 @@ class GuardsOfKeysInTroubleTest {
             val other = app.singleSigs.all.single { it.fingerprint != fp }
             app.singleSigs.chain(other).run {
                 refresh()
-                assertTrue(clearUnconfirmedSend(assertNotNull(unconfirmedSend)))
+                assertEquals(ClearAnswer.Cleared, clearNow(assertNotNull(unconfirmedSend)))
             }
             assertTrue(app.pay(other), "$answer: the wallet that cleared it")
             app.posts.clear()
@@ -137,7 +137,7 @@ class GuardsOfKeysInTroubleTest {
             for (wallet in listOf(later.phoneChain(), later.deviceChain())) {
                 assertEquals(DamagedGuard, wallet.unconfirmedSend, "$answer")
                 assertTrue(wallet.unconfirmedClearOffered(), "$answer: the way out is there at once")
-                assertTrue(wallet.clearUnconfirmedSend(DamagedGuard), "$answer")
+                assertEquals(ClearAnswer.Cleared, wallet.clearNow(DamagedGuard), "$answer")
             }
             assertTrue(later.pay(later.phoneWallet()), "$answer")
             assertTrue(later.pay(later.hardware.all.single()), "$answer")
@@ -170,7 +170,7 @@ class GuardsOfKeysInTroubleTest {
         assertFalse(later.pay(later.phoneWallet()))
         assertFalse(later.pay(later.hardware.all.single()))
         assertEquals(emptyList(), later.posts)
-        assertTrue(later.deviceChain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) })
+        assertEquals(ClearAnswer.Cleared, later.deviceChain().run { clearNow(assertNotNull(unconfirmedSend)) })
         assertTrue(later.pay(later.phoneWallet()), "one clear speaks for the key's payment")
         assertTrue(later.pay(later.hardware.all.single()))
     }
@@ -252,7 +252,7 @@ class GuardsOfKeysInTroubleTest {
             assertEquals(SingleSigAdd.KeyNotSaved, create(), story)
             assertShown(file, app.deviceChain().unconfirmedSend, story)
             if (cleared) {
-                assertTrue(app.deviceChain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }, story)
+                assertEquals(ClearAnswer.Cleared, app.deviceChain().run { clearNow(assertNotNull(unconfirmedSend)) }, story)
                 assertTrue(app.pay(jade), story)
                 assertEquals(SingleSigAdd.KeyNotSaved, create(), "a clear saves no key, $story")
             }
@@ -266,7 +266,7 @@ class GuardsOfKeysInTroubleTest {
                 assertEquals(cleared, now.pay(jade), "$run, $story")
             }
             val later = phone.open()
-            later.phoneChain().run { unconfirmedSend?.let { assertTrue(clearUnconfirmedSend(it), story) } }
+            later.phoneChain().run { unconfirmedSend?.let { assertEquals(ClearAnswer.Cleared, clearNow(it), story) } }
             assertTrue(later.pay(own), story)
         }
     }
@@ -288,7 +288,7 @@ class GuardsOfKeysInTroubleTest {
         suspend fun create() = app.singleSigs.add(AddressType.NATIVE_SEGWIT, app.accountKey(fp, AddressType.NATIVE_SEGWIT))
         assertFalse(app.pay(jade))
         assertEquals(SingleSigAdd.KeyNotSaved, create())
-        assertFalse(app.deviceChain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }, "the record still holds it")
+        assertEquals(ClearAnswer.NotSaved, app.deviceChain().run { clearNow(assertNotNull(unconfirmedSend)) }, "the record still holds it")
         assertFalse(app.pay(jade))
         assertEquals(emptyList(), app.posts)
 
@@ -301,7 +301,7 @@ class GuardsOfKeysInTroubleTest {
             assertEquals(emptyList(), now.posts, run)
         }
         val later = phone.open()
-        assertTrue(later.phoneChain().run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) })
+        assertEquals(ClearAnswer.Cleared, later.phoneChain().run { clearNow(assertNotNull(unconfirmedSend)) })
         for ((run, now) in listOf("this run" to later, "after a restart" to phone.open())) {
             assertTrue(now.pay(own), run)
             assertTrue(now.pay(jade), run)

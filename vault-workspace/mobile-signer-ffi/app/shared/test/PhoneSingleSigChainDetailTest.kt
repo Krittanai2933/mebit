@@ -46,6 +46,7 @@ private class DetailChain(network: KeyNetwork = KeyNetwork.TEST, var answer: () 
                 answer()
             },
             postHex = { _, _, _ -> fail("post ran") },
+            findTx = ASKS_NO_NODE,
         ),
         prepareAtRate = { _, _, _, _, _, _, _ -> fail("prepare ran") },
     )

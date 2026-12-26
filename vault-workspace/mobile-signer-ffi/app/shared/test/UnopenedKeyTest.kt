@@ -49,6 +49,7 @@ class UnopenedKeyTest {
                     post()
                 },
                 lastReceive = { _, _ -> "tb1qoffline" },
+                findTx = ASKS_NO_NODE,
             ),
             nowSeconds = { 1_000L },
             quoteSend = { _, _, _, _, _, amount, rate -> QuotedSend(rate * 141uL, amount ?: 50_000uL, 0uL, 141uL) },

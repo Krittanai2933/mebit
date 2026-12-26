@@ -25,7 +25,7 @@ class DeletedWalletGuardTest {
         abstract suspend fun setUp(app: NamedApp)
         abstract suspend fun pay(app: NamedApp, mine: Boolean): Boolean
         abstract suspend fun guard(app: NamedApp, mine: Boolean): Unsettled?
-        abstract suspend fun clear(app: NamedApp, mine: Boolean): Boolean
+        abstract suspend fun clear(app: NamedApp, mine: Boolean): ClearAnswer
         abstract suspend fun delete(app: NamedApp)
         abstract suspend fun bringBack(app: NamedApp)
         override fun toString() = name
@@ -43,7 +43,7 @@ class DeletedWalletGuardTest {
         }
         override suspend fun pay(app: NamedApp, mine: Boolean) = app.pay(wallet(app, mine))
         override suspend fun guard(app: NamedApp, mine: Boolean) = chain(app, mine).unconfirmedSend
-        override suspend fun clear(app: NamedApp, mine: Boolean) = chain(app, mine).run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }
+        override suspend fun clear(app: NamedApp, mine: Boolean) = chain(app, mine).run { clearNow(assertNotNull(unconfirmedSend)) }
         override suspend fun delete(app: NamedApp) {
             assertEquals(SingleSigRemoval.Removed, app.singleSigs.remove(wallet(app, mine = true).id) { true })
             assertEquals(KeyRemoval.Removed, app.wallets.removeKey(app.wallets.listed.single { it.session.fingerprint == fps[0] }, app.book, { true }))
@@ -66,7 +66,7 @@ class DeletedWalletGuardTest {
         }
         override suspend fun pay(app: NamedApp, mine: Boolean) = app.pay(wallet(app, mine))
         override suspend fun guard(app: NamedApp, mine: Boolean) = chain(app, mine).unconfirmedSend
-        override suspend fun clear(app: NamedApp, mine: Boolean) = chain(app, mine).run { clearUnconfirmedSend(assertNotNull(unconfirmedSend)) }
+        override suspend fun clear(app: NamedApp, mine: Boolean) = chain(app, mine).run { clearNow(assertNotNull(unconfirmedSend)) }
         override suspend fun delete(app: NamedApp) = assertEquals(HardwareRemoval.Removed, app.hardware.remove(wallet(app, mine = true).id) { true })
         override suspend fun bringBack(app: NamedApp) {
             app.addHardware(WalletKind.JADE, fps[0])
@@ -157,7 +157,7 @@ class DeletedWalletGuardTest {
             run.next()
 
             assertEquals(DamagedGuard, kind.guard(run.app, mine = false), story)
-            assertTrue(kind.clear(run.app, mine = false), "the other wallet's clear, $story")
+            assertEquals(ClearAnswer.Cleared, kind.clear(run.app, mine = false), "the other wallet's clear, $story")
             run.next()
             assertTrue(kind.pay(run.app, mine = false), "the other wallet pays, $story")
             run.next()
@@ -170,7 +170,7 @@ class DeletedWalletGuardTest {
             assertEquals(before, run.posts, "nothing reached the node, $story")
             assertEquals(DamagedGuard, kind.guard(run.app, mine = true), "and Send says so, $story")
 
-            assertTrue(kind.clear(run.app, mine = true), "its own user's clear, $story")
+            assertEquals(ClearAnswer.Cleared, kind.clear(run.app, mine = true), "its own user's clear, $story")
             run.next()
             assertTrue(kind.pay(run.app, mine = true), story)
             assertEquals(before + OTHER_SIGNED_TXID, run.posts, story)
@@ -186,8 +186,8 @@ class DeletedWalletGuardTest {
             val run = Run(restarts).apply { launch() }
             kind.setUp(run.app)
             kind.file(run.phone).text = "garbage\n"
-            assertTrue(kind.clear(run.app, mine = true), story)
-            assertTrue(kind.clear(run.app, mine = false), story)
+            assertEquals(ClearAnswer.Cleared, kind.clear(run.app, mine = true), story)
+            assertEquals(ClearAnswer.Cleared, kind.clear(run.app, mine = false), story)
             run.next()
 
             run.node = run.unknown
@@ -204,7 +204,7 @@ class DeletedWalletGuardTest {
             kind.delete(run.app)
             kind.file(run.phone).text += "x"
             run.next()
-            assertTrue(kind.clear(run.app, mine = false), "the other wallet's second clear, $story")
+            assertEquals(ClearAnswer.Cleared, kind.clear(run.app, mine = false), "the other wallet's second clear, $story")
             kind.bringBack(run.app)
             run.next()
             assertFalse(kind.pay(run.app, mine = true), "its clear of the first damage says nothing of the second, $story")
@@ -222,7 +222,7 @@ class DeletedWalletGuardTest {
             if (damaged) {
                 run.phone.guards.text = "garbage\n"
                 val chain = run.app.singleSigs.chain(first).apply { refresh() }
-                assertTrue(chain.clearUnconfirmedSend(DamagedGuard))
+                assertEquals(ClearAnswer.Cleared, chain.clearNow(DamagedGuard))
             }
             assertTrue(run.app.pay(first))
             val made = run.app.createKey(wordsOfKey(3)).session.fingerprint
@@ -234,7 +234,7 @@ class DeletedWalletGuardTest {
             for ((name, exits) in listOf("a new key" to run.app.singleSigs.chain(phoneWallet).apply { refresh() }, "a Jade" to run.app.hardware.chain(jade).apply { refresh() })) {
                 assertEquals(DamagedGuard.takeIf { damaged }, exits.unconfirmedSend, "$name, damaged=$damaged")
                 assertEquals(damaged, exits.unconfirmedClearOffered(), "the way out is there at once, $name, damaged=$damaged")
-                if (damaged) assertTrue(exits.clearUnconfirmedSend(DamagedGuard), name)
+                if (damaged) assertEquals(ClearAnswer.Cleared, exits.clearNow(DamagedGuard), name)
             }
             repeat(2) {
                 assertTrue(run.app.pay(phoneWallet), "payment ${it + 1}, damaged=$damaged")
@@ -255,7 +255,7 @@ class DeletedWalletGuardTest {
         // The payment an earlier build kept under the key's fingerprint does not say which of the two wallets paid.
         run.phone.guards.text = "$fp $TEST_TXID 900\nx"
         run.launch()
-        assertTrue(run.app.singleSigs.chain(native).apply { refresh() }.clearUnconfirmedSend(DamagedGuard))
+        assertEquals(ClearAnswer.Cleared, run.app.singleSigs.chain(native).apply { refresh() }.clearNow(DamagedGuard))
         run.launch()
         assertTrue(run.app.pay(run.app.singleSigs.all.first()), "the wallet whose user cleared it")
         assertFalse(run.app.pay(run.app.singleSigs.all.last()), "the key's other wallet")
@@ -268,7 +268,7 @@ class DeletedWalletGuardTest {
         val chain = run.app.singleSigs.chain(taproot).apply { refresh() }
         assertEquals(DamagedGuard, chain.unconfirmedSend, "back after a delete")
         assertEquals(1, run.posts.size)
-        assertTrue(chain.clearUnconfirmedSend(DamagedGuard))
+        assertEquals(ClearAnswer.Cleared, chain.clearNow(DamagedGuard))
         run.launch()
         assertTrue(run.app.pay(run.app.singleSigs.all.single()), "one clear of its own is enough")
     }
@@ -287,7 +287,7 @@ class DeletedWalletGuardTest {
         var clears = 0
         while (chain.unconfirmedSend != null) {
             assertFalse(run.app.pay(wallet), "after $clears clears")
-            assertTrue(chain.clearUnconfirmedSend(assertNotNull(chain.unconfirmedSend)))
+            assertEquals(ClearAnswer.Cleared, chain.clearNow(assertNotNull(chain.unconfirmedSend)))
             assertTrue(++clears <= 3, "the wallet is never locked for good")
         }
         assertEquals(emptyList(), run.posts)
@@ -307,14 +307,14 @@ class DeletedWalletGuardTest {
             val chain = run.app.singleSigs.chain(run.app.singleSigs.all.single()).apply { refresh() }
             val writes = guards.writes
             guards.onRead = { guards.failWrite = guards.writes - writes >= writesBeforeFailure }
-            assertFalse(chain.clearUnconfirmedSend(DamagedGuard), story)
+            assertEquals(ClearAnswer.NotSaved, chain.clearNow(DamagedGuard), story)
             assertEquals(DamagedGuard, chain.unconfirmedSend, "the screen still says so, $story")
             run.next()
             assertFalse(run.app.pay(run.app.singleSigs.all.single()), story)
             assertEquals(emptyList(), run.posts, story)
             guards.onRead = {}
             guards.failWrite = false
-            assertTrue(run.app.singleSigs.chain(run.app.singleSigs.all.single()).apply { refresh() }.clearUnconfirmedSend(DamagedGuard), story)
+            assertEquals(ClearAnswer.Cleared, run.app.singleSigs.chain(run.app.singleSigs.all.single()).apply { refresh() }.clearNow(DamagedGuard), story)
             run.next()
             assertTrue(run.app.pay(run.app.singleSigs.all.single()), story)
         }
@@ -328,7 +328,7 @@ class DeletedWalletGuardTest {
         val wallet = run.app.addSingleSig(fp)
         run.phone.guards.text = "garbage\n"
         val chain = run.app.singleSigs.chain(wallet).apply { refresh() }
-        assertTrue(chain.clearUnconfirmedSend(DamagedGuard))
+        assertEquals(ClearAnswer.Cleared, chain.clearNow(DamagedGuard))
         run.node = run.unknown
         assertFalse(run.app.pay(wallet))
         run.anotherPayment()
@@ -356,7 +356,7 @@ class DeletedWalletGuardTest {
             assertFalse(kind.pay(run.app, mine = true))
             run.node = run.takes
             kind.file(run.phone).text += "x"
-            assertTrue(kind.clear(run.app, mine = false), "$kind")
+            assertEquals(ClearAnswer.Cleared, kind.clear(run.app, mine = false), "$kind")
             assertTrue(run.app.wallets.forgetEvery(), "$kind")
             run.launch()
             assertEquals(Place.FIRST, run.app.wallets.all.single().place)
@@ -373,11 +373,11 @@ class DeletedWalletGuardTest {
         val vaults = SeveralKeys().apply { setUp(run.app) }
         val jade = run.app.addHardware(WalletKind.JADE, "aabb0001")
         for (file in listOf(run.phone.guards, run.phone.vaultGuards)) file.text = "garbage\n"
-        assertTrue(run.app.hardware.chain(jade).apply { refresh() }.clearUnconfirmedSend(DamagedGuard))
+        assertEquals(ClearAnswer.Cleared, run.app.hardware.chain(jade).apply { refresh() }.clearNow(DamagedGuard))
         assertTrue(run.app.pay(jade))
         assertFalse(vaults.pay(run.app, mine = true))
         assertEquals("garbage\n", run.phone.vaultGuards.text)
-        assertTrue(vaults.clear(run.app, mine = true))
+        assertEquals(ClearAnswer.Cleared, vaults.clear(run.app, mine = true))
         assertTrue(vaults.pay(run.app, mine = true))
         assertFalse(vaults.pay(run.app, mine = false))
     }

@@ -63,6 +63,7 @@ private class Rig {
             calls += "post $txid"
             post()
         },
+        findTx = KNOWS_NOTHING,
     )
     val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(guards), HardwareLink(null, KeyNetwork.TEST) { device }, core, { now })
 }
@@ -104,6 +105,7 @@ class DescribedWalletTest {
                 seen += "post" to n
                 HotSendResult(SIGNED_TXID)
             },
+            findTx = ASKS_NO_NODE,
         )
         val device = FakeDeviceLink(sign = { _, psbt, _ -> review("$psbt+signed", signed = listOf(PUBLIC_FINGERPRINT)) })
         val wallet = PUBLIC_JADE_WALLET.copy(network = KeyNetwork.MAIN)
@@ -278,7 +280,7 @@ class DescribedWalletTest {
         assertFalse(exits.unconfirmedClearOffered(), "no clear while it may still land")
         rig.now += UNCONFIRMED_CLEAR_OFFER_SECONDS
         assertTrue(exits.unconfirmedClearOffered())
-        assertTrue(exits.clearUnconfirmedSend(stuck))
+        assertEquals(ClearAnswer.Cleared, exits.clearNow(stuck))
         assertNull(exits.unconfirmedSend)
         assertNull(PendingPayments(rig.guards).of(PUBLIC_JADE_WALLET.guardKey), "on the phone too")
         assertTrue(rig.chain.draft("tb1qdestination", 10_000, 2))
@@ -334,7 +336,7 @@ class DescribedWalletTest {
         assertEquals(DamagedGuard, exits.unconfirmedSend, "that clear spoke for the phone wallet alone")
         assertFalse(rig.chain.draft("tb1qdestination", 10_000, 2), "stops its payments")
         assertTrue(exits.unconfirmedClearOffered(), "and its clear is offered at once")
-        assertTrue(exits.clearUnconfirmedSend(DamagedGuard))
+        assertEquals(ClearAnswer.Cleared, exits.clearNow(DamagedGuard))
         assertNull(exits.unconfirmedSend)
         assertTrue(rig.chain.draft("tb1qdestination", 10_000, 2))
     }
@@ -361,7 +363,7 @@ class DescribedWalletTest {
         val core = DescribedCore(lastReceive = { _, _ -> "tb1q" }, snapshot = { d, _ ->
             read += d
             HotWalletSnapshot("tb1q", 1uL, 1uL, KeyNetwork.TEST, scan)
-        }, history = { _, _ -> emptyList() })
+        }, history = { _, _ -> emptyList() }, findTx = ASKS_NO_NODE)
         val hardware = HardwareWallets(book, core = core)
         assertTrue(hardware.chain(PUBLIC_JADE_WALLET) === hardware.chain(PUBLIC_JADE_WALLET.copy()), "Home, Send and the list share one")
 

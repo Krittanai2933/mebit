@@ -18,6 +18,7 @@ import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.TxSeen
 import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
 import com.mebit.ffi.signer.WalletShape
@@ -96,6 +97,9 @@ internal class NamedApp(private val phone: NamedPhone) {
     /** What the node answers a post. */
     var post: (txid: String) -> HotSendResult = { HotSendResult(it) }
 
+    /** What the nodes say of a txid when they are asked about it. */
+    var node: (network: KeyNetwork, txid: String) -> TxSeen = KNOWS_NOTHING
+
     /** Every txid that reached the node, in order. */
     val posts = mutableListOf<String>()
 
@@ -115,6 +119,7 @@ internal class NamedApp(private val phone: NamedPhone) {
             post(txid)
         },
         lastReceive = { _, _ -> "tb1qoffline" },
+        findTx = { n, txid -> node(n, txid) },
     )
 
     val wallets: Wallets = Wallets(
@@ -232,6 +237,7 @@ internal class NamedApp(private val phone: NamedPhone) {
                 posts += txid
                 post(txid)
             },
+            findTx = { n, txid -> node(n, txid) },
         ),
     )
 

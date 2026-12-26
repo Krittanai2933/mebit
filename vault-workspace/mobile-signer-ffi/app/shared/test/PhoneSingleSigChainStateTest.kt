@@ -55,6 +55,7 @@ private class FakeChain {
                 derivations += Derivation(descriptor, network)
                 offlineResult()
             },
+            findTx = ASKS_NO_NODE,
         ),
         prepareAtRate = { _, _, _, _, _, _, _ -> fail("prepare ran") },
     )

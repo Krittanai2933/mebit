@@ -106,7 +106,7 @@ class DeviceWalletOldGuardConcurrencyTest {
             atOnce(
                 {
                     cleared.set(true)
-                    assertTrue(exits.clearUnconfirmedSend(guard))
+                    assertEquals(ClearAnswer.Cleared, exits.clearNow(guard))
                 },
                 { repeat(3) { if (round % 2 == 0) p.phoneChain.refresh() else p.jadeChain.refresh() } },
                 { if (round % 2 == 0) p.app.pay(p.own) else p.app.pay(p.jade) },
@@ -116,7 +116,7 @@ class DeviceWalletOldGuardConcurrencyTest {
             p.jadeChain.refresh()
             assertNull(p.phoneChain.unconfirmedSend)
             assertNull(p.jadeChain.unconfirmedSend)
-            assertNull(p.phone.guards.text)
+            assertEquals(emptyList(), p.phone.guards.guardLines())
             assertTrue(p.app.pay(p.own) && p.app.pay(p.jade))
         }
     }
@@ -144,7 +144,7 @@ class DeviceWalletOldGuardConcurrencyTest {
                 { assertEquals(if (lost) Repost.Unknown else Repost.Out, reposter.repost(), story) },
                 {
                     check(inNode.await(20, TimeUnit.SECONDS))
-                    for (exits in listOf<GuardExits>(p.jadeChain, p.phoneChain)) assertFalse(exits.clearUnconfirmedSend(assertNotNull(exits.unconfirmedSend, story)), story)
+                    for (exits in listOf<GuardExits>(p.jadeChain, p.phoneChain)) assertEquals(ClearAnswer.NotAsked, exits.clearNow(assertNotNull(exits.unconfirmedSend, story)), story)
                     assertFalse(p.app.pay(p.jade), story)
                     assertFalse(p.app.pay(p.own), story)
                     answer.countDown()
@@ -176,8 +176,8 @@ class DeviceWalletOldGuardConcurrencyTest {
                     Thread.sleep(50)
                     stop.set(true)
                 },
-                loop { p.jadeChain.run { refresh(); unconfirmedSend?.let(::clearUnconfirmedSend) } },
-                loop { p.phoneChain.run { refresh(); unconfirmedSend?.let(::clearUnconfirmedSend) } },
+                loop { p.jadeChain.run { refresh(); unconfirmedSend?.let { clearNow(it) } } },
+                loop { p.phoneChain.run { refresh(); unconfirmedSend?.let { clearNow(it) } } },
                 loop { p.app.pay(p.jade) },
                 loop { session.markBackupConfirmed() },
                 loop { PendingPayments(p.phone.guards).moved(fp, UnconfirmedSend(SIGNED_TXID, 900L, SIGNED_HEX)) },

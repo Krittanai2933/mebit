@@ -14,6 +14,7 @@ import com.mebit.ffi.signer.MobileSignerException
 import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.QuotedSend
 import com.mebit.ffi.signer.SoftwareAccountKey
+import com.mebit.ffi.signer.TxSeen
 import com.mebit.ffi.signer.hotQuoteSend
 import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.update
@@ -82,6 +83,7 @@ private class FakeHot(val guards: FakePlainFile = FakePlainFile(), val fingerpri
     val quotes = mutableListOf<QuoteCall>()
     var postResult: () -> HotSendResult = { HotSendResult(TXID) }
     var snapshotResult: () -> HotWalletSnapshot = { HotWalletSnapshot("tb1qbefore", 1_000_000uL, 1_000_000uL, KeyNetwork.TEST, HotScan.COMPLETE) }
+    var node: (KeyNetwork, String) -> TxSeen = KNOWS_NOTHING
     var clock = SENT_AT
     val prepares = mutableListOf<PrepareCall>()
     val prepareAlls = mutableListOf<PrepareAllCall>()
@@ -107,6 +109,7 @@ private class FakeHot(val guards: FakePlainFile = FakePlainFile(), val fingerpri
                 postResult()
             },
             lastReceive = { _, _ -> "tb1qoffline" },
+            findTx = { n, txid -> node(n, txid) },
         ),
         nowSeconds = { clock },
         quoteSend = { words, passphrase, network, _, destination, amountSats, feeRateSatVb ->
@@ -560,7 +563,7 @@ class PhoneSingleSigChainPayTest {
         hot.clock = SENT_AT + 120
         assertTrue(hot.wallet.unconfirmedClearOffered(), "the wallet at 120 s")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the offer cleared the guard")
-        hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT))
+        hot.wallet.clearNow(UnconfirmedSend(TXID, SENT_AT))
         assertNull(hot.wallet.unconfirmedSend, "the guard the user cleared")
         assertFalse(hot.wallet.unconfirmedClearOffered(), "without a guard")
     }
@@ -573,7 +576,7 @@ class PhoneSingleSigChainPayTest {
         hot.wallet.refreshNow()
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "a bind with the clock moved back")
         assertTrue(hot.wallet.unconfirmedClearOffered(), "the control with a negative age")
-        hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT))
+        hot.wallet.clearNow(UnconfirmedSend(TXID, SENT_AT))
         assertNull(hot.wallet.unconfirmedSend, "the wallet after the clear")
         assertNull(session.unconfirmedSend(), "the session after the clear")
         assertNull(hot.afterRestart(), "the phone after the clear")
@@ -865,6 +868,7 @@ class PhoneSingleSigChainPayTest {
                 history = { _, _ -> fail("history ran") },
                 postHex = { _, _, _ -> fail("post ran") },
                 feeTiers = { answer() },
+                findTx = ASKS_NO_NODE,
             ),
         )
         assertEquals(LiveFeeTiers(1, 1, 2, live = true), runBlocking { wallet.feeTiers() })
@@ -1138,7 +1142,7 @@ class PhoneSingleSigChainPayTest {
         hot.open(session)
         assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment while the moved guard is set")
         assertEquals(EARLIER_UNSETTLED, hot.wallet.lastError)
-        hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT)) // the user checked the explorer
+        hot.wallet.clearNow(UnconfirmedSend(TXID, SENT_AT)) // the user checked the explorer
         assertNull(restart(store, guards).unconfirmedSend(), "the next cold start after the clear")
         assertNull(guards.guardOf(), "the guard file after that cold start")
         assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a new payment after the clear")
@@ -1220,7 +1224,7 @@ class PhoneSingleSigChainPayTest {
         hot.wallet.refreshNow()
         assertEquals(DamagedGuard, hot.wallet.unconfirmedSend, "a later bind")
         assertEquals("garbage\n", hot.guards.text, "the damaged file before the user's clear")
-        assertTrue(hot.wallet.clearUnconfirmedSend(DamagedGuard), "the user's clear")
+        assertEquals(ClearAnswer.Cleared, hot.wallet.clearNow(DamagedGuard), "the user's clear")
         assertNull(hot.wallet.unconfirmedSend)
         assertNull(hot.afterRestart(), "what the next cold start restores")
         assertEquals(DamagedGuard, hot.guards.guardOf(OTHER_LINE), "a wallet whose user has not cleared it")
@@ -1247,12 +1251,12 @@ class PhoneSingleSigChainPayTest {
         assertEquals(DamagedGuard, first.wallet.unconfirmedSend)
         assertEquals(DamagedGuard, other.wallet.unconfirmedSend, "another wallet")
         assertFalse(other.wallet.payNow(50_000, 8, DESTINATION), "a payment from another wallet")
-        assertTrue(first.wallet.clearUnconfirmedSend(DamagedGuard))
+        assertEquals(ClearAnswer.Cleared, first.wallet.clearNow(DamagedGuard))
         first.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
         assertFalse(first.wallet.payNow(100_000, 8, DESTINATION))
         assertEquals(UnconfirmedSend(TXID, SENT_AT), guards.guardOf(OWN_LINE), "the first wallet's fresh guard")
         assertEquals(DamagedGuard, other.wallet.unconfirmedSend, "the other wallet still holds what its bind took")
-        assertTrue(other.wallet.clearUnconfirmedSend(DamagedGuard), "the other wallet's late clear")
+        assertEquals(ClearAnswer.Cleared, other.wallet.clearNow(DamagedGuard), "the other wallet's late clear")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), guards.guardOf(OWN_LINE), "the first wallet's guard after the late clear")
         assertTrue(other.wallet.payNow(50_000, 8, DESTINATION), "the other wallet after its clear")
         assertEquals(1, other.posts.size)
@@ -1275,13 +1279,13 @@ class PhoneSingleSigChainPayTest {
         hot.open(session)
         assertEquals(p1, hot.wallet.unconfirmedSend, "the record's payment is shown")
         assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment while P1 may be out")
-        assertTrue(hot.wallet.clearUnconfirmedSend(p1), "the user's clear of P1")
+        assertEquals(ClearAnswer.Cleared, hot.wallet.clearNow(p1), "the user's clear of P1")
         assertNull(assertIs<UnlockResult.Opened>(SavedWallet(store).openNow()).oldGuard, "the record after P1's clear")
         assertEquals(p2, guards.guardOf(), "P2 after P1's clear")
         assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment while P2 may be out")
         assertEquals(p2, hot.wallet.unconfirmedSend, "P2 is shown once the claim met it")
         assertEquals(emptyList<PostCall>(), hot.posts, "a post before both settled")
-        assertTrue(hot.wallet.clearUnconfirmedSend(p2), "the user's clear of P2")
+        assertEquals(ClearAnswer.Cleared, hot.wallet.clearNow(p2), "the user's clear of P2")
         assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment once both settled")
         assertEquals(1, hot.posts.size)
         assertNull(restart(store, guards).unconfirmedSend(), "the next cold start")
@@ -1299,13 +1303,13 @@ class PhoneSingleSigChainPayTest {
         assertEquals(pending, guards.guardOf(), "the move reached the file")
         val hot = FakeHot(guards)
         hot.open(session)
-        assertFalse(hot.wallet.clearUnconfirmedSend(pending), "a clear while the record cannot be saved")
+        assertEquals(ClearAnswer.NotSaved, hot.wallet.clearNow(pending), "a clear while the record cannot be saved")
         assertEquals(pending, hot.wallet.unconfirmedSend, "the wallet")
         assertEquals(pending, guards.guardOf(), "the file")
         assertEquals(pending, assertIs<UnlockResult.Opened>(SavedWallet(store).openNow()).oldGuard, "the record")
         assertFalse(hot.wallet.payNow(50_000, 8, DESTINATION))
         store.write = null
-        assertTrue(hot.wallet.clearUnconfirmedSend(pending), "the clear once the record can be saved")
+        assertEquals(ClearAnswer.Cleared, hot.wallet.clearNow(pending), "the clear once the record can be saved")
         assertNull(guards.guardOf(), "the file")
         assertNull(restart(store, guards).unconfirmedSend(), "the next cold start")
         assertTrue(hot.wallet.payNow(50_000, 8, DESTINATION), "a payment after the clear")
@@ -1317,12 +1321,12 @@ class PhoneSingleSigChainPayTest {
     fun aClearTheGuardFileCannotTakeKeepsThePaymentEverywhere() {
         val hot = FakeHot()
         hot.unknownSend()
-        hot.guards.failDelete = true
-        assertFalse(hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT)), "a clear whose delete failed")
+        hot.guards.failWrite = true
+        assertEquals(ClearAnswer.NotSaved, hot.wallet.clearNow(UnconfirmedSend(TXID, SENT_AT)), "a clear whose write failed")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.wallet.unconfirmedSend, "the wallet")
         assertEquals(UnconfirmedSend(TXID, SENT_AT), hot.guard(), "the file")
-        hot.guards.failDelete = false
-        assertTrue(hot.wallet.clearUnconfirmedSend(UnconfirmedSend(TXID, SENT_AT)), "the clear once the file can take it")
+        hot.guards.failWrite = false
+        assertEquals(ClearAnswer.Cleared, hot.wallet.clearNow(UnconfirmedSend(TXID, SENT_AT)), "the clear once the file can take it")
         assertNull(hot.guard(), "the file after the clear")
     }
 
@@ -1405,8 +1409,8 @@ class PhoneSingleSigChainPayTest {
         hot.unknownSignedSend()
         val other = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT, OTHER_SIGNED_HEX)
         assertEquals(Claim.Written, PendingPayments(hot.guards).claim(OTHER_LINE, other), "another wallet's guard with its bytes")
-        assertTrue(hot.wallet.clearUnconfirmedSend(SIGNED_GUARD))
-        assertEquals("$OTHER_LINE $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", hot.guards.text, "the file after the clear")
+        assertEquals(ClearAnswer.Cleared, hot.wallet.clearNow(SIGNED_GUARD))
+        assertEquals("$OTHER_LINE $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n" + unseenLine(OWN_LINE, SENT_AT, SIGNED_TXID), hot.guards.text, "the file after the clear")
         assertNull(hot.afterRestart(), "a cold start")
         assertEquals(Repost.Failed, hot.wallet.repostNow(), "a repost after the clear")
         assertEquals(listOf(SIGNED_POST), hot.posts, "nothing posted since the clear")
@@ -1457,11 +1461,11 @@ class PhoneSingleSigChainPayTest {
         first.unknownSignedSend()
         val second = FakeHot(first.guards)
         second.open(restart(first.store, first.guards))
-        assertTrue(second.wallet.clearUnconfirmedSend(SIGNED_GUARD), "the second instance's clear")
+        assertEquals(ClearAnswer.Cleared, second.wallet.clearNow(SIGNED_GUARD), "the second instance's clear")
         second.prepareResult = { rate -> PreparedSend(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX, rate * 141uL, 100_000uL) }
         second.postResult = { throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE) }
         assertFalse(second.wallet.payNow(100_000, 8, DESTINATION))
-        assertEquals("$OWN_LINE $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n", first.guards.text, "the new payment's guard")
+        assertEquals("$OWN_LINE $OTHER_SIGNED_TXID $SENT_AT $OTHER_SIGNED_HEX\n" + unseenLine(OWN_LINE, SENT_AT, SIGNED_TXID), first.guards.text, "the new payment's guard")
         assertEquals(SIGNED_GUARD, first.wallet.unconfirmedSend, "the first instance still shows the old one")
         assertEquals(Repost.Failed, first.wallet.repostNow())
         assertEquals(listOf(SIGNED_POST), first.posts, "the first instance posted only its first post")
@@ -1476,15 +1480,15 @@ class PhoneSingleSigChainPayTest {
         val second = FakeHot(first.guards)
         second.open(restart(first.store, first.guards))
         first.postResult = {
-            assertFalse(second.wallet.clearUnconfirmedSend(SIGNED_GUARD), "the other instance's clear during the repost")
+            assertEquals(ClearAnswer.NotAsked, second.wallet.clearNow(SIGNED_GUARD), "the other instance's clear during the repost")
             assertFalse(second.wallet.payNow(50_000, 8, DESTINATION), "a new payment from it during the repost")
             throw MobileSignerException.BroadcastUnknown(UNKNOWN_MESSAGE)
         }
         assertEquals(Repost.Unknown, first.wallet.repostNow())
         assertEquals(SIGNED_GUARD, second.wallet.unconfirmedSend, "the other instance keeps the guard")
         assertEquals(emptyList<PostCall>(), second.posts)
-        assertTrue(second.wallet.clearUnconfirmedSend(SIGNED_GUARD), "its clear once the repost ended")
-        assertNull(first.guards.text)
+        assertEquals(ClearAnswer.Cleared, second.wallet.clearNow(SIGNED_GUARD), "its clear once the repost ended")
+        assertEquals(unseenLine(OWN_LINE, SENT_AT, SIGNED_TXID), first.guards.text)
     }
 
     // C2, decision 4. Two live instances of one wallet repost at the same moment. Both read the one line, so both post the same bytes,

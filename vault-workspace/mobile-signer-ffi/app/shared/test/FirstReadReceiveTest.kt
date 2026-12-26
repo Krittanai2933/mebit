@@ -51,6 +51,7 @@ internal class SlowCore(var kept: () -> String) {
             asked += "lastReceive $descriptor $network"
             kept()
         },
+        findTx = ASKS_NO_NODE,
     )
 }
 

@@ -118,7 +118,7 @@ class PaymentFoundByReadTest {
     fun aUserWhoClearedTheGuardCanPay() {
         for (wallet in everyPayer()) {
             wallet.paysUnknown()
-            assertTrue(wallet.clearGuard(), "$wallet: the clear")
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$wallet: the clear")
             wallet.reads()
             assertNull(wallet.guard, "$wallet")
             assertTrue(wallet.signs(SECOND_TX), "$wallet: signed")
@@ -135,7 +135,7 @@ class PaymentFoundByReadTest {
             val where = "$wallet, signed again $signedAgain"
             wallet.paysUnknown()
             wallet.onHistory = {
-                assertTrue(wallet.clearGuard(), where)
+                assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
                 if (signedAgain) assertTrue(wallet.signs(SECOND_TX), where)
                 wallet.listed = listing(FIRST_TX)
             }
@@ -152,7 +152,7 @@ class PaymentFoundByReadTest {
     fun aSeveralKeyPaymentFoundAfterItsGuardWasClearedIsNotPaidAgain() {
         val wallet = PayingVault().paysUnknown()
         wallet.onHistory = {
-            assertTrue(wallet.clearGuard())
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
             assertTrue(wallet.signs(SECOND_TX))
             wallet.listed = listing(FIRST_TX)
         }
@@ -168,7 +168,7 @@ class PaymentFoundByReadTest {
             val where = "$wallet, $sats sats to $payee"
             wallet.paysUnknown()
             wallet.onHistory = {
-                assertTrue(wallet.clearGuard(), where)
+                assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
                 wallet.fills(payee, sats)
                 assertTrue(wallet.signs(SECOND_TX), where)
                 wallet.listed = listing(FIRST_TX)
@@ -447,7 +447,7 @@ class PaymentFoundByReadTest {
         for (duringThePost in listOf(false, true)) {
             val where = "the read during the post $duringThePost"
             val vault = PayingVault().paysUnknown() as PayingVault
-            assertTrue(vault.clearGuard(), where)
+            assertEquals(ClearAnswer.Cleared, vault.clearGuard(), where)
             assertNull(vault.line, "$where: the clear takes the line of the panel too")
             vault.fills(OTHER_PAYEE)
             assertTrue(vault.signs(SECOND_TX), where)
@@ -462,7 +462,7 @@ class PaymentFoundByReadTest {
             assertNull(vault.send.repostedTxid, "$where: beside the panel")
             assertEquals(SEND_UNKNOWN, vault.line, where)
 
-            assertTrue(vault.clearGuard(), where)
+            assertEquals(ClearAnswer.Cleared, vault.clearGuard(), where)
             vault.reads()
             assertEquals(FIRST_TX.txid, vault.send.repostedTxid, "$where: once the panel is gone")
             assertNull(vault.form.found, where)
@@ -495,7 +495,7 @@ class PaymentFoundByReadTest {
         for (wallet in everyPayer()) {
             wallet.paysUnknown()
             assertEquals(SEND_UNKNOWN, wallet.line, "$wallet")
-            assertTrue(wallet.clearGuard(), "$wallet")
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$wallet")
             assertNull(wallet.guard, "$wallet")
             assertNull(wallet.line, "$wallet")
             assertTrue(wallet.signs(SECOND_TX), "$wallet")

@@ -100,9 +100,10 @@ class ReplacementTest {
 
         val cleared = Guarded().firstPostUnknown()
         assertTrue(cleared.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
-        assertTrue(cleared.wallet.clearUnconfirmedSend(FIRST))
+        assertEquals(ClearAnswer.Cleared, cleared.wallet.clearNow(FIRST))
+        val left = cleared.guards.text
         assertEquals(Repost.Failed, cleared.wallet.postReplacementNow(), "a bump of a guard the wallet no longer holds")
-        assertNull(cleared.guards.text, "nothing written")
+        assertEquals(left, cleared.guards.text, "nothing written")
 
         val another = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT + 30, OTHER_SIGNED_HEX)
         val changes: List<Triple<String, (FakePlainFile) -> Unit, Unsettled?>> = listOf(
@@ -404,7 +405,7 @@ class ReplacementTest {
     fun aSettleOfAnEarlierGuardLeavesTheNewerGuardEverywhere() {
         val phone = Guarded().firstPostUnknown()
         assertEquals(Repost.Unknown, phone.bump())
-        assertTrue(phone.wallet.clearUnconfirmedSend(FIRST), "nothing of the first payment is left to drop")
+        assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(FIRST), "nothing of the first payment is left to drop")
         assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet")
         assertEquals(BUMP_GUARD, phone.guard(), "the phone")
     }
@@ -513,7 +514,7 @@ class ReplacementTest {
         posting.awaitSoon()
         val b = Guarded(a.guards)
         assertEquals(CANCEL_GUARD, b.wallet.unconfirmedSend, "B took the cancel's guard")
-        assertFalse(b.wallet.clearUnconfirmedSend(CANCEL_GUARD), "B's clear while the cancel posts")
+        assertEquals(ClearAnswer.NotAsked, b.wallet.clearNow(CANCEL_GUARD), "B's clear while the cancel posts")
         release.complete(Unit)
         cancel.join()
         assertEquals(CANCEL_GUARD, a.guard())
@@ -597,7 +598,7 @@ class ReplacementTest {
             val case = "a $kind, ${listed.txid.take(6)} listed, signed again $signed"
             val phone = Guarded().firstPostUnknown()
             assertEquals(Repost.Unknown, if (kind == Replacement.FeeBump) phone.bump() else phone.cancel(), case)
-            assertTrue(phone.wallet.clearUnconfirmedSend(assertNotNull(phone.wallet.unconfirmedSend)), "$case: the clear")
+            assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(assertNotNull(phone.wallet.unconfirmedSend)), "$case: the clear")
             phone.formStays("$case, after the clear")
             if (signed) assertTrue(phone.wallet.prepareNow(100_000, 8, PAYEE), "$case: signed")
             phone.history = listOf(listed)
@@ -614,7 +615,7 @@ class ReplacementTest {
     fun aClearedCancelThatOnlyWaitsInTheMempoolIsNotSaidDone() {
         val phone = Guarded().firstPostUnknown()
         assertEquals(Repost.Unknown, phone.cancel())
-        assertTrue(phone.wallet.clearUnconfirmedSend(assertNotNull(phone.wallet.unconfirmedSend)))
+        assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(assertNotNull(phone.wallet.unconfirmedSend)))
         phone.history = listOf(HotTx(CANCEL.first, -2_200L, 0u, null))
         phone.wallet.refreshNow()
         assertFalse(phone.form.found?.cancelled == true)
@@ -685,7 +686,7 @@ class ReplacementTest {
         for (listed in listOf(SIGNED_TXID, BUMP.first)) {
             val phone = Guarded().firstPostUnknown()
             assertEquals(Repost.Unknown, phone.bump(), listed)
-            assertTrue(phone.wallet.clearUnconfirmedSend(assertNotNull(phone.wallet.unconfirmedSend)), listed)
+            assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(assertNotNull(phone.wallet.unconfirmedSend)), listed)
             phone.signed = 0
             phone.answer = { HotSendResult(it) }
             assertTrue(phone.wallet.prepareNow(100_000, 8, PAYEE), listed)
@@ -873,6 +874,7 @@ private class Guarded(val guards: FakePlainFile = FakePlainFile(), kept: Pending
                 answer(txid)
             },
             lastReceive = { _, _ -> "tb1qoffline" },
+            findTx = KNOWS_NOTHING,
         ),
         nowSeconds = { clock },
         prepareAtRate = { _, _, _, _, _, amount, _ ->

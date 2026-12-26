@@ -31,6 +31,7 @@ class WalletsVaultReceiveTest {
                 calls += "last $n ${d == descriptorIn(vault.bsms)}"
                 last()
             },
+            findTx = ASKS_NO_NODE,
         ),
         nowSeconds = { 1_000L },
         vaultPayments = PendingPayments(FakePlainFile()),
@@ -60,7 +61,7 @@ class WalletsVaultReceiveTest {
     fun aMainnetShelfAsksOnMainnet() {
         val main = Wallets(
             FakeShelf(network = KeyNetwork.MAIN),
-            vaultCore = DescribedCore(lastReceive = { _, n -> n.name }),
+            vaultCore = DescribedCore(lastReceive = { _, n -> n.name }, findTx = ASKS_NO_NODE),
             nowSeconds = { 1_000L },
             vaultPayments = PendingPayments(FakePlainFile()),
         )

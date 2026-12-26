@@ -11,6 +11,7 @@ import com.mebit.ffi.signer.QuotedSend
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.TxSeen
 import com.mebit.ffi.signer.WalletBalance
 import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
@@ -57,6 +58,14 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
     var answer = POST_OUT
     var listed: List<HotTx> = emptyList()
 
+    private val questions = atomic(emptyList<String>())
+
+    /** Every txid the nodes were asked about, in order. */
+    val asked: List<String> get() = questions.value
+
+    /** What the nodes say of a txid. One that throws could not be asked. */
+    var knows: (txid: String) -> TxSeen = { TxSeen.NOT_KNOWN }
+
     /** What a read says of the wallet's own history. */
     var scan = HotScan.COMPLETE
     var onHistory: () -> Unit = {}
@@ -92,7 +101,7 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
     abstract suspend fun post(): Boolean
     abstract suspend fun read()
     abstract suspend fun postAgain(): Repost
-    abstract fun clearGuard(): Boolean
+    abstract fun clearGuard(): ClearAnswer
 
     /** What a way into Send leaves of the last one. */
     abstract fun opensSend()
@@ -195,6 +204,10 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
             posts.update { it + txid }
             answer(txid)
         },
+        findTx = { _, txid ->
+            questions.update { it + txid }
+            knows(txid)
+        },
     )
 
     /** The draft [psbt] with [fingerprint]'s signature on it too. */
@@ -245,7 +258,7 @@ internal class PayingPhoneWallet(
     override suspend fun post() = chain.post(form)
     override suspend fun read() = chain.refresh()
     override suspend fun postAgain() = chain.repost()
-    override fun clearGuard() = chain.clearUnconfirmedSend(checkNotNull(guard))
+    override fun clearGuard() = chain.clearNow(checkNotNull(guard), form)
     override fun opensSend() {
         form.reset()
         chain.dropHeldSend()
@@ -285,7 +298,7 @@ internal class PayingDeviceWallet(
     override suspend fun post() = chain.post(form)
     override suspend fun read() = chain.refresh()
     override suspend fun postAgain() = chain.repost()
-    override fun clearGuard() = chain.clearUnconfirmedSend(checkNotNull(guard))
+    override fun clearGuard() = chain.clearNow(checkNotNull(guard), form)
     override fun opensSend() {
         form.reset()
         chain.dropPayment()
@@ -335,7 +348,7 @@ internal class PayingVault(file: FakePlainFile = FakePlainFile(), payments: Pend
     override suspend fun post() = send.broadcast()
     override suspend fun read() = wallets.readVaultDetail(vault, force = true)
     override suspend fun postAgain() = send.repostGuarded()
-    override fun clearGuard() = send.clearGuard()
+    override fun clearGuard() = runBlocking { send.clearGuard() }
 
     /** Every way into 5.1 makes a new send, which reads the guard file as it opens. */
     override fun opensSend() {
@@ -348,3 +361,32 @@ internal class PayingVault(file: FakePlainFile = FakePlainFile(), payments: Pend
 /** A wallet of each kind that posts a payment its own way, each on its own phone. */
 internal fun oneKeyPayers(): List<PayingWallet> = listOf(PayingPhoneWallet(), PayingDeviceWallet())
 internal fun everyPayer(): List<PayingWallet> = oneKeyPayers() + PayingVault()
+
+/** A phone wallet and a Jade's wallet of the same key and type, so they share one guard, one Send form and what the phone remembers of cleared payments. */
+internal fun twoOfOneKey(): List<PayingWallet> {
+    val file = FakePlainFile()
+    val payments = PendingPayments(file)
+    val phone = phoneWallet()
+    val two = listOf(PayingPhoneWallet(file, payments), PayingDeviceWallet(file, payments, PUBLIC_JADE_WALLET.copy(fingerprint = phone.fingerprint, xpub = phone.xpub)))
+    check(two[0].guardKey == two[1].guardKey) { "two wallets, two guards" }
+    return two
+}
+
+/** The key of this wallet's own line in the guard file. */
+internal val PayingWallet.guardKey: String
+    get() = when (this) {
+        is PayingPhoneWallet -> chain.wallet.guardKey
+        is PayingDeviceWallet -> chain.wallet.guardKey
+        is PayingVault -> vaultGuardKey(vault)
+        else -> error("no other kind")
+    }
+
+/** This wallet in the next run of the app, over the guard file as this run leaves it and with nothing in memory. */
+internal fun PayingWallet.nextRun(): PayingWallet = FakePlainFile().let { left ->
+    left.text = file.text
+    when (this) {
+        is PayingPhoneWallet -> PayingPhoneWallet(left)
+        is PayingDeviceWallet -> PayingDeviceWallet(left)
+        else -> PayingVault(left)
+    }
+}
