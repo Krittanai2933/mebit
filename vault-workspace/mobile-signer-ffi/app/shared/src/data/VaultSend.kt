@@ -137,9 +137,18 @@ class VaultSend internal constructor(
     /** Whether 5.1's Back and รับ may go: not while a call runs that would leave a payment half made. */
     val mayLeave: Boolean get() = busy == null || busy == VaultBusy.Asking
 
+    /** [lastError] and [lastErrorTxid], or null. */
+    private var failure: Pair<String, String?>? by SteppedState(null)
+
     /** Thai: why the last call did not go through, or null. */
-    var lastError: String? by SteppedState(null)
-        private set
+    var lastError: String?
+        get() = failure?.first
+        private set(line) {
+            failure = line?.let { it to null }
+        }
+
+    /** The whole txid of the cleared payment that [lastError] speaks of, for the user to look up, or null. */
+    val lastErrorTxid: String? get() = failure?.second
 
     /** This wallet's payment that may be out, as the guard file last said. While it is set no new payment starts and 5.1 says why. */
     var guard: Unsettled? by SteppedState(null)
@@ -315,7 +324,7 @@ class VaultSend internal constructor(
     /**
      * The review's ส่งธุรกรรม, only while [readyToBroadcast]. Rust finishes the transaction, and its guard reaches the phone before the post,
      * as a one-key [PhoneSingleSigChain.post] does. A finished transaction of another txid than the one 5.2 showed is neither guarded nor posted.
-     * A guard that already names this txid means these same bytes may be out, so they go again, which can never pay twice, and any other
+     * A guard that already names this txid means these same bytes may be out, so they go again, as in [repostGuarded], and any other
      * guard refuses. Out: the guard goes and [state] is [VaultSendState.Sent]. An unknown outcome keeps the guard. The node's refusal of a
      * first post drops the guard and makes the payment stale, with no [lastError]. Refused while a signature holds the send, and with no error
      * once a read took the payment off [draft]. A payment that a read of the wallet found on the chain meanwhile is out whatever its post was
@@ -333,7 +342,7 @@ class VaultSend internal constructor(
             val ready = core.finish(descriptor, network, held.review.psbt, held.txid)
             if (ready.txid != held.txid) return@synchronized fail(PAYMENT_CHANGED)
             val payment = PostedPayment(held.txid, held.request, held.amountSats.toLong(), held.feeSats.toLong())
-            // A guard refuses another payment anyway, and the same bytes may go again whatever the nodes say.
+            // Under a guard there is nothing to ask here: it refuses another payment, and [repostAsked] asks before the same bytes go again.
             val unseen = if (guards.of(guardKey) == null) guards.unseen(guardKey, nowSeconds()) else emptyList()
             val stop = core.earlierStops(network, unseen) { earlier, txid -> guards.tell(guardKey, earlier, txid, payment, draft, ::dropHeld) }
             if (stop != null) return@synchronized postedLine(stop)?.let(::fail) ?: false
@@ -358,17 +367,18 @@ class VaultSend internal constructor(
 
     /**
      * 5.1's way out of a payment of unknown outcome: posts the guard's own signed bytes again ([PendingPayments.repost]), which can never pay
-     * twice. Out, which it also is once a read found the payment, drops the guard, [draft] and the payment held for signatures, because either
-     * may be the payment that is out and a second review of it would pay twice. Found when that read took it off [draft] itself ([lost]), so
-     * what [draft] holds was typed since. Every other end keeps them all, a refusal included, because the payment may have confirmed. The
-     * screen asks the owner first. Failed while a signature holds the send, whose claim this would end. Blocks.
+     * twice, unless a payment that the user cleared before may be out beside it ([repostAsked]). Out, which it also is once a read found the
+     * payment, drops the guard, [draft] and the payment held for signatures, because either may be the payment that is out and a second review
+     * of it would pay twice. Found when that read took it off [draft] itself ([lost]), so what [draft] holds was typed since. Every other end
+     * keeps them all, a refusal included, because the payment may have confirmed. The screen asks the owner first. Failed while a signature
+     * holds the send, whose claim this would end. Blocks.
      */
     fun repostGuarded(): Repost = synchronized(lock) {
         if (busy != null) return@synchronized Repost.Failed
         val earlier = guard as? UnconfirmedSend ?: return@synchronized Repost.Failed
         busy = VaultBusy.Posting
         try {
-            val answer = guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) } ?: Repost.Failed
+            val answer = repostAsked(earlier)
             if (answer == Repost.Out || guards.isFound(earlier)) {
                 guards.letGo(guardKey, earlier) { guard = null }
                 guards.answered(guardKey, earlier)
@@ -476,13 +486,20 @@ class VaultSend internal constructor(
     }
 
     private fun repostSame(held: VaultPayment, earlier: UnconfirmedSend): Boolean {
-        val outcome = guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) } ?: Repost.Failed
-        return when (if (guards.isFound(earlier)) Repost.Found else outcome) {
+        val answer = repostAsked(earlier)
+        return when (val outcome = if (guards.isFound(earlier)) Repost.Found else answer) {
             Repost.Out, Repost.Found -> out(held, earlier)
             Repost.Unknown -> unknown(held, earlier)
             Repost.Refused, Repost.Failed -> stopped(earlier, REPOST_NOT_TAKEN)
+            is Repost.Stopped -> stopped(earlier, outcome.line, outcome.txid)
         }
     }
+
+    /** Posts the bytes of the guard [earlier] again, unless a payment that the user cleared before may be out beside it ([repostStops]). */
+    private fun repostAsked(earlier: UnconfirmedSend): Repost =
+        core.repostStops(network, guards, guards.unseenBeside(earlier, guardKey, nowSeconds()))
+            ?: guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) }
+            ?: Repost.Failed
 
     /** [held] is out, which a read that found it first may have said already ([lost]). */
     private fun out(held: VaultPayment, sent: UnconfirmedSend): Boolean {
@@ -499,11 +516,11 @@ class VaultSend internal constructor(
         return stopped(pending, SEND_UNKNOWN)
     }
 
-    /** 5.1 stops for [earlier], which may be out, and [line] says why. */
-    private fun stopped(earlier: Unsettled, line: String): Boolean = guards.step {
+    /** 5.1 stops for [earlier], which may be out, and [line] says why, with the payment [txid] when it speaks of another one. */
+    private fun stopped(earlier: Unsettled, line: String, txid: String? = null): Boolean = guards.step {
         guard = earlier
         repostedTxid = null
-        fail(line)
+        fail(line, txid)
     }
 
     /** Posts [hex], whose txid is [txid], and says how it ended, as [PhoneSingleSigChain.repost] reads the core's answers. */
@@ -521,9 +538,9 @@ class VaultSend internal constructor(
     private fun refusedByNode(e: MobileSignerException.InvalidPsbtJson): Boolean =
         e.message.orEmpty().removePrefix("invalid PSBT json: ").startsWith("esplora post:")
 
-    private fun fail(line: String): Boolean {
+    private fun fail(line: String, txid: String? = null): Boolean {
         // Once a read took the payment off [draft], where it went ([SendDraft.found]) is all that is left to say.
-        guards.step { if (draft.found == null) lastError = line }
+        guards.step { if (draft.found == null) failure = line to txid }
         return false
     }
 

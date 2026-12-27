@@ -81,7 +81,8 @@ private class FoundTx(val txid: String, val formLost: Boolean = false)
  * A user's clear lets the wallet pay again once no node knows the first payment, which may be on its way still. So every read goes on looking
  * for it ([awaited]) until the app closes, and one that lists it takes it off the form that holds it again and says where it went.
  * The file remembers the cleared payment too, for 14 days, because a phone often closes the app while its user looks at an explorer, and no new
- * payment is posted before the nodes were asked about it again ([unseen]). It leaves earlier only when the user was told that it is out ([answered]).
+ * payment is posted before the nodes were asked about it again ([unseen]), nor the bytes of a guard that the wallet holds since ([unseenBeside]).
+ * It leaves earlier only when the user was told that it is out ([answered]), and not before such a guard does.
  *
  * The file holds one line per wallet, "fingerprint txid seconds" or "fingerprint txid seconds hex", and a newline, the txid empty or
  * 64 lowercase hex, and the hex a transaction whose txid is the line's ([txidOf]). A replacement's line ([swap]) adds the txids it
@@ -136,6 +137,15 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val sends = file?.guards()?.counting(nowSeconds)?.unseen ?: return@synchronized emptyList()
         sends[fingerprint].orEmpty().map { Unseen(it, needsBlock = it.holdsCancel) } + sends[older].orEmpty().map { Unseen(it, needsBlock = true) }
     }
+
+    /**
+     * Those of [unseen] that may be out beside the payment of [guard], which the nodes are asked about before its bytes go again and before its
+     * fee bump goes ([repostStops]). One whose chain shares a transaction with that of [guard] is not among them, because only one of the two can
+     * be out. A guard whose chain holds a cancel has none: its bytes pay this wallet alone, and held back they would leave the payment they cancel
+     * free to go out beside the cleared one.
+     */
+    fun unseenBeside(guard: UnconfirmedSend, fingerprint: String, nowSeconds: Long, older: String? = null): List<Unseen> =
+        if (guard.holdsCancel) emptyList() else unseen(fingerprint, nowSeconds, older).filterNot { it.send.sharesWith(guard) }
 
     /**
      * Writes [send] as the guard of [fingerprint], unless that wallet already has one, the file is damaged or cannot take it, the form of [post]
@@ -293,7 +303,9 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
                 if (guard.txid in reposting) return@synchronized false
                 val held = lineOf(fingerprint, guard.txid)
                 if (guards == null || held == null) return@synchronized true
-                val left = guards.copy(lines = guards.lines - fingerprint)
+                // The user was told that these are out, and [answered] kept them for as long as this guard stands.
+                val told = guards.unseen[fingerprint].orEmpty().filter { foundTxs[it.txid]?.formLost == true }
+                val left = guards.copy(lines = guards.lines - fingerprint).keepingUnseen { it !in told }
                 if (notKnown == null || guard.txid in foundTxs) return@synchronized f.keep(left)
                 if (notKnown.posts != postsOf(guard) || !guard.chain.containsAll(held.chain)) return@synchronized false
                 f.keep(left.remembering(fingerprint, guard, notKnown.atSeconds))
@@ -350,6 +362,9 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     /** Whether a read [found] the payment of [guard] since it was claimed, so whatever its post was answered it is out, or its cancel is. */
     fun isFound(guard: UnconfirmedSend): Boolean = synchronized(guardLock) { guard.txid in foundTxs }
 
+    /** The transaction of the chain of [guard] that a read, or a node that was asked, [found], or null. */
+    fun outTxid(guard: UnconfirmedSend): String? = synchronized(guardLock) { foundTxs[guard.txid]?.txid }
+
     /** The transaction a read [found] of the chain of the guard [txid] when no form lost it then, so whoever posts that guard again says where it went. */
     fun foundUntold(txid: String): String? = synchronized(guardLock) { foundTxs[txid]?.takeUnless { it.formLost }?.txid }
 
@@ -367,14 +382,16 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      * bump said so, or its form lost it to a read. A read that judged the guard before that can end much later, when the form may hold a new
      * payment to the same recipient. A refusal and the user's clear forget nothing, because nobody was told that it is out and a read may still
      * find it. Every chain that shares a transaction with it goes too, because no two of their transactions can both be out, and so do those the
-     * file remembers ([unseen]), whichever line they are on.
+     * file remembers ([unseen]), whichever line they are on. The file keeps those while the wallet's line holds the guard of another payment,
+     * because that one posted again beside them pays twice, told or not ([unseenBeside]), and [settle] drops them with it.
      */
     fun answered(fingerprint: String, send: UnconfirmedSend): Unit = synchronized(guardLock) {
         val guards = file?.guards()
-        val left = guards?.keepingUnseen { unseen -> unseen.chain.none { it in send.chain } }
+        val held = guards?.lines?.get(fingerprint) as? UnconfirmedSend
+        val left = guards?.takeIf { held == null || held.sharesWith(send) }?.keepingUnseen { !it.sharesWith(send) }
         if (left != null && left != guards) file.keep(left)
         val post = posts[fingerprint] ?: return@synchronized
-        val gone = post.guards.filter { guard -> guard.chain.any { it in send.chain } }
+        val gone = post.guards.filter { it.sharesWith(send) }
         posts[fingerprint] = post.copy(posted = post.posted - gone.flatMap { it.chain }.toSet(), guards = post.guards - gone.toSet())
     }
 
@@ -525,6 +542,9 @@ private fun UnconfirmedSend.writable(): Boolean =
 
 /** Every transaction of this guard's chain, oldest first, of which at most one can be out. */
 internal val UnconfirmedSend.chain: List<String> get() = replaces + txid
+
+/** Whether one transaction is in both chains, so that no two of all their transactions can both be out. */
+private fun UnconfirmedSend.sharesWith(send: UnconfirmedSend): Boolean = chain.any { it in send.chain }
 
 /** Whether [txid] of this guard's chain is the cancel that ends it. */
 private fun UnconfirmedSend.cancelledBy(txid: String): Boolean = holdsCancel && txid == this.txid

@@ -191,12 +191,21 @@ fun VaultSendScreen(
                 }
                 null -> Unit
             }
-            send.lastError?.let {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m1_error"))
-            }
+            SendError(send, "m1_error")
             draft.found?.let { PaymentFoundNote(it) } ?: send.repostedTxid?.let { RepostOutNote(it) }
         }
+    }
+}
+
+/** Why the last call on [send] did not go through ([VaultSend.lastError]), with the whole txid of the payment it speaks of when there is one. */
+@Composable
+private fun SendError(send: VaultSend, tag: String) {
+    val line = send.lastError ?: return
+    Spacer(modifier = Modifier.height(12.dp))
+    Text(line, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
+    send.lastErrorTxid?.let {
+        Spacer(modifier = Modifier.height(6.dp))
+        TxidToCopy("txid", it, "${tag}_txid")
     }
 }
 
@@ -253,10 +262,11 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
             enabled = send.busy == null,
             height = 44.dp,
         )
-        when (outcome) {
+        when (val end = outcome) {
             Repost.Unknown -> GuardNote(copy.unknown, "unconfirmed_repost_unknown")
             Repost.Refused -> GuardNote(copy.refused, "unconfirmed_repost_refused")
             Repost.Failed -> GuardNote(copy.failed, "unconfirmed_repost_failed")
+            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "unconfirmed_repost_stopped")
             Repost.Out, Repost.Found, null -> Unit
         }
     }
@@ -364,10 +374,7 @@ fun CollectSignaturesScreen(
             Spacer(modifier = Modifier.height(12.dp))
             Text(BUSY, color = MbSlate, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m2_busy"))
         }
-        send.lastError?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m2_error"))
-        }
+        SendError(send, "m2_error")
         send.draft.found?.let { PaymentFoundNote(it) }
     }
 }
@@ -537,10 +544,7 @@ fun VaultReviewScreen(
             )
         },
     ) {
-        send.lastError?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m8_error"))
-        }
+        SendError(send, "m8_error")
     }
 }
 

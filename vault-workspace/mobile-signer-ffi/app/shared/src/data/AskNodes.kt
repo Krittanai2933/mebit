@@ -136,3 +136,24 @@ internal fun DescribedCore.earlierStops(
         else -> null
     }
 }
+
+/**
+ * What stops the bytes of a guard from going again, or its fee bump from going, because of [unseen], the payments that the user cleared beside
+ * it ([PendingPayments.unseenBeside]), or null when they may go. Asked right before the post as in [earlierStops]. One that is out here stays out
+ * whatever the nodes say later, and goes on stopping them, because the payment of the guard may be the same one typed again. Nothing leaves the
+ * phone's memory or the form, and the guard stays, so the user settles its payment as before: by the clear, a cancel or a read that finds it.
+ */
+internal fun DescribedCore.repostStops(network: KeyNetwork, payments: PendingPayments, unseen: List<Unseen>): Repost.Stopped? {
+    unseen.firstNotNullOfOrNull { payments.outTxid(it.send) }?.let { return Repost.Stopped(CLEARED_IS_OUT, it) }
+    val seen = askEach(network, unseen)
+    for ((send, said) in seen) if (said is ChainSeen.Out) {
+        payments.found(send, said.txid)
+        return Repost.Stopped(CLEARED_IS_OUT, said.txid)
+    }
+    val waits = seen.firstNotNullOfOrNull { (_, said) -> said as? ChainSeen.Waits }
+    return when {
+        waits != null -> Repost.Stopped(CLEARED_WAITS, waits.txid)
+        seen.any { it.second == ChainSeen.NoAnswer } -> Repost.Stopped(CLEARED_NOT_ASKED)
+        else -> null
+    }
+}

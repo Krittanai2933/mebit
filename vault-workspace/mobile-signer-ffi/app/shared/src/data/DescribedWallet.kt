@@ -408,10 +408,12 @@ class DescribedWallet internal constructor(
         true
     }
 
-    /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard. */
+    /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice, and not beside a cleared payment that may be out. Only [Repost.Out] and [Repost.Found] drop the guard. */
     override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
         val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
+        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending, nowSeconds()))
+            ?: payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
+            ?: Repost.Failed
         if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
             // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.
             if (!letGo(pending) && unconfirmedSend == pending) unconfirmedSend = null

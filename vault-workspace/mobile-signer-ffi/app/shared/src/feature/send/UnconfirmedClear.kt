@@ -136,10 +136,11 @@ internal fun UnconfirmedClearControl(
             enabled = !repost.running && !repost.asking,
             height = 44.dp,
         )
-        when (repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
+        when (val end = repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
             Repost.Unknown -> Note(copy.unknown, "unconfirmed_repost_unknown")
             Repost.Refused -> Note(copy.refused, "unconfirmed_repost_refused")
             Repost.Failed -> Note(copy.failed, "unconfirmed_repost_failed")
+            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "unconfirmed_repost_stopped")
             Repost.Out, Repost.Found, null -> Unit
         }
         replacements(pending)
@@ -201,11 +202,7 @@ internal fun ClearExit(pending: Unsettled, onAsking: (Boolean) -> Unit = {}, cle
         when (val kept = answer) {
             ClearAnswer.NotSaved -> Note(text.failed, "unconfirmed_clear_failed")
             ClearAnswer.NotAsked -> Note(EARLIER_NOT_ASKED, "unconfirmed_clear_not_asked")
-            is ClearAnswer.Waits -> {
-                Note(EARLIER_WAITS, "unconfirmed_clear_waits")
-                Spacer(modifier = Modifier.height(6.dp))
-                TxidToCopy("txid", kept.txid, "unconfirmed_clear_waits_txid", copier)
-            }
+            is ClearAnswer.Waits -> NoteWithTxid(EARLIER_WAITS, kept.txid, "unconfirmed_clear_waits", copier)
             ClearAnswer.Cleared, is ClearAnswer.Out, null -> Unit
         }
         Spacer(modifier = Modifier.height(4.dp))
@@ -329,10 +326,11 @@ private fun PhoneReplacementControls(
 ) {
     repost.replaced?.takeIf { pending.txid == it.from || pending.txid == it.txid }?.let { last ->
         val copy = last.kind.copy
-        when (last.outcome) {
+        when (val end = last.outcome) {
             Repost.Unknown -> Note(copy.unknown, "replacement_unknown")
             Repost.Refused -> Note(copy.refused, "replacement_refused")
             Repost.Failed -> Note(copy.failed, "replacement_failed")
+            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "replacement_cleared")
             Repost.Out, Repost.Found -> Unit
         }
     }
@@ -446,6 +444,15 @@ private fun Note(line: String, tag: String) {
     Text(line, color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = Modifier.testTag(tag))
 }
 
+/** A [Note], and the whole [txid] of the payment it speaks of under it when there is one, whose tag is [tag] and "_txid". */
+@Composable
+internal fun NoteWithTxid(line: String, txid: String?, tag: String, copier: Copier = rememberCopier()) {
+    Note(line, tag)
+    if (txid == null) return
+    Spacer(modifier = Modifier.height(6.dp))
+    TxidToCopy("txid", txid, "${tag}_txid", copier)
+}
+
 /**
  * What a screen shows once a read of the chain found the payment its form held ([SendDraft.found]), or a post on it ended with the payment out.
  * After a repost or a fee bump the guard and its controls are gone, so this line says where the payment went. What a read found with no form to
@@ -506,7 +513,7 @@ private fun OutNote(line: String, txid: String, tag: String) {
  * a [copier] say คัดลอกแล้ว one at a time.
  */
 @Composable
-private fun TxidToCopy(words: String, txid: String, tag: String, copier: Copier) {
+internal fun TxidToCopy(words: String, txid: String, tag: String, copier: Copier = rememberCopier()) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(words, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.weight(1f).testTag(tag))
         Spacer(modifier = Modifier.width(12.dp))
