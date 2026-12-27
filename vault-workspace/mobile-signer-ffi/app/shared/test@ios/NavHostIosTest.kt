@@ -3334,7 +3334,7 @@ class NavHostIosTest {
             }
             assertEquals(List<String?>(3) { FIRST_TX.txid }, copied)
 
-            // No node knows it by a restart of the app, and the first one is remembered there.
+            // A node that shows the first one no more takes nothing back.
             visit.at = SendPage.Review
             wallet.knows = { TxSeen.NOT_KNOWN }
             settle()
