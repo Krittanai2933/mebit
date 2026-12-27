@@ -3229,6 +3229,7 @@ class NavHostIosTest {
         assertEquals(SaveState.Saved, phone.wallets.at(Place.FIRST).session.saved, "the key is on the phone already")
         assertFalse("eyebrow" in screen.tags(), "an import counts no steps")
         assertFalse("back" in screen.tags(), "Back would leave a saved key behind and every later create or import refused, but App Lock shows ${screen.tags()}")
+        screen.close()
     }
 
     @Test
