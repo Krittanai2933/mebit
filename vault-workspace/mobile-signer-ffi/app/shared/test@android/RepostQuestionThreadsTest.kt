@@ -41,9 +41,11 @@ class RepostQuestionThreadsTest {
         val lock = lockOf(wallet.send)
         val askers = ConcurrentHashMap.newKeySet<String>()
         val under = AtomicInteger(0)
+        val asking = CountDownLatch(cleared.size)
         val open = CountDownLatch(1)
         wallet.knows = {
             askers += Thread.currentThread().name
+            asking.countDown()
             if (Thread.holdsLock(lock)) under.incrementAndGet()
             check(open.await(10, SECONDS)) { "never let go" }
             TxSeen.NOT_KNOWN
@@ -55,7 +57,7 @@ class RepostQuestionThreadsTest {
             runBlocking {
                 withTimeout(30_000) {
                     val repost = async(one) { wallet.send.repostGuarded() }
-                    while (askers.size < cleared.size) Thread.sleep(1)
+                    check(asking.await(10, SECONDS)) { "all are asked at the same time" }
                     val others = List(100) {
                         launch(one) {
                             ran.incrementAndGet()
