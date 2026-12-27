@@ -40,21 +40,24 @@ enum class Replacement {
 }
 
 /** How a [PhoneSingleSigChain.repost] or a [PhoneSingleSigChain.postReplacement] ended. Only [Out] and [Found] drop the guard, and [Out] not one whose chain holds a cancel that no block holds yet. */
-enum class Repost {
+sealed interface Repost {
     /** The payment is out: the node took the bytes or answered that it already has them, or a read found it and no form lost it then. So whoever posted it empties the form. */
-    Out,
+    data object Out : Repost
 
     /** A read of the chain found the payment, or another of its chain, meanwhile, and took it off the form that asked for it, whatever this post was answered. [SendDraft.found] names it, and what the form holds now was typed since. */
-    Found,
+    data object Found : Repost
 
     /** The answer was lost again and the explorer does not list the txid. */
-    Unknown,
+    data object Unknown : Repost
 
     /** The node refused the bytes. The payment may have confirmed already, or another transaction may have spent its coins. */
-    Refused,
+    data object Refused : Repost
+
+    /** Nothing was posted, because a payment that the user cleared is out, or may be, and beside it this one could pay twice ([repostStops]). [line] says which, and [txid] is that payment once a node knows it. */
+    data class Stopped(val line: String, val txid: String? = null) : Repost
 
     /** Anything else, nothing posted included. */
-    Failed,
+    data object Failed : Repost
 }
 
 /** How old a guard must be, by the phone clock, before the screen offers the control that clears it. */
@@ -132,8 +135,16 @@ internal const val EARLIER_UNSETTLED = "การส่งครั้งก่�
 /** Nobody knows whether an earlier payment is out, because no node could say: at the user's clear ([ClearAnswer.NotAsked]) and before a new post, for one that was cleared. Draft copy awaiting design review (open item 119). */
 internal const val EARLIER_NOT_ASKED = "ยังถามโหนดไม่ได้ว่ารายการเดิมออกไปแล้วหรือยัง จึงยังส่งใหม่ไม่ได้ ลองอีกครั้ง หรือเปลี่ยนโหนดในหน้าตั้งค่า"
 
+/** The way out of a wait for a block, because a node that never sees that block would hold the wallet up for ever. */
+private const val TRY_ANOTHER_NODE = "ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า"
+
 /** A node knows an earlier payment that only a block settles: at the user's clear ([ClearAnswer.Waits]) and before a new post. Draft copy awaiting design review (open item 119). */
-internal const val EARLIER_WAITS = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้"
+internal const val EARLIER_WAITS = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้ $TRY_ANOTHER_NODE"
+
+/** The ways a payment that the user cleared stops the bytes of a later guard, or its fee bump ([repostStops]). Draft copy awaiting design review (open item 119). */
+internal const val CLEARED_IS_OUT = "รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ ล้างสถานะแล้วส่งใหม่ได้"
+internal const val CLEARED_WAITS = "โหนดเห็นรายการที่ล้างสถานะไปก่อนหน้านี้แล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการนี้อีกครั้งไม่ได้ $TRY_ANOTHER_NODE"
+internal const val CLEARED_NOT_ASKED = "ยังถามโหนดไม่ได้ว่ารายการที่ล้างสถานะไปก่อนหน้านี้ออกไปแล้วหรือยัง จึงยังส่งรายการนี้อีกครั้งไม่ได้ ลองใหม่ หรือเปลี่ยนโหนดในหน้าตั้งค่า"
 
 /** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.prepareReplacement], and a [DescribedWallet]'s draft, for a real key whose balance is not known. */
 internal const val BALANCE_UNKNOWN = "ยังดึงยอดคงเหลือไม่ได้ จึงยังส่งไม่ได้"

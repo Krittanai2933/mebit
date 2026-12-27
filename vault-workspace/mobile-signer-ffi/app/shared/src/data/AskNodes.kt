@@ -3,8 +3,11 @@ package com.mebit.app.data
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.TxSeen
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.async
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlin.coroutines.CoroutineContext
 
 /** What the nodes in use say of a chain of payments, of which at most one can be out ([askNodes]). */
@@ -23,32 +26,38 @@ internal sealed interface ChainSeen {
 }
 
 /**
- * Asks the nodes about every transaction of the chain of [send], the newest first, because any of them may be the one that is out. One that
- * a block holds is the answer at once. Else one that a node knows is, whatever the others got, and with [needsBlock] the chain waits for its
- * block. Blocks up to 20 seconds for each. [goOn] runs before each one and throws when nobody waits for the answer any more.
+ * Asks the nodes about every transaction of the chain of [send], because any of them may be the one that is out. The newest that a block holds
+ * is the answer. Else the newest that a node knows is, whatever the others got, and with [needsBlock] the chain waits for its block. Blocks up
+ * to 20 seconds, however long the chain is.
  */
-internal fun DescribedCore.askNodes(network: KeyNetwork, send: UnconfirmedSend, needsBlock: Boolean, goOn: () -> Unit = {}): ChainSeen {
-    var known: String? = null
-    var silent = false
-    for (txid in send.chain.asReversed()) {
-        goOn()
-        val seen = try {
-            findTx(network, txid)
-        } catch (e: Exception) {
-            null
-        }
-        when (seen) {
-            TxSeen.IN_BLOCK -> return ChainSeen.Out(txid)
-            TxSeen.UNCONFIRMED -> known = known ?: txid
-            TxSeen.NOT_KNOWN -> Unit
-            null -> silent = true
+internal fun DescribedCore.askNodes(network: KeyNetwork, send: UnconfirmedSend, needsBlock: Boolean): ChainSeen =
+    askEach(network, listOf(Unseen(send, needsBlock))).single().second
+
+/** [askNodes] for each of [unseen], in its order, with the transactions of all of them asked side by side, so all take 20 seconds at most. */
+private fun DescribedCore.askEach(network: KeyNetwork, unseen: List<Unseen>): List<Pair<UnconfirmedSend, ChainSeen>> {
+    val seen = seenOf(network, unseen.flatMap { it.send.chain }.distinct())
+    return unseen.map { (send, needsBlock) ->
+        val newest = send.chain.asReversed()
+        val known = newest.find { seen[it] == TxSeen.UNCONFIRMED }
+        val inBlock = newest.find { seen[it] == TxSeen.IN_BLOCK }
+        send to when {
+            inBlock != null -> ChainSeen.Out(inBlock)
+            known != null -> if (needsBlock) ChainSeen.Waits(known) else ChainSeen.Out(known)
+            newest.any { seen[it] != TxSeen.NOT_KNOWN } -> ChainSeen.NoAnswer
+            else -> ChainSeen.NotKnown
         }
     }
-    return when {
-        known != null -> if (needsBlock) ChainSeen.Waits(known) else ChainSeen.Out(known)
-        silent -> ChainSeen.NoAnswer
-        else -> ChainSeen.NotKnown
+}
+
+/** What the nodes say of each of [txids], without those that no node could say anything of. One alone is asked on the thread of the caller. */
+private fun DescribedCore.seenOf(network: KeyNetwork, txids: List<String>): Map<String, TxSeen> {
+    fun seen(txid: String): Pair<String, TxSeen>? = try {
+        txid to findTx(network, txid)
+    } catch (e: Exception) {
+        null
     }
+    val answers = if (txids.size > 1) runBlocking { txids.map { async(Dispatchers.IO) { seen(it) } }.awaitAll() } else txids.map(::seen)
+    return answers.filterNotNull().toMap()
 }
 
 /** How the user's clear of a guard ended ([GuardExits.clearUnconfirmedSend], [VaultSend.clearGuard]). Only [Cleared] and [Out] dropped it. */
@@ -87,7 +96,7 @@ internal suspend fun DescribedCore.clearAsked(
 ): ClearAnswer {
     if (guard !is UnconfirmedSend || guard.txid.isEmpty()) return if (letGo(null, null)) ClearAnswer.Cleared else ClearAnswer.NotSaved
     val posts = payments.postsOf(guard) ?: return ClearAnswer.NotAsked
-    val question = CoroutineScope(worker).async { askNodes(network, guard, needsBlock) { ensureActive() } }
+    val question = CoroutineScope(worker).async { askNodes(network, guard, needsBlock) }
     val seen = try {
         question.await()
     } finally {
@@ -109,25 +118,42 @@ internal suspend fun DescribedCore.clearAsked(
  * What stops a new payment because of [unseen], the payments of its wallet that the user cleared, or null when it may go. The nodes are asked
  * again about each, right before the post, because one that no node knew at the clear may have reached a node since. Once one is out, [known]
  * hears of it and the new payment is [Posted.Gone]. While one waits for a block, or no node could say, it is [Posted.Stopped], and the next
- * try asks again. With nothing cleared there is no request. Blocks, and [goOn] is [askNodes]'.
+ * try asks again. With nothing cleared there is no request. Blocks up to 20 seconds, however many there are.
  */
 internal fun DescribedCore.earlierStops(
     network: KeyNetwork,
     unseen: List<Unseen>,
-    goOn: () -> Unit = {},
     known: (earlier: UnconfirmedSend, txid: String) -> Unit,
 ): Posted? {
-    val lines = unseen.map { (send, needsBlock) ->
-        when (val seen = askNodes(network, send, needsBlock, goOn)) {
-            is ChainSeen.Out -> {
-                known(send, seen.txid)
-                return Posted.Gone
-            }
-            is ChainSeen.Waits -> EARLIER_WAITS
-            ChainSeen.NoAnswer -> EARLIER_NOT_ASKED
-            ChainSeen.NotKnown -> null
-        }
+    val seen = askEach(network, unseen)
+    for ((send, said) in seen) if (said is ChainSeen.Out) {
+        known(send, said.txid)
+        return Posted.Gone
     }
-    val line = lines.firstOrNull { it == EARLIER_WAITS } ?: lines.firstNotNullOfOrNull { it } ?: return null
-    return Posted.Stopped(line)
+    return when {
+        seen.any { it.second is ChainSeen.Waits } -> Posted.Stopped(EARLIER_WAITS)
+        seen.any { it.second == ChainSeen.NoAnswer } -> Posted.Stopped(EARLIER_NOT_ASKED)
+        else -> null
+    }
+}
+
+/**
+ * What stops the bytes of a guard from going again, or its fee bump from going, because of [unseen], the payments that the user cleared beside
+ * it ([PendingPayments.unseenBeside]), or null when they may go. Asked right before the post as in [earlierStops]. One that is out here stays out
+ * whatever the nodes say later, and goes on stopping them, because the payment of the guard may be the same one typed again. Nothing leaves the
+ * phone's memory or the form, and the guard stays, so the user settles its payment as before: by the clear, a cancel or a read that finds it.
+ */
+internal fun DescribedCore.repostStops(network: KeyNetwork, payments: PendingPayments, unseen: List<Unseen>): Repost.Stopped? {
+    unseen.firstNotNullOfOrNull { payments.outTxid(it.send) }?.let { return Repost.Stopped(CLEARED_IS_OUT, it) }
+    val seen = askEach(network, unseen)
+    for ((send, said) in seen) if (said is ChainSeen.Out) {
+        payments.found(send, said.txid)
+        return Repost.Stopped(CLEARED_IS_OUT, said.txid)
+    }
+    val waits = seen.firstNotNullOfOrNull { (_, said) -> said as? ChainSeen.Waits }
+    return when {
+        waits != null -> Repost.Stopped(CLEARED_WAITS, waits.txid)
+        seen.any { it.second == ChainSeen.NoAnswer } -> Repost.Stopped(CLEARED_NOT_ASKED)
+        else -> null
+    }
 }

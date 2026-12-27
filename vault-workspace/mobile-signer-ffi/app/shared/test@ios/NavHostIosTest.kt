@@ -10,6 +10,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -100,6 +101,7 @@ import com.mebit.app.data.SingleSigRecord
 import com.mebit.app.data.ownKey
 import com.mebit.app.data.SingleSigWallets
 import com.mebit.app.data.SlowCore
+import com.mebit.app.data.SteppedState
 import com.mebit.app.data.HomeSource
 import com.mebit.app.data.POST_OUT
 import com.mebit.app.data.POST_UNKNOWN
@@ -186,12 +188,15 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.LocalResourceReader
@@ -201,6 +206,7 @@ import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSThread
 import platform.Foundation.NSUUID
 import platform.darwin.inet_addr
 import platform.posix.AF_INET
@@ -212,6 +218,7 @@ import platform.posix.sockaddr_in
 import platform.posix.socket
 import platform.posix.socklen_tVar
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -272,18 +279,26 @@ class NavHostIosTest {
         }
     }
 
-    @OptIn(ExperimentalResourceApi::class)
-    private class Screen(private val height: Int = 1_400, width: Int = 393, fontScale: Float = 1f, content: @Composable () -> Unit) {
-        constructor(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400) : this(height, content = {
-            MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
-        })
+    private suspend fun Screen(phone: Phone, start: Stop, owner: Biometrics = OwnerCheck(), height: Int = 1_400): Screen = Screen(height) {
+        MebitNavHost(phone.wallets, start, vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = owner)
+    }
 
+    private suspend fun Screen(height: Int = 1_400, width: Int = 393, fontScale: Float = 1f, content: @Composable () -> Unit): Screen =
+        Screen(currentCoroutineContext(), height, width, fontScale, content)
+
+    /**
+     * A page that runs on the thread of [test], the context of the test's runBlocking, as a phone runs it on its main thread. By default
+     * [ImageComposeScene] runs Compose on any thread that writes a state. A wallet's read that ended while the page closed then waited for the
+     * page, the page waited for the read's step ([com.mebit.app.data.inOneStep]), and the suite stood still for ever.
+     */
+    @OptIn(ExperimentalResourceApi::class)
+    private class Screen(test: CoroutineContext, private val height: Int, width: Int, fontScale: Float, content: @Composable () -> Unit) {
         private val clipboard = FakeClipboard()
 
         /** Each text that a copy button put on the clipboard, oldest first. */
         val copied: List<String?> get() = clipboard.taken
 
-        private val scene = ImageComposeScene(width, height, Density(1f, fontScale)) {
+        private val scene = ImageComposeScene(width, height, Density(1f, fontScale), coroutineContext = test.minusKey(Job)) {
             CompositionLocalProvider(LocalResourceReader provides SourceResources, LocalClipboard provides clipboard, content = content)
         }
 
@@ -540,6 +555,21 @@ class NavHostIosTest {
                 .filterNot { it.startsWith("screen_") }
                 .also { close() }
         }
+
+    /** A wallet's read writes its figures on a thread of its own. The page takes them on the test's thread, never on that one ([Screen]). */
+    @Test
+    fun aReadOnAnotherThreadNeverRunsThePageThere(): Unit = runBlocking {
+        var sats: Int by SteppedState(0)
+        val taken = mutableListOf<Pair<Int, Boolean>>()
+        val screen = Screen {
+            LaunchedEffect(Unit) { snapshotFlow { sats }.collect { taken += it to NSThread.isMainThread } }
+        }
+        screen.settle()
+        withContext(Dispatchers.Default) { sats = 1 }
+        screen.settle()
+        screen.close()
+        assertEquals(listOf(0 to true, 1 to true), taken, "each figure the page took, and whether on the test's thread")
+    }
 
     // Review 6435912401: a kill between Key Created and App Lock must not skip App Lock for good.
     @Test
@@ -4234,8 +4264,9 @@ class NavHostIosTest {
                     phone = next.copy(height = SMALL_PAGE)
                     tap("unconfirmed_clear")
                     rest()
-                    // Large text makes the confirm taller than the page, so its end is a scroll away.
-                    if (next.fontScale > 1f) scroll(toEnd = true)
+                    assertTrue(inView(lines.first()), "$where: the page shows the confirm from its start")
+                    // At 320 dp, and with large text, the confirm is taller than the page, so its end is a scroll away.
+                    if (next != narrow[0]) scroll(toEnd = true)
                     val ways = listOf("unconfirmed_clear_confirm", "unconfirmed_clear_cancel")
                     for (way in ways) assertTrue(inView(way), "$where: $way is in reach on a small page")
                     press("unconfirmed_clear_cancel")
@@ -4893,7 +4924,7 @@ class NavHostIosTest {
     }
 
     /** What is left of a 360 x 640 dp phone's screen between a 24 dp status bar and a 48 dp navigation bar, with [content] at [fontScale]. */
-    private fun smallPhone(fontScale: Float, content: @Composable () -> Unit): Screen = Screen(height = 568, width = 360, fontScale = fontScale, content = content)
+    private suspend fun smallPhone(fontScale: Float, content: @Composable () -> Unit): Screen = Screen(height = 568, width = 360, fontScale = fontScale, content = content)
 
     /** [block]'s words and the button to the settings are whole in view as the page opens, with nothing scrolled. */
     private suspend fun Screen.opensOnTheBlock(block: ScanBlock, where: String) {

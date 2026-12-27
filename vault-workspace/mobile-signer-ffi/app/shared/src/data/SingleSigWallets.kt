@@ -461,7 +461,7 @@ class PhoneSingleSigChain internal constructor(
         heldSend = null
         val payment = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
         val unseen = guards.unseen(nowSeconds())
-        val stop = core.earlierStops(net, unseen, { ensureActive() }) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(net, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
         ensureActive()
         if (stop != null) {
             lastError = postedLine(stop)
@@ -502,10 +502,13 @@ class PhoneSingleSigChain internal constructor(
      * Posts the guarded payment's own bytes again: the same transaction, so it can never pay twice. Every end but [Repost.Out] and [Repost.Found]
      * keeps the guard, a refusal included, because it can mean that the payment confirmed or that another transaction spent its coins. A chain that holds a
      * cancel keeps its guard on [Repost.Out] too, because the payment it cancels may still confirm, until a [refresh] finds one of the chain in a block.
+     * [Repost.Stopped] posts nothing, because a payment that the user cleared before this one may be out ([repostStops]).
      */
     override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
         val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
+        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending, nowSeconds()))
+            ?: payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
+            ?: Repost.Failed
         if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
             // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.
             if (!letGo(pending) && unconfirmedSend == pending) unconfirmedSend = null
@@ -562,7 +565,8 @@ class PhoneSingleSigChain internal constructor(
      * the whole chain and keeps a cancel mark ([PendingPayments.swap]), so whichever payment of the chain is out, the guard stays until a
      * history settles it. A fee bump that is out drops the guard and counts as the last payment ([lastSent]). A cancel that is out keeps it,
      * because until a block holds one transaction of the chain the payment it cancels may confirm. [Repost.Failed] posts nothing, and neither
-     * does an end where a read found the payment before the swap.
+     * does an end where a read found the payment before the swap. A fee bump first asks about the payments that the user cleared, as a [repost]
+     * does. A cancel does not, because it pays this wallet alone and holding it back is what could let two payments out.
      */
     suspend fun postReplacement(): Repost = withContext(io) {
         val held = heldReplacement ?: return@withContext Repost.Failed
@@ -573,6 +577,11 @@ class PhoneSingleSigChain internal constructor(
         }
         val earlier = held.replaces
         val prepared = held.prepared
+        if (held.kind == Replacement.FeeBump) {
+            val stop = core.repostStops(held.network, payments, guards.unseenBeside(earlier, nowSeconds()))
+            // Once a read found the payment meanwhile, the swap below says so.
+            if (stop != null && !payments.isFound(earlier)) return@withContext stop
+        }
         val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
         if (stoppedByKey(earlier)) return@withContext Repost.Failed
         var replacement: PostedPayment? = null

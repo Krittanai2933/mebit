@@ -1244,8 +1244,9 @@ pub fn chain_find_tx(txid: String, network: KeyNetwork) -> Result<TxSeen, Mobile
 }
 
 /// `chain_find_tx` over `hosts`, asked side by side, in at most `limit`. A host that knows `txid` wins over every host that
-/// does not, because each keeps its own mempool and only one of them may have been given the payment. A host still silent
-/// at `limit` gave no answer, and its thread ends by itself later.
+/// does not, because each keeps its own mempool and only one of them may have been given the payment. A host counts from the
+/// moment it shows the transaction, whatever it still has to say of the block. One still silent at `limit` gave no answer,
+/// and its thread ends by itself later.
 pub(crate) fn find_on<T: Transport + Send + 'static>(
     hosts: Vec<T>,
     network: KeyNetwork,
@@ -1258,7 +1259,10 @@ pub(crate) fn find_on<T: Transport + Send + 'static>(
         let answered = answered.clone();
         std::thread::spawn(move || {
             // Nobody listens any more once `limit` passed.
-            let _ = answered.send(seen_on(&host, network, &txid));
+            let tell = |answer| drop(answered.send(answer));
+            tell(seen_on(&host, network, &txid, &|| {
+                tell(Ok(TxSeen::Unconfirmed))
+            }));
         });
     }
     drop(answered);
@@ -1280,12 +1284,14 @@ pub(crate) fn find_on<T: Transport + Send + 'static>(
 
 /// What `host` says of `txid`. An error is no answer. Only the transaction itself says that the host knows it, as for
 /// `shows`, and it says so even when the rest of the answer, the tip or the look at its block fails, because a payment that
-/// is out must never read as one that is not. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says
+/// is out must never read as one that is not. `known` runs as soon as the host shows the transaction, because the requests
+/// after that can outlast the caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says
 /// that the host does not know it. Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
 fn seen_on(
     host: &dyn Transport,
     network: KeyNetwork,
     txid: &Txid,
+    known: &dyn Fn(),
 ) -> Result<TxSeen, MobileSignerError> {
     let get = |path: &str| host.get(&format!("{}{path}", host.canonical()));
     let bad = |what: String| tx_error(format!("transaction {txid}: {what}"));
@@ -1305,6 +1311,7 @@ fn seen_on(
     if tx["txid"] != txid.to_string().as_str() {
         return Err(bad("the answer is another transaction".into()));
     }
+    known();
     let Ok(mut tx) = tx_view(&tx) else {
         return Ok(TxSeen::Unconfirmed);
     };

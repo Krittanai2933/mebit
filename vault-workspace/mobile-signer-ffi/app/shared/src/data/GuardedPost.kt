@@ -180,7 +180,8 @@ interface GuardExits {
 
     /**
      * Posts the signed bytes of [guard], the payment the user was asked about, or else of [unconfirmedSend] again: the same transaction, so it
-     * can never pay twice. Only [Repost.Out] and [Repost.Found] drop the guard.
+     * can never pay twice. The payments that the user cleared before are asked about first, as before a new one, because those bytes beside one of
+     * them can ([Repost.Stopped]). Only [Repost.Out] and [Repost.Found] drop the guard.
      */
     suspend fun repost(guard: UnconfirmedSend? = null): Repost
 
