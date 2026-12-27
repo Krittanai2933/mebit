@@ -2,6 +2,8 @@ package com.mebit.app.data
 
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.TxSeen
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.update
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -62,7 +64,7 @@ class ClearAsksTheNodesTest {
         for (chain in chains) for (wallet in payersOn(chain)) {
             val where = "$wallet, ${chain.name}"
             assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
-            assertEquals(chain.txids.asReversed(), wallet.asked, "$where: every transaction is asked about, the newest first")
+            assertEquals(chain.txids.sorted(), wallet.asked.sorted(), "$where: every transaction is asked about, each once")
             assertNull(wallet.guard, where)
             assertEquals(unseenLine(wallet.guardKey, 2_000L, *chain.txids.toTypedArray(), cancel = chain.cancel), wallet.file.text, where)
             assertEquals(listOf<Any>(OTHER_PAYEE, "0.0007", 70_000L, false), wallet.typed(), "$where: what is typed")
@@ -79,8 +81,7 @@ class ClearAsksTheNodesTest {
             wallet.knows = { txid -> if (txid == out) seen else if (othersSilent) SILENT(txid) else TxSeen.NOT_KNOWN }
             val waits = chain.cancel && seen == TxSeen.UNCONFIRMED
             assertEquals(if (waits) ClearAnswer.Waits(out) else ClearAnswer.Out(out), wallet.clearGuard(), where)
-            val upTo = if (seen == TxSeen.IN_BLOCK) chain.txids.drop(at) else chain.txids
-            assertEquals(upTo.asReversed(), wallet.asked, "$where: who was asked about")
+            assertEquals(chain.txids.sorted(), wallet.asked.sorted(), "$where: every transaction is asked about, each once, whatever one of them answers")
             if (waits) {
                 wallet.keeps(chain, where)
                 continue
@@ -104,7 +105,7 @@ class ClearAsksTheNodesTest {
             val where = "$wallet, ${chain.name}, no word of number ${at + 1}"
             wallet.knows = { txid -> if (txid == chain.txids[at]) SILENT(txid) else TxSeen.NOT_KNOWN }
             assertEquals(ClearAnswer.NotAsked, wallet.clearGuard(), where)
-            assertEquals(chain.txids.asReversed(), wallet.asked, "$where: a later one may still be known")
+            assertEquals(chain.txids.sorted(), wallet.asked.sorted(), "$where: another one may still be known")
             wallet.keeps(chain, where)
             wallet.knows = { TxSeen.NOT_KNOWN }
             assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$where: once they can say")
@@ -167,10 +168,11 @@ class ClearAsksTheNodesTest {
         for (size in 1..4) for (mix in 0 until answers.pow(size)) for (needsBlock in listOf(false, true)) {
             val said = List(size) { i -> answers[mix / answers.pow(i) % answers.size] }
             val chain = txs.take(size).map { it.txid }
-            val asked = mutableListOf<String>()
+            // Several are asked about at the same time, each on a thread of its own.
+            val asked = atomic(emptyList<String>())
             val core = DescribedCore(findTx = { network, txid ->
                 assertEquals(KeyNetwork.TEST, network)
-                asked += txid
+                asked.update { it + txid }
                 said[chain.indexOf(txid)] ?: error("no answer")
             })
             val send = UnconfirmedSend(chain.last(), 1_000L, replaces = chain.dropLast(1), holdsCancel = size > 1)
@@ -189,7 +191,7 @@ class ClearAsksTheNodesTest {
                 ChainSeen.NotKnown -> "not known"
             }
             assertEquals(expected, seen, "$said, needs a block $needsBlock")
-            assertEquals(chain.drop(maxOf(block, 0)).asReversed(), asked, "$said")
+            assertEquals(chain.sorted(), asked.value.sorted(), "$said: each is asked about once")
         }
     }
 

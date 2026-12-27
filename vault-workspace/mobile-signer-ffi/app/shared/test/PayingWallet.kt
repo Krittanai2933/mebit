@@ -27,8 +27,9 @@ internal class SignedTx(val txid: String, val hex: String)
 internal val FIRST_TX = SignedTx(SIGNED_TXID, SIGNED_HEX)
 internal val SECOND_TX = SignedTx(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX)
 
-/** What the core signs to cancel [FIRST_TX]. */
+/** What the core signs to cancel the payment of a guard, and to pay it again for a higher fee. */
 internal val CANCEL_TX = relocked(0x20).let { (txid, hex) -> SignedTx(txid, hex) }
+internal val BUMP_TX = relocked(0x10).let { (txid, hex) -> SignedTx(txid, hex) }
 
 internal const val FIRST_PAYEE = "tb1qthepayee"
 internal const val OTHER_PAYEE = "tb1qsomeoneelse"
@@ -60,10 +61,10 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
 
     private val questions = atomic(emptyList<String>())
 
-    /** Every txid the nodes were asked about, in order. */
+    /** Every txid the nodes were asked about, in order. Those of one question come in any order. */
     val asked: List<String> get() = questions.value
 
-    /** What the nodes say of a txid. One that throws could not be asked. */
+    /** What the nodes say of a txid. One that throws could not be asked. Two questions can run it at the same time on threads of their own. */
     var knows: (txid: String) -> TxSeen = { TxSeen.NOT_KNOWN }
 
     /** What a read says of the wallet's own history. */
@@ -233,8 +234,9 @@ internal class PayingPhoneWallet(
         payments = payments,
     ).apply { restoreFromWords(PUBLIC_WORDS_24) }
 
-    /** What the core signs as the next cancel. */
+    /** What the core signs as the next cancel and as the next fee bump. */
     var cancel = CANCEL_TX
+    var bump = BUMP_TX
     val chain = PhoneSingleSigChain(
         phoneWallet(fingerprint, network),
         keyLink = linkTo { key },
@@ -244,6 +246,7 @@ internal class PayingPhoneWallet(
         prepareAtRate = { _, _, _, _, to, sats, rate -> prepared(next(to), sats.toLong(), rate) },
         prepareAll = { _, _, _, _, to, rate -> prepared(next(to), ALL_SATS, rate) },
         quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, sats ?: ALL_SATS.toULong(), 0uL, 141uL) },
+        bumpAtRate = { _, _, _, _, _, rate -> prepared(bump, PAID_SATS, rate) },
         cancelAtRate = { _, _, _, _, _, rate -> prepared(cancel, PAID_SATS, rate) },
     )
 
