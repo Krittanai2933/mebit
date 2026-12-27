@@ -423,6 +423,16 @@ class NavHostIosTest {
             }
         }
 
+        /** Leaves [sheet] scrolled [down] from its top, or at its end where that is nearer, as a screen reader scrolls it: with no finger and no lift. */
+        suspend fun scrollDown(sheet: String, down: Float) {
+            val way = way(sheet).run { minOf(down, maxValue()) - value() }
+            assertNotNull(scrolls(sheet).config[SemanticsActions.ScrollBy].action).invoke(0f, way)
+            rest()
+        }
+
+        /** A finger that lands in the middle of [sheet]'s scroll, moves down by [by] in [ms] milliseconds and lifts. */
+        suspend fun flickBack(sheet: String, by: Float, ms: Int) = finger(scrolls(sheet).boundsInWindow.center, by, ms)
+
         /** The colours in the part of [sheet] that scrolls, as it is drawn now. */
         fun colours(sheet: String): Set<Color> {
             val drawn = scene.render(frames.elapsedNow().inWholeNanoseconds).toComposeImageBitmap().toPixelMap()
@@ -455,11 +465,11 @@ class NavHostIosTest {
             }
         }
 
-        /** The events are 16 ms apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
-        private suspend fun finger(from: Offset, by: Float) {
+        /** The events are [ms] / 10 apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
+        private suspend fun finger(from: Offset, by: Float, ms: Int = 160) {
             val began = frames.elapsedNow().inWholeMilliseconds
             fun send(type: PointerEventType, step: Int) =
-                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + 16 * step, type = PointerType.Touch)
+                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + ms * step / 10, type = PointerType.Touch)
             send(PointerEventType.Press, 0)
             frame()
             for (step in 1..10) {
@@ -508,6 +518,9 @@ class NavHostIosTest {
 
         /** What the user typed in [tag]'s field, or what the app put there. */
         fun typed(tag: String): String = assertNotNull(node(tag).config.getOrNull(SemanticsProperties.EditableText), "$tag is a field").text
+
+        /** What [tag]'s field holds, without the dots that a masked one shows. */
+        fun held(tag: String): String = assertNotNull(node(tag).config.getOrNull(SemanticsProperties.InputText), "$tag is a field").text
 
         /** What a screen reader reads for [tag]'s element: its own texts and its merged children's. */
         fun spoken(tag: String): List<String> =
@@ -4147,6 +4160,67 @@ class NavHostIosTest {
         }
     }
 
+    // A finger that scrolls back up goes on past the top. It means to scroll, so it closes nothing. A pull that closes a sheet starts at the top.
+    @Test
+    fun aFlickBackUpALongSheetKeepsItOpenWithWhatWasTypedAndAPullFromItsTopClosesIt(): Unit = runBlocking {
+        val closed = mutableListOf<String>()
+        for (sheet in longSheets()) {
+            val keyboard = Keyboard()
+            open(sheet, width = 320, height = 497, fontScale = 2f, keyboard).run {
+                typeIn(sheet, keyboard, height = 260)
+                for ((by, ms) in BACK_UP) {
+                    scrollDown(sheet.tag, 100f)
+                    assertTrue(scrolledIn(sheet.tag) >= 50f, "${sheet.tag} is scrolled down")
+                    flickBack(sheet.tag, by, ms)
+                    if (sheet.tag !in tags()) {
+                        closed += "${sheet.tag} by $by dp in $ms ms"
+                        break
+                    }
+                    sheet.field?.let { assertEquals(TYPED, held(it), "${sheet.tag} by $by dp in $ms ms") }
+                }
+                if (sheet.tag in tags()) {
+                    scrollDown(sheet.tag, 0f)
+                    // As for a confirm sheet, this host now and then sees no speed at the lift.
+                    repeat(5) { if (sheet.tag in tags()) swipe(sheet.title, by = 200f) }
+                    assertFalse(sheet.tag in tags(), "a pull from the top closes ${sheet.tag}")
+                }
+                close()
+            }
+            assertEquals(listOfNotNull(sheet.closed), sheet.heard.toList(), "${sheet.tag} answers nothing but its close")
+        }
+        assertEquals(emptyList(), closed, "a flick back up closed the sheet")
+    }
+
+    // A new or an imported key whose passphrase went with the sheet is another key, and only the row's empty circle says so.
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun aPassphraseTypedOnASmallPhoneOutlivesAFlickBackUpItsSheetInCreateAndInImport(): Unit = runBlocking {
+        for (way in listOf(listOf("cta_create", "cta_phone", "cta_backup", "seed_passphrase"), listOf("cta_import", "seed_passphrase"))) {
+            val phone = Phone()
+            val keyboard = Keyboard()
+            Screen(height = 640, width = 360) {
+                CompositionLocalProvider(LocalPlatformWindowInsets provides keyboard) {
+                    MebitTheme { MebitNavHost(phone.wallets, Stop(MovieRoute.Welcome, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = OwnerCheck()) }
+                }
+            }.run {
+                for (tag in way) tap(tag)
+                focus("seed_passphrase_field")
+                keyboard.height = 300
+                rest()
+                type("seed_passphrase_field", TYPED)
+                flickToEnd("sheet_passphrase")
+                assertTrue(scrolledIn("sheet_passphrase") >= 50f, "the buttons are a scroll away, ${way.first()}")
+                flickBack("sheet_passphrase", by = 150f, ms = 100)
+                assertTrue("sheet_passphrase" in tags(), "the flick back closed the sheet and what was typed went with it, ${way.first()}")
+                assertEquals(TYPED, held("seed_passphrase_field"))
+                flickToEnd("sheet_passphrase")
+                press("cta_passphrase_use")
+                until("seed_passphrase_edit")
+                close()
+            }
+        }
+    }
+
     @Test
     fun aPassphraseSheetDrawsNothingWhileTheScreenIsCapturedScrolledOrNot(): Unit = runBlocking {
         var guard by mutableStateOf(SHOWN)
@@ -4274,6 +4348,9 @@ private val KEPT_WALLETS = listOf(
         "c67679fb73ffd6b1c96c7ec60d13c95617f7a033397a0438f09cfae7877a35d6",
     ),
 )
+
+/** Flicks back up a sheet that is scrolled down by 100, in dp and ms: two that go on past the top, and one that lifts before it and leaves the rest to its speed. */
+private val BACK_UP = listOf(200f to 80, 200f to 160, 60f to 40)
 
 /** What a test types in a sheet's field, and a screen that nothing captures. */
 private const val TYPED = "abcd"
