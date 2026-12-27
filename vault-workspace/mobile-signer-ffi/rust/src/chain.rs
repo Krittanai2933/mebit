@@ -2695,6 +2695,16 @@ mod find_tx_tests {
         InLostBlock,
         /// In a block, and the host fails to say its tip.
         InBlockNoTip,
+        /// In a block, and the host's request limit comes at the tip.
+        InBlockLimitedTip,
+        /// In a block, and the host says no more once it was asked for its tip.
+        ThenSilentTip,
+        /// In a block, and the host says no more once it was asked for the block of that height.
+        ThenSilentBlock,
+        /// In a block, and the host fails to say the block of that height.
+        ThenNoBlock,
+        /// In a block, and the host's request limit comes at the block of that height.
+        ThenLimitedBlock,
         /// The transaction with a part that nobody can read.
         Unreadable,
         Without,
@@ -2710,11 +2720,14 @@ mod find_tx_tests {
         Silent,
     }
 
-    const EVERY: [Is; 15] = [
+    const EVERY: [Is; 18] = [
         Is::InMempool,
         Is::InBlock,
         Is::InLostBlock,
         Is::InBlockNoTip,
+        Is::InBlockLimitedTip,
+        Is::ThenSilentTip,
+        Is::ThenSilentBlock,
         Is::Unreadable,
         Is::Without,
         Is::OtherNetwork,
@@ -2732,9 +2745,13 @@ mod find_tx_tests {
     fn says(host: Is) -> Option<TxSeen> {
         match host {
             Is::InBlock => Some(TxSeen::InBlock),
-            Is::InMempool | Is::InLostBlock | Is::InBlockNoTip | Is::Unreadable => {
-                Some(TxSeen::Unconfirmed)
-            }
+            Is::InMempool
+            | Is::InLostBlock
+            | Is::InBlockNoTip
+            | Is::InBlockLimitedTip
+            | Is::ThenSilentTip
+            | Is::ThenSilentBlock
+            | Is::Unreadable => Some(TxSeen::Unconfirmed),
             Is::Without => Some(TxSeen::NotKnown),
             _ => None,
         }
@@ -2767,6 +2784,10 @@ mod find_tx_tests {
                 )))
             };
             let status = |code: u16| refused(format!("{url}: status code {code}"));
+            let silent = || {
+                std::thread::sleep(Duration::from_secs(4));
+                status(500)
+            };
             let path = url.strip_prefix(ESPLORA_TESTNET4).unwrap();
             match self.0 {
                 Is::ServerError => return status(500),
@@ -2776,10 +2797,7 @@ mod find_tx_tests {
                     return refused(limited_text("a host", now + Duration::from_secs(60), now));
                 }
                 Is::NoConnection => return refused(format!("{url}: Connection Failed")),
-                Is::Silent => {
-                    std::thread::sleep(Duration::from_secs(4));
-                    return status(500);
-                }
+                Is::Silent => return silent(),
                 Is::SignInPage => return Ok("<html>Sign in</html>".into()),
                 Is::FourOhFourToAll => return status(404),
                 _ => {}
@@ -2791,12 +2809,27 @@ mod find_tx_tests {
                 })
                 .0
                 .to_string()),
-                "/blocks/tip/height" if self.0 == Is::InBlockNoTip => status(500),
-                "/blocks/tip/height" => Ok(TIP.to_string()),
-                _ if path.starts_with("/block-height/") => Ok(BEST.to_string()),
+                "/blocks/tip/height" => match self.0 {
+                    Is::InBlockNoTip => status(500),
+                    Is::InBlockLimitedTip => refused("HTTP status 429".into()),
+                    Is::ThenSilentTip => silent(),
+                    _ => Ok(TIP.to_string()),
+                },
+                _ if path.starts_with("/block-height/") => match self.0 {
+                    Is::ThenSilentBlock => silent(),
+                    Is::ThenNoBlock => status(500),
+                    Is::ThenLimitedBlock => refused("HTTP status 429".into()),
+                    _ => Ok(BEST.to_string()),
+                },
                 _ if path.split('?').next() == Some(&format!("/tx/{TXID}")) => match self.0 {
                     Is::InMempool => Ok(tx_json(TXID, None)),
-                    Is::InBlock | Is::InBlockNoTip => Ok(tx_json(TXID, Some(BEST))),
+                    Is::InBlock
+                    | Is::InBlockNoTip
+                    | Is::InBlockLimitedTip
+                    | Is::ThenSilentTip
+                    | Is::ThenSilentBlock
+                    | Is::ThenNoBlock
+                    | Is::ThenLimitedBlock => Ok(tx_json(TXID, Some(BEST))),
                     Is::InLostBlock => Ok(tx_json(TXID, Some(LOST))),
                     Is::AnotherTx => Ok(tx_json(LOST, Some(BEST))),
                     Is::Unreadable => Ok(format!(r#"{{"txid":"{TXID}","vin":7}}"#)),
@@ -2833,10 +2866,10 @@ mod find_tx_tests {
         for a in each {
             mixes.extend(each.iter().flat_map(|b| each.map(|c| vec![a, *b, c])));
         }
-        assert_eq!(mixes.len(), 15 + 15 * 15 + 5 * 5 * 5);
+        assert_eq!(mixes.len(), 18 + 18 * 18 + 5 * 5 * 5);
         let wrong = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for part in mixes.chunks(mixes.len() / 24 + 1) {
+            for part in mixes.chunks(mixes.len() / 48 + 1) {
                 let wrong = &wrong;
                 scope.spawn(move || {
                     for mix in part {
@@ -2880,6 +2913,126 @@ mod find_tx_tests {
             "{:?}",
             begun.elapsed()
         );
+    }
+
+    /// A host that takes its time, in milliseconds, over each of the three requests: the transaction, its tip, and the block of that
+    /// height.
+    struct Slow(Is, [u64; 3]);
+
+    impl Transport for Slow {
+        fn canonical(&self) -> &'static str {
+            ESPLORA_TESTNET4
+        }
+
+        fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+            let request = match url.strip_prefix(ESPLORA_TESTNET4).unwrap() {
+                "/blocks/tip/height" => 1,
+                path if path.starts_with("/block-height/") => 2,
+                _ => 0,
+            };
+            std::thread::sleep(Duration::from_millis(self.1[request]));
+            Fake(self.0).get(url)
+        }
+
+        fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+            panic!("a question posts nothing")
+        }
+    }
+
+    // The payment is out, and the host that shows it is only slow to say of which block. A host that never saw it is no word against that,
+    // because on its word the user's clear lets the same payment go again.
+    #[test]
+    fn a_host_that_shows_the_payment_and_then_says_nothing_wins_over_one_without_it() {
+        let limit = Duration::from_millis(400);
+        for shows in [Is::ThenSilentTip, Is::ThenSilentBlock] {
+            for hosts in [
+                vec![shows],
+                vec![shows, Is::Without],
+                vec![Is::Without, shows],
+                vec![Is::Without, shows, Is::Without],
+                vec![shows, Is::Silent, Is::Without],
+                vec![Is::ServerError, shows],
+                vec![shows, shows],
+            ] {
+                let begun = Instant::now();
+                assert_eq!(
+                    asked_of(&hosts, limit),
+                    Some(TxSeen::Unconfirmed),
+                    "{hosts:?}"
+                );
+                assert!(
+                    begun.elapsed() < limit * 4,
+                    "{hosts:?}: {:?}",
+                    begun.elapsed()
+                );
+            }
+            // A finer word of another host still counts.
+            assert_eq!(
+                asked_of(&[shows, Is::InBlock], limit),
+                Some(TxSeen::InBlock)
+            );
+        }
+    }
+
+    // A host that shows the payment knows it, whichever of its later answers fails.
+    #[test]
+    fn a_host_that_fails_after_it_showed_the_payment_still_knows_it() {
+        for shows in [
+            Is::InBlockNoTip,
+            Is::InBlockLimitedTip,
+            Is::ThenNoBlock,
+            Is::ThenLimitedBlock,
+        ] {
+            for hosts in [
+                vec![shows],
+                vec![shows, Is::Without],
+                vec![Is::Without, shows],
+            ] {
+                let seen = asked_of(&hosts, Duration::from_secs(2));
+                assert!(seen >= Some(TxSeen::Unconfirmed), "{hosts:?}: {seen:?}");
+            }
+        }
+    }
+
+    // Each request may take as long as a probe, so the three of one host can outlast the question.
+    #[test]
+    fn what_a_slow_host_said_before_the_limit_counts_and_nothing_after_it() {
+        let limit = Duration::from_millis(1_200);
+        let cases = [
+            ("all in time", [100, 100, 100], TxSeen::InBlock),
+            (
+                "shown just before the limit",
+                [700, 900, 0],
+                TxSeen::Unconfirmed,
+            ),
+            (
+                "the tip after the limit",
+                [100, 1_600, 0],
+                TxSeen::Unconfirmed,
+            ),
+            (
+                "the block after the limit",
+                [100, 100, 1_600],
+                TxSeen::Unconfirmed,
+            ),
+            (
+                "each in time, together after it",
+                [500, 500, 500],
+                TxSeen::Unconfirmed,
+            ),
+        ];
+        for (what, pace, want) in cases {
+            for others in [None, Some(Slow(Is::Without, [0; 3]))] {
+                let alone = others.is_none();
+                let hosts = std::iter::once(Slow(Is::InBlock, pace))
+                    .chain(others)
+                    .collect();
+                let begun = Instant::now();
+                let seen = find_on(hosts, KeyNetwork::Test, TXID.parse().unwrap(), limit);
+                assert_eq!(seen.ok(), Some(want), "{what}, alone {alone}");
+                assert!(begun.elapsed() < limit * 2, "{what}: {:?}", begun.elapsed());
+            }
+        }
     }
 
     /// What a host on this computer answers a path: the status and the body, or None to hold the request.
@@ -3047,6 +3200,33 @@ mod find_tx_tests {
         while_in_use(&["http://127.0.0.1:1/api"], || {
             assert_eq!(ask().ok(), None, "nobody listens")
         });
+    }
+
+    // The hosts of the export itself, with a shorter limit than the app's: one shows the payment and holds the request after that open.
+    #[test]
+    fn over_real_http_a_host_that_goes_silent_after_the_payment_wins_over_one_without_it() {
+        for held in ["/blocks/tip/height", "/block-height/"] {
+            let shows = node(Some(tx_json(TXID, Some(BEST))));
+            let (quiet, asked) = serve(Box::new(move |path| {
+                if path.starts_with(held) {
+                    return None;
+                }
+                shows(path)
+            }));
+            let (without, _) = serve(node(None));
+            let hosts = [quiet, without]
+                .map(|base| HostSpec {
+                    base,
+                    operator: Operator::Blockstream,
+                })
+                .map(|host| OneHost::new(host, KeyNetwork::Main))
+                .into();
+            let limit = Duration::from_secs(1);
+            let seen = find_on(hosts, KeyNetwork::Main, TXID.parse().unwrap(), limit);
+            assert_eq!(seen.ok(), Some(TxSeen::Unconfirmed), "{held}");
+            let asked = asked.lock().unwrap();
+            assert!(asked.iter().any(|path| path.starts_with(held)), "{asked:?}");
+        }
     }
 
     #[test]
