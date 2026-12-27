@@ -48,7 +48,10 @@ class NoOrderPaysTwiceTest {
 
     private class Tx(val signed: SignedTx, val pays: Boolean)
 
-    /** One payment the user began at [begun], with every transaction signed for it, of which one can be out. */
+    /**
+     * One payment the user began at [begun], with every transaction signed for it, of which one can be out. [left] are those whose bytes left the
+     * phone. One that was held back is a payment too, because a several-key wallet keeps its signatures and its review can post it later.
+     */
     private class Payment(val txs: MutableList<Tx>, val begun: Int) {
         var toldAt: Int? = null
         var cleared = false
@@ -70,7 +73,9 @@ class NoOrderPaysTwiceTest {
             private set
 
         private fun sign(): SignedTx = relocked(made++).let { (txid, hex) -> SignedTx(txid, hex) }
-        private fun of(txid: String): Payment = payments.first { p -> p.txs.any { it.signed.txid == txid } }
+
+        // It has to stop the test, because the wallet takes every exception of a post for a lost answer.
+        private fun of(txid: String): Payment = payments.find { p -> p.txs.any { it.signed.txid == txid } } ?: wrong("nothing signed $txid")
         private val guard: UnconfirmedSend? get() = wallet.guard as? UnconfirmedSend
         private fun wrong(what: String): Nothing = fail("$wallet of ${wallets.size}, ${story()}: $what")
 
@@ -155,10 +160,7 @@ class NoOrderPaysTwiceTest {
             if (!wallet.signs(payment.txs[0].signed)) wrong("the core signs nothing: ${wallet.line}")
             payments += payment
             val out = posting(arrives, answers) { wallet.posts() }
-            if (payment.left.isEmpty()) {
-                payments -= payment
-                stops++
-            }
+            if (payment.left.isEmpty()) stops++
             if (out) told(payment.txs[0].signed.txid)
             time++
             reads()
@@ -185,11 +187,19 @@ class NoOrderPaysTwiceTest {
             if (kind == Replacement.Cancel) phone.cancel = tx else phone.bump = tx
             val signed = phone.chain.prepareReplacementNow(kind, 20)
             if (!signed) return if (kind == Replacement.FeeBump && held.holdsCancel) false else wrong("no replacement: ${phone.line}")
-            val payment = of(held.txid)
-            payment.txs += Tx(tx, pays = kind == Replacement.FeeBump)
+            of(held.txid).txs += Tx(tx, pays = kind == Replacement.FeeBump)
             reposts(arrives, answers = false) { phone.chain.postReplacementNow() }
-            if (tx.txid !in payment.left) payment.txs.removeAt(payment.txs.lastIndex)
             return true
+        }
+
+        /**
+         * Whether the page shows a guard that came after [held], as one of a key's two wallets can: it keeps what it showed until its own next step
+         * looks at the phone. Meanwhile the other wallet replaced the payment of [held], or settled it and began a new one.
+         */
+        private fun newerThan(held: UnconfirmedSend): Boolean {
+            val now = guard ?: return false
+            val (old, new) = of(held.txid) to of(now.txid)
+            return held.txid in now.replaces || new.begun > old.begun && (old.cleared || old.toldAt != null)
         }
 
         private fun clears(): ClearAnswer? {
@@ -197,8 +207,7 @@ class NoOrderPaysTwiceTest {
             val end = wallet.clearGuard()
             when (end) {
                 is ClearAnswer.Out -> told(end.txid)
-                // The page of the key's other wallet may show a guard that this one replaced since, and shows the newer one now.
-                ClearAnswer.Cleared -> if (guard == null) of(held.txid).cleared = true else if (held.txid !in guard?.replaces.orEmpty()) wrong("cleared, and the guard of ${guard?.txid} stands")
+                ClearAnswer.Cleared -> if (guard == null) of(held.txid).cleared = true else if (!newerThan(held)) wrong("cleared, and the guard of ${guard?.txid} stands")
                 is ClearAnswer.Waits, ClearAnswer.NotAsked -> Unit
                 ClearAnswer.NotSaved -> wrong("the phone writes, and the clear says it did not")
             }
@@ -254,7 +263,7 @@ class NoOrderPaysTwiceTest {
                     if (step == Step.PayOtherLost) pays(OTHER_PAYEE, 55_000L, arrives = false) else pays(FIRST_PAYEE, PAID_SATS, arrives = step == Step.PaySameArrives)
                 }
                 Step.OldestLands -> return lands(payments.first())
-                Step.NewestLands -> return lands(payments.last().takeIf { it !== payments.first() })
+                Step.NewestLands -> return lands(payments.last { it.left.isNotEmpty() }.takeIf { it !== payments.first() })
                 Step.Silence -> silent.value = !silent.value
                 Step.Block -> {
                     if (inBlock.containsAll(onNodes.value)) return false
@@ -270,13 +279,14 @@ class NoOrderPaysTwiceTest {
             wallets.forEach { it.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS }
             repeat(TRIES) {
                 time++
-                if (guard != null) {
+                val held = guard
+                if (held != null) {
                     val offered = when (val w = wallet) {
                         is PayingPhoneWallet -> w.chain.unconfirmedClearOffered()
                         is PayingDeviceWallet -> w.chain.unconfirmedClearOffered()
                         else -> (w as PayingVault).send.clearOffered()
                     }
-                    if (!offered) wrong("no clear is offered for the guard of ${guard?.txid}")
+                    if (!offered) wrong("no clear is offered for the guard of ${held.txid}")
                     when (val end = clears()) {
                         ClearAnswer.Cleared -> Unit
                         ClearAnswer.NotAsked -> wrong("the nodes answer, and the clear says they do not")
@@ -285,7 +295,7 @@ class NoOrderPaysTwiceTest {
                             if (guard?.holdsCancel != true) wrong("$end holds a payment with no cancel")
                             inBlock += onNodes.value
                         }
-                        else -> if (guard != null) wrong("the clear ended $end and the guard stands")
+                        else -> if (guard != null && !newerThan(held)) wrong("the clear ended $end and the guard stands")
                     }
                 } else {
                     wallet.opensSend()
