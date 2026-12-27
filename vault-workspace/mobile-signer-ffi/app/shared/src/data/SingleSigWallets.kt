@@ -468,7 +468,7 @@ class PhoneSingleSigChain internal constructor(
         heldSend = null
         val payment = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
         val unseen = guards.unseen(nowSeconds())
-        val stop = core.earlierStops(net, unseen, { ensureActive() }) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(net, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
         ensureActive()
         if (stop != null) {
             lastError = postedLine(stop)

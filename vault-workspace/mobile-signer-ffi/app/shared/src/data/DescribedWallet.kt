@@ -363,7 +363,7 @@ class DescribedWallet internal constructor(
         val (request, _, prepared) = signed
         val next = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
         val unseen = guards.unseen(nowSeconds())
-        val stop = core.earlierStops(network, unseen, { ensureActive() }) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, next, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(network, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, next, form) { guardLeft(formLost = true) } }
         ensureActive()
         // It can be let go while the nodes are asked.
         if (stop != null || payment !== signed) {
