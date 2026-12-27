@@ -132,8 +132,11 @@ internal const val EARLIER_UNSETTLED = "การส่งครั้งก่�
 /** Nobody knows whether an earlier payment is out, because no node could say: at the user's clear ([ClearAnswer.NotAsked]) and before a new post, for one that was cleared. Draft copy awaiting design review (open item 119). */
 internal const val EARLIER_NOT_ASKED = "ยังถามโหนดไม่ได้ว่ารายการเดิมออกไปแล้วหรือยัง จึงยังส่งใหม่ไม่ได้ ลองอีกครั้ง หรือเปลี่ยนโหนดในหน้าตั้งค่า"
 
+/** The way out of a wait for a block, because a node that never sees that block would hold the wallet up for ever. */
+private const val TRY_ANOTHER_NODE = "ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า"
+
 /** A node knows an earlier payment that only a block settles: at the user's clear ([ClearAnswer.Waits]) and before a new post. Draft copy awaiting design review (open item 119). */
-internal const val EARLIER_WAITS = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้"
+internal const val EARLIER_WAITS = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้ $TRY_ANOTHER_NODE"
 
 /** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.prepareReplacement], and a [DescribedWallet]'s draft, for a real key whose balance is not known. */
 internal const val BALANCE_UNKNOWN = "ยังดึงยอดคงเหลือไม่ได้ จึงยังส่งไม่ได้"
