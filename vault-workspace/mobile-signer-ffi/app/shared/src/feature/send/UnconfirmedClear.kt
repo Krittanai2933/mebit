@@ -7,10 +7,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mebit.app.Copier
 import com.mebit.app.data.DamagedGuard
 import com.mebit.app.data.EARLIER_UNSETTLED
 import com.mebit.app.data.FiatQuote
@@ -47,6 +50,7 @@ import com.mebit.app.data.UnconfirmedSend
 import com.mebit.app.data.Unsettled
 import com.mebit.app.data.amountCutLine
 import com.mebit.app.data.replacementQuestion
+import com.mebit.app.rememberCopier
 import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbBorder
@@ -93,11 +97,11 @@ internal fun UnconfirmedClearControl(
  * The ways out of a payment guard that nothing settles. First the retry ([retryCopy]), offered at once when the guard keeps the signed
  * bytes, which posts those bytes again behind [confirmRepost] and says how the last one ended ([repost]). Then [replacements], which only
  * a key on the phone can sign. Then a text link, offered once the guard is old enough by the phone clock, or at once for a damaged guard
- * file ([GuardExits.unconfirmedClearOffered]), that opens an inline confirm naming every txid of the guard's chain, or saying the record
- * is damaged ([clearConfirm]), whose confirm clears that guard in memory and on the phone. While a repost or a replacement runs the link
- * waits. Nothing here, so no screen that shows the guard is left showing it. A clear the phone could not finish keeps the guard and says
- * so under the confirm. Every post runs in the screen's [scope], so its result outlives the guard it settled. The copy is a default
- * awaiting design review (docs/04-open-items.md).
+ * file ([GuardExits.unconfirmedClearOffered]), that opens an inline confirm showing every txid of the guard's chain whole, each with its
+ * copy chip, or saying the record is damaged ([clearConfirm]), whose confirm clears that guard in memory and on the phone. While a repost
+ * or a replacement runs the link waits. Nothing here, so no screen that shows the guard is left showing it. A clear the phone could not
+ * finish keeps the guard and says so under the confirm. Every post runs in the screen's [scope], so its result outlives the guard it
+ * settled. The words are a default awaiting design review (docs/04-open-items.md).
  */
 @Composable
 internal fun UnconfirmedClearControl(
@@ -148,6 +152,7 @@ internal fun ClearExit(pending: Unsettled, clear: () -> Boolean) {
     var confirming by remember(pending) { mutableStateOf(false) }
     var stuck by remember(pending) { mutableStateOf(false) }
     val text = clearConfirm(pending)
+    val copier = rememberCopier()
     Spacer(modifier = Modifier.height(12.dp))
     if (!confirming) {
         LinkRow(text.link, "unconfirmed_clear") { confirming = true }
@@ -155,7 +160,11 @@ internal fun ClearExit(pending: Unsettled, clear: () -> Boolean) {
     }
     val shape = RoundedCornerShape(16.dp)
     Column(modifier = Modifier.keptInView().fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
-        Text(text.named, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag))
+        text.named?.let { Text(it, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag)) }
+        text.txids.forEachIndexed { i, txid ->
+            if (i > 0) Spacer(modifier = Modifier.height(12.dp))
+            TxidToCopy("txid", txid, "${text.tag}_$i", copier)
+        }
         Spacer(modifier = Modifier.height(6.dp))
         Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(modifier = Modifier.height(12.dp))
@@ -198,12 +207,14 @@ private val CANCEL_RETRY_COPY = RetryCopy(
 )
 
 /**
- * What the clear's confirm names, under [tag], and the line under it, a draft awaiting design review. Any transaction of a chain may
- * be the one that is out, so it names every one, oldest first, and the user must check them all. [link] opens it, [confirm] is its button,
- * and [failed] says that the phone could not finish the clear.
+ * What the clear's confirm shows. Any transaction of a chain may be the one that is out, so [txids] holds the whole txid of every one,
+ * oldest first, and the user must check them all. A guard from an older record may know none. A damaged record has none, and says [named]
+ * in their place. [tag] marks that sentence, and begins the tags of each txid. [warning] is the line under them, [link] opens the confirm,
+ * [confirm] is its button, and [failed] says that the phone could not finish the clear. Its words are a draft awaiting design review.
  */
 internal class ClearConfirm(
-    val named: String,
+    val txids: List<String>,
+    val named: String?,
     val tag: String,
     val warning: String,
     val link: String = "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้",
@@ -214,11 +225,13 @@ internal class ClearConfirm(
 /** The clear's confirm for the guard [pending]. */
 internal fun clearConfirm(pending: Unsettled): ClearConfirm = when (pending) {
     is UnconfirmedSend -> ClearConfirm(
-        (pending.replaces + pending.txid).joinToString("\n") { "txid ${shorten(it, "…")}" },
+        (pending.replaces + pending.txid).filter { it.isNotEmpty() },
+        null,
         "unconfirmed_clear_txid",
         if (pending.replaces.isEmpty()) ONE_PAYMENT_WARNING else CHAIN_WARNING,
     )
     DamagedGuard -> ClearConfirm(
+        emptyList(),
         "ยืนยันว่า Wallet นี้ไม่มีรายการค้าง",
         "unconfirmed_clear_damaged",
         "ถ้าเคยส่งจาก Wallet นี้ ให้ตรวจใน explorer ก่อน ถ้ามีรายการที่ส่งไปแล้วจะจ่ายซ้ำ",
@@ -427,7 +440,22 @@ private fun CancelledNote(txid: String) = OutNote("ยกเลิกราย�
 @Composable
 private fun OutNote(line: String, txid: String, tag: String) {
     Spacer(modifier = Modifier.height(12.dp))
-    Text("$line · txid ${shorten(txid, "…")}", color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
+    TxidToCopy("$line · txid", txid, tag, rememberCopier())
+}
+
+/**
+ * [words], a chip that copies [txid] at their right, and the whole txid under them, for the user to find in an explorer. Lines that share
+ * a [copier] say คัดลอกแล้ว one at a time.
+ */
+@Composable
+private fun TxidToCopy(words: String, txid: String, tag: String, copier: Copier) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(words, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.weight(1f).testTag(tag))
+        Spacer(modifier = Modifier.width(12.dp))
+        CopyChip(copier.copied == txid, "cta_copy_$tag") { copier.copy(txid) }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    WholeTxid(txid, "${tag}_full")
 }
 
 /** How one repost on a screen ended, with the [txid] of the guard it posted again, and whether those bytes were a [cancel]. */
