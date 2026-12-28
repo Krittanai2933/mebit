@@ -45,7 +45,7 @@ class AnyOrderOfASendTest {
         /**
          * Those whose guard the user cleared because no node knew them, in that order. The nodes are asked about each before the next payment, and
          * before the bytes of the payment that waits as [unknown] go again. One that the user was told of leaves, but not before [unknown] does,
-         * because those bytes beside it pay twice whatever the user read.
+         * because those bytes beside it pay twice whatever the user read. It stops no new payment any more.
          */
         private val cleared = mutableListOf<Sent>()
         private val chain = mutableListOf<Sent>()
@@ -53,8 +53,10 @@ class AnyOrderOfASendTest {
         var paid = 0
             private set
 
-        /** How often the question before a payment stopped it, and how often the one of a clear found the payment. */
+        /** How often the question before a payment stopped it, or needed none because the app saw the cleared one out before, and how often the one of a clear found the payment. */
         var stopped = 0
+            private set
+        var stoppedUnasked = 0
             private set
         var foundByAClear = 0
             private set
@@ -97,17 +99,19 @@ class AnyOrderOfASendTest {
             val tx = next()
             val request = asked
             if (request != null && unknown == null && cleared.isNotEmpty()) {
+                // One that the app saw out stops it whatever the nodes say now, or whether they answer.
+                val seen = cleared.find { it.listed }
                 val answer = nodes(nodesAnswer)
-                val out = cleared.find { it in chain }
+                val out = seen ?: cleared.find { answer && it in chain }
                 if (!answer || out != null) {
                     log += "pays, stopped"
-                    if (answer) stopped++
+                    if (seen != null) stoppedUnasked++ else if (answer) stopped++
                     wallet.answer = { error("$where: a payment leaves the phone over one that may be out") }
                     val questions = wallet.asked.size
                     assertTrue(wallet.signs(tx), "$where: signed")
                     assertFalse(wallet.posts(), where)
-                    assertTrue(wallet.asked.size > questions, "$where: the nodes were asked")
-                    if (answer) isTold(listOfNotNull(out)) else assertEquals(EARLIER_NOT_ASKED, wallet.line, where)
+                    assertEquals(seen == null, wallet.asked.size > questions, "$where: whether the nodes were asked")
+                    if (out != null) isTold(listOf(out)) else assertEquals(EARLIER_NOT_ASKED, wallet.line, where)
                     return
                 }
             }
@@ -270,7 +274,9 @@ class AnyOrderOfASendTest {
         private fun holds() {
             assertEquals(unknown?.tx?.txid, (wallet.guard as? UnconfirmedSend)?.txid, "$where: the guard on the screens")
             assertEquals(unknown?.tx?.txid, (wallet.file.guardOf(guardKey) as? UnconfirmedSend)?.txid, "$where: the guard on the phone")
-            assertEquals(cleared.map { it.tx.txid }, wallet.payments.unseen(guardKey, wallet.clock).map { it.send.txid }, "$where: the cleared payments the phone remembers")
+            val lines = wallet.file.text.orEmpty().lines().map { it.split(' ') }.filter { it.getOrNull(1) == "unseen" }
+            assertEquals(cleared.map { listOf(guardKey, it.tx.txid) }, lines.map { listOf(it[0], it[3]) }, "$where: the cleared payments the phone remembers")
+            assertEquals(cleared.filterNot { it.told }.map { it.tx.txid }, wallet.payments.unseen(guardKey, wallet.clock).map { it.send.txid }, "$where: those that stop the next payment")
             named?.let { assertEquals(it.tx.txid, wallet.form.found?.txid, "$where: the line stays") }
             val now = asked ?: return
             assertEquals(now, wallet.form.destination to wallet.form.amountSats, "$where: what the user typed stays")
@@ -296,10 +302,10 @@ class AnyOrderOfASendTest {
     @Test
     fun noOrderOfStepsPaysWhatTheUserDidNotAskForOrKeepsAPaymentThatIsOut() {
         val walks = (0 until SEEDS).flatMap { seed -> everyPayer().map { wallet -> Told(wallet, Random(seed), "seed $seed").apply { if (seed % 2 == 1) paysClearsAndPaysAgain() }.apply { runs(STEPS) } } }
-        val reached = listOf(walks.sumOf { it.paid }, walks.sumOf { it.stopped }, walks.sumOf { it.foundByAClear }, walks.sumOf { it.repostsStopped }, walks.sumOf { it.stoppedOnceTold })
+        val reached = listOf<(Told) -> Int>({ it.paid }, { it.stopped }, { it.stoppedUnasked }, { it.foundByAClear }, { it.repostsStopped }, { it.stoppedOnceTold }).map { walks.sumOf(it) }
         assertTrue(
             reached[0] > SEEDS && reached.drop(1).all { it > SEEDS / 10 },
-            "payments that left the phone, stopped ones, clears that found theirs, stopped reposts and those after the user was told: $reached",
+            "payments that left the phone, stopped ones, those stopped with no question, clears that found theirs, stopped reposts and those after the user was told: $reached",
         )
     }
 
