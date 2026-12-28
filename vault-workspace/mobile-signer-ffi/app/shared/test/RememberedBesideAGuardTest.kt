@@ -200,6 +200,25 @@ class RememberedBesideAGuardTest {
         assertEquals(unseenLine(two.guardKey, two.clock, SECOND_TX.txid) + unseenLine(one.guardKey, one.clock, fourth.txid), one.file.text, "it left with the last guard")
     }
 
+    // The first payment is paid again from one wallet and goes out as its fee bump, so no node knows the transaction that the key's line names.
+    @Test
+    fun aKeysClearedPaymentThatWentOutAsItsFeeBumpStopsTheOthersRepostThoughTheNodesDoNotKnowItsOwnTransaction() {
+        val (one, two) = twoGuards()
+        one.knows = first(TxSeen.NOT_KNOWN)
+        one.answer = POST_UNKNOWN
+        assertFalse(one.pays(FIRST_TX, FIRST_PAYEE, PAID_SATS))
+        assertEquals(listOf(FIRST_TX.txid), one.posted, "$one: ${one.line}")
+        one.answer = POST_OUT
+        val phone = (one as PayingPhoneWallet).chain
+        assertTrue(phone.prepareReplacementNow(Replacement.FeeBump, 20))
+        assertEquals(Repost.Out, phone.postReplacementNow())
+        assertEquals(listOf(FIRST_TX.txid, BUMP_TX.txid), one.posted)
+
+        two.knows = { if (it == BUMP_TX.txid) TxSeen.IN_BLOCK else TxSeen.NOT_KNOWN }
+        assertEquals<Repost>(Repost.Stopped(CLEARED_IS_OUT, BUMP_TX.txid), two.reposts())
+        assertEquals(emptyList(), two.posted)
+    }
+
     // A node can drop the payment that the user was told of, and the wallet then signs the same bytes again. Their own post decides from there.
     @Test
     fun theSameBytesPaidAgainAfterTheUserWasToldOfThemCountAsNeverTold() {
@@ -279,6 +298,29 @@ class RememberedBesideAGuardTest {
             assertEquals(line(wallet.guardKey), wallet.file.text, "$where: neither does a start of the app or a read")
             wallet.knows = { error("$where: nobody asks about a payment cleared this long ago before a new one") }
             assertEquals(leaves(wallet), wallet.file.text, where)
+        }
+    }
+
+    @Test
+    fun anOldClearedPaymentLeavesWithTheClearOfTheLastGuardBesideIt() {
+        for (wallet in waiting()) {
+            wallet.clock += TWO_WEEKS + 1
+            wallet.knows = first(TxSeen.NOT_KNOWN)
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$wallet")
+            assertEquals(unseenLine(wallet.guardKey, wallet.clock, SECOND_TX.txid), wallet.file.text, "$wallet")
+        }
+    }
+
+    // Its own bytes paid again cannot go out beside it, so their guard keeps no memory of it.
+    @Test
+    fun anOldClearedPaymentIsNotKeptForAGuardOfItsOwnBytes() {
+        for (before in everyPayer()) {
+            before.file.text = guardLine(before.guardKey, FIRST_TX) + line(before.guardKey)
+            val wallet = before.restarted()
+            elsewhere[1].second(wallet.payments, 1_000L + TWO_WEEKS)
+            assertEquals(guardLine(before.guardKey, FIRST_TX) + line(before.guardKey), wallet.file.text, "$wallet: 14 days are not over")
+            elsewhere[1].second(wallet.payments, 1_000L + TWO_WEEKS + 1)
+            assertEquals(guardLine(before.guardKey, FIRST_TX), wallet.file.text, "$wallet")
         }
     }
 
