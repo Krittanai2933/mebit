@@ -48,6 +48,9 @@ class NoOrderPaysTwiceTest {
 
         /** More than 14 days pass, or the phone's clock jumps as far ahead and at the next such step comes back. */
         Weeks, ClockJumps,
+
+        /** In the next post that asks the nodes, the oldest payment reaches them right after they answered, and a read that lists it ends before the bytes go. */
+        Meanwhile,
     }
 
     private class Tx(val signed: SignedTx, val pays: Boolean)
@@ -77,6 +80,7 @@ class NoOrderPaysTwiceTest {
         private var made = 0x40
         private var clock = 1_000L
         private var jumped = 0L
+        private var meanwhile = false
         var posts = 0
             private set
         var stops = 0
@@ -141,9 +145,12 @@ class NoOrderPaysTwiceTest {
                 if (arrives == true) land(txid)
                 if (answers) HotSendResult(txid) else POST_UNKNOWN(txid)
             }
+            if (meanwhile) wallet.afterTheQuestion(::findsTheOldest)
+            meanwhile = false
             return try {
                 post()
             } finally {
+                wallet.file.beforeRead = {}
                 meets()
             }
         }
@@ -260,9 +267,18 @@ class NoOrderPaysTwiceTest {
             reads()
         }
 
-        private fun lands(payment: Payment?): Boolean {
-            val late = payment?.txs?.lastOrNull { it.signed.txid in payment.left && it.signed.txid !in onNodes.value } ?: return false
-            return land(late.signed.txid)
+        private fun late(payment: Payment?): SignedTx? = payment?.txs?.lastOrNull { it.signed.txid in payment.left && it.signed.txid !in onNodes.value }?.signed
+
+        private fun lands(payment: Payment?): Boolean = late(payment)?.let { land(it.txid) } ?: false
+
+        /** The oldest payment reaches the nodes and a read finds it, which it does only in the run that posted it, and once a block holds one of a chain with a cancel. */
+        private fun findsTheOldest() {
+            val tx = late(payments.first()) ?: return
+            val send = wallet.payments.awaited(wallet.guardKey).lastOrNull { tx.txid in it.chain } ?: return
+            if (send.holdsCancel || !land(tx.txid)) return
+            wallet.readEnds(tx)
+            if (of(tx.txid).txs.any { it.signed.txid == guard?.txid }) told(tx.txid)
+            reads()
         }
 
         /** Whether [step] did something here, so a longer order that begins with one that did not is the same as a shorter one. */
@@ -308,6 +324,10 @@ class NoOrderPaysTwiceTest {
                 Step.ClockJumps -> {
                     jumped = if (jumped == 0L) 2 * TWO_WEEKS else 0L
                     passes(if (jumped > 0L) jumped else -2 * TWO_WEEKS)
+                }
+                Step.Meanwhile -> {
+                    if (meanwhile) return false
+                    meanwhile = true
                 }
             }
             return true
