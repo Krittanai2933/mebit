@@ -15,7 +15,7 @@ use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::{Address, BlockHash, Transaction, TxMerkleNode, Txid};
 use serde_json::Value;
 
-use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, forget_lost_blocks};
+use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, proven_block};
 use crate::proof::NotProven;
 use crate::{KeyNetwork, MobileSignerError};
 
@@ -1222,7 +1222,7 @@ pub fn chain_node_status(network: KeyNetwork) -> NodeStatus {
 pub enum TxSeen {
     /// At least one node of this network answered that it does not know it, and none that answered knows it.
     NotKnown,
-    /// A node knows it, and no block on the best chain of a node that does holds it.
+    /// A node knows it, and none showed that a block on its best chain holds it.
     Unconfirmed,
     /// A block on a node's best chain holds it.
     InBlock,
@@ -1284,9 +1284,10 @@ pub(crate) fn find_on<T: Transport + Send + 'static>(
 
 /// What `host` says of `txid`. An error is no answer. Only the transaction itself says that the host knows it, as for
 /// `shows`, and it says so even when the rest of the answer, the tip or the look at its block fails, because a payment that
-/// is out must never read as one that is not. `known` runs as soon as the host shows the transaction, because the requests
-/// after that can outlast the caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says
-/// that the host does not know it. Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
+/// is out must never read as one that is not. It is in a block only by `proven_block`, so each of those failures leaves it
+/// unconfirmed. `known` runs as soon as the host shows the transaction, because the requests after that can outlast the
+/// caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says that the host does not know it.
+/// Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
 fn seen_on(
     host: &dyn Transport,
     network: KeyNetwork,
@@ -1312,19 +1313,19 @@ fn seen_on(
         return Err(bad("the answer is another transaction".into()));
     }
     known();
-    let Ok(mut tx) = tx_view(&tx) else {
+    let Ok(TxView {
+        confirmed: Some(block),
+        ..
+    }) = tx_view(&tx)
+    else {
         return Ok(TxSeen::Unconfirmed);
     };
-    if tx.confirmed.is_some() {
+    Ok(
         match get("/blocks/tip/height").map(|text| tip_height(&text)) {
-            Ok(Ok(tip)) => forget_lost_blocks(&EsploraSource(host), [&mut tx], tip),
-            _ => tx.confirmed = None,
-        }
-    }
-    Ok(match tx.confirmed {
-        Some(_) => TxSeen::InBlock,
-        None => TxSeen::Unconfirmed,
-    })
+            Ok(Ok(tip)) if proven_block(&EsploraSource(host), &block, tip) => TxSeen::InBlock,
+            _ => TxSeen::Unconfirmed,
+        },
+    )
 }
 
 /// One host asked by itself, for `chain_find_tx`: no pick, no retry and no verdict, so the question changes nothing of

@@ -1319,6 +1319,20 @@ pub(crate) fn forget_lost_blocks<'a>(
     }
 }
 
+/// Whether the source shows that `block` is on its best chain at `tip`: `BELIEVED_DEPTH` blocks deep, or named by the
+/// source at its height. A failed look and all else that `forget_lost_blocks` leaves on the source's word are a no here,
+/// because this answer decides whether a payment is final and not how a history reads.
+pub(crate) fn proven_block(source: &dyn ChainSource, block: &Confirmed, tip: u64) -> bool {
+    let Some(above) = tip.checked_sub(block.height) else {
+        return false;
+    };
+    above >= BELIEVED_DEPTH - 1
+        || block.block_hash.is_some()
+            && source
+                .best_blocks(&[block.height])
+                .is_ok_and(|best| best == [block.block_hash])
+}
+
 fn merge_history(
     pages: &[Vec<TxView>],
     tip: u64,
