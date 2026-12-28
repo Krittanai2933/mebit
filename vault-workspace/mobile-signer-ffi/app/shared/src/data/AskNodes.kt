@@ -49,6 +49,18 @@ private fun DescribedCore.askEach(network: KeyNetwork, unseen: List<Unseen>): Li
     }
 }
 
+/**
+ * [askEach] of payments the user cleared, right before one that could go out beside them. One that this run found out ([PendingPayments.outTxid])
+ * stays out whatever the nodes say now, so then nobody is asked, and one that a read finds while they are asked counts too.
+ */
+private fun DescribedCore.askCleared(network: KeyNetwork, payments: PendingPayments, unseen: List<Unseen>): List<Pair<UnconfirmedSend, ChainSeen>> {
+    fun found() = unseen.mapNotNull { (send) -> payments.outTxid(send)?.let { send to ChainSeen.Out(it) } }
+    return found().ifEmpty {
+        val seen = askEach(network, unseen)
+        found() + seen
+    }
+}
+
 /** What the nodes say of each of [txids], without those that no node could say anything of. One alone is asked on the thread of the caller. */
 private fun DescribedCore.seenOf(network: KeyNetwork, txids: List<String>): Map<String, TxSeen> {
     fun seen(txid: String): Pair<String, TxSeen>? = try {
@@ -116,16 +128,18 @@ internal suspend fun DescribedCore.clearAsked(
 
 /**
  * What stops a new payment because of [unseen], the payments of its wallet that the user cleared, or null when it may go. The nodes are asked
- * again about each, right before the post, because one that no node knew at the clear may have reached a node since. Once one is out, [known]
- * hears of it and the new payment is [Posted.Gone]. While one waits for a block, or no node could say, it is [Posted.Stopped], and the next
- * try asks again. With nothing cleared there is no request. Blocks up to 20 seconds, however many there are.
+ * again about each, right before the post, because one that no node knew at the clear may have reached a node since. Once one is out, now or
+ * earlier in this run ([askCleared]), [known] hears of it and the new payment is [Posted.Gone]. While one waits for a block, or no node could
+ * say, it is [Posted.Stopped], and the next try asks again. With nothing cleared there is no request. Blocks up to 20 seconds, however many
+ * there are.
  */
 internal fun DescribedCore.earlierStops(
     network: KeyNetwork,
+    payments: PendingPayments,
     unseen: List<Unseen>,
     known: (earlier: UnconfirmedSend, txid: String) -> Unit,
 ): Posted? {
-    val seen = askEach(network, unseen)
+    val seen = askCleared(network, payments, unseen)
     for ((send, said) in seen) if (said is ChainSeen.Out) {
         known(send, said.txid)
         return Posted.Gone
@@ -144,8 +158,7 @@ internal fun DescribedCore.earlierStops(
  * phone's memory or the form, and the guard stays, so the user settles its payment as before: by the clear, a cancel or a read that finds it.
  */
 internal fun DescribedCore.repostStops(network: KeyNetwork, payments: PendingPayments, unseen: List<Unseen>): Repost.Stopped? {
-    unseen.firstNotNullOfOrNull { payments.outTxid(it.send) }?.let { return Repost.Stopped(CLEARED_IS_OUT, it) }
-    val seen = askEach(network, unseen)
+    val seen = askCleared(network, payments, unseen)
     for ((send, said) in seen) if (said is ChainSeen.Out) {
         payments.found(send, said.txid)
         return Repost.Stopped(CLEARED_IS_OUT, said.txid)

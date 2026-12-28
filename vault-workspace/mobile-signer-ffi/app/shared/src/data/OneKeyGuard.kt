@@ -43,7 +43,7 @@ internal class OneKeyGuard(
     fun unseen(nowSeconds: Long): List<Unseen> = if (held() != null) emptyList() else payments.unseen(guardKey, nowSeconds, older = fingerprint)
 
     /** The cleared payments that the nodes are asked about before the bytes of [guard] go again, or its fee bump goes ([repostStops]): of those of this wallet and of the key's line, the ones that may be out beside it. */
-    fun unseenBeside(guard: UnconfirmedSend, nowSeconds: Long): List<Unseen> = payments.unseenBeside(guard, guardKey, nowSeconds, older = fingerprint)
+    fun unseenBeside(guard: UnconfirmedSend): List<Unseen> = payments.unseenBeside(guard, guardKey, older = fingerprint)
 
     fun claim(send: UnconfirmedSend, post: PostedSend, asked: List<Unseen>): Claim = when (val earlier = ofKey()) {
         null -> payments.claim(guardKey, send, post, asked, older = fingerprint)

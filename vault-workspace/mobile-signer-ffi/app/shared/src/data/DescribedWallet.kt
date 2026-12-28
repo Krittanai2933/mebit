@@ -363,7 +363,7 @@ class DescribedWallet internal constructor(
         val (request, _, prepared) = signed
         val next = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
         val unseen = guards.unseen(nowSeconds())
-        val stop = core.earlierStops(network, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, next, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(network, payments, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, next, form) { guardLeft(formLost = true) } }
         ensureActive()
         // It can be let go while the nodes are asked.
         if (stop != null || payment !== signed) {
@@ -411,7 +411,7 @@ class DescribedWallet internal constructor(
     /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice, and not beside a cleared payment that may be out. Only [Repost.Out] and [Repost.Found] drop the guard. */
     override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
         val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending, nowSeconds()))
+        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending))
             ?: payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
             ?: Repost.Failed
         if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {

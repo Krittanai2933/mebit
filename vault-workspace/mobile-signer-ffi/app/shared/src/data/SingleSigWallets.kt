@@ -468,7 +468,7 @@ class PhoneSingleSigChain internal constructor(
         heldSend = null
         val payment = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
         val unseen = guards.unseen(nowSeconds())
-        val stop = core.earlierStops(net, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(net, payments, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
         ensureActive()
         if (stop != null) {
             lastError = postedLine(stop)
@@ -514,7 +514,7 @@ class PhoneSingleSigChain internal constructor(
      */
     override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
         val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending, nowSeconds()))
+        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending))
             ?: payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
             ?: Repost.Failed
         if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
@@ -586,7 +586,7 @@ class PhoneSingleSigChain internal constructor(
         val earlier = held.replaces
         val prepared = held.prepared
         if (held.kind == Replacement.FeeBump) {
-            val stop = core.repostStops(held.network, payments, guards.unseenBeside(earlier, nowSeconds()))
+            val stop = core.repostStops(held.network, payments, guards.unseenBeside(earlier))
             // Once a read found the payment meanwhile, the swap below says so.
             if (stop != null && !payments.isFound(earlier)) return@withContext stop
         }

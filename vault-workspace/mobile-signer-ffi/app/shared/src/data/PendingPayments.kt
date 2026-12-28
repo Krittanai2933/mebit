@@ -80,9 +80,10 @@ private class FoundTx(val txid: String, val formLost: Boolean = false)
  * in one hold of the lock, and a [claim] asks that form in one too, so no payment leaves the phone once it was found and taken off its form.
  * A user's clear lets the wallet pay again once no node knows the first payment, which may be on its way still. So every read goes on looking
  * for it ([awaited]) until the app closes, and one that lists it takes it off the form that holds it again and says where it went.
- * The file remembers the cleared payment too, for 14 days, because a phone often closes the app while its user looks at an explorer, and no new
- * payment is posted before the nodes were asked about it again ([unseen]), nor the bytes of a guard that the wallet holds since ([unseenBeside]).
- * It leaves earlier only when the user was told that it is out ([answered]), and not before such a guard does.
+ * The file remembers the cleared payment too, because a phone often closes the app while its user looks at an explorer, and no new payment is
+ * posted before the nodes were asked about it again ([unseen]), nor the bytes of a guard that stands since ([unseenBeside]). It stops the next
+ * payment for 14 days, or until the user was told that it is out ([answered]), and the bytes of such a guard for as long as that one stands,
+ * because they can go again on any later day. Once both ended it leaves the file, at the latest with the next payment or clear there.
  *
  * The file holds one line per wallet, "fingerprint txid seconds" or "fingerprint txid seconds hex", and a newline, the txid empty or
  * 64 lowercase hex, and the hex a transaction whose txid is the line's ([txidOf]). A replacement's line ([swap]) adds the txids it
@@ -105,6 +106,9 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
 
     /** By a guard's txid, the transaction of its chain that a read, or a node that was asked, found out. A claim and the end of a post ask this, never [untold]. */
     private val foundTxs = mutableMapOf<String, FoundTx>()
+
+    /** The txids of the cleared payments that the file goes on remembering though the user was told that they are out ([answered]). Under [guardLock] too. */
+    private val toldUnseen = mutableSetOf<String>()
 
     /** What screens read of [foundTxs], which Compose cannot watch: by a guard's txid, the transaction a read found that no form lost. */
     var untold: Map<String, String> by SteppedState(emptyMap())
@@ -129,23 +133,42 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
 
     /**
      * The payments the user of [fingerprint] cleared, whose guard left the phone though they may still be on their way: every one the file
-     * remembers and that still counts at [nowSeconds]. A node keeps a payment that no block took for 14 days, so one cleared longer ago counts
-     * no more. Only a block settles one whose chain holds a cancel. [older] is the master fingerprint of a one-key wallet, whose cleared payments
-     * may be any wallet's of that key, as its older guard is ([OneKeyGuard]), so they stop this one too and always need a block.
+     * remembers and that stops a new payment at [nowSeconds] ([stopsNext]). Only a block settles one whose chain holds a cancel. [older] is the
+     * master fingerprint of a one-key wallet, whose cleared payments may be any wallet's of that key, as its older guard is ([OneKeyGuard]), so
+     * they stop this one too and always need a block.
      */
-    fun unseen(fingerprint: String, nowSeconds: Long, older: String? = null): List<Unseen> = synchronized(guardLock) {
-        val sends = file?.guards()?.counting(nowSeconds)?.unseen ?: return@synchronized emptyList()
-        sends[fingerprint].orEmpty().map { Unseen(it, needsBlock = it.holdsCancel) } + sends[older].orEmpty().map { Unseen(it, needsBlock = true) }
+    fun unseen(fingerprint: String, nowSeconds: Long, older: String? = null): List<Unseen> =
+        synchronized(guardLock) { remembered(fingerprint, older).filter { stopsNext(it.send, nowSeconds) } }
+
+    /**
+     * The cleared payments of [fingerprint] and [older] that may be out beside the payment of [guard], which the nodes are asked about before its
+     * bytes go again and before its fee bump goes ([repostStops]): every one the file remembers, however long ago the clear was and told or not.
+     * One whose chain shares a transaction with that of [guard] is not among them, because only one of the two can be out. A guard whose chain
+     * holds a cancel has none: its bytes pay this wallet alone, and held back they would leave the payment they cancel free to go out beside the
+     * cleared one.
+     */
+    fun unseenBeside(guard: UnconfirmedSend, fingerprint: String, older: String? = null): List<Unseen> =
+        if (guard.holdsCancel) emptyList() else synchronized(guardLock) { remembered(fingerprint, older).filterNot { it.send.sharesWith(guard) } }
+
+    /** What the file remembers on the lines of [fingerprint] and [older]. Under [guardLock], as the next three. */
+    private fun remembered(fingerprint: String, older: String?): List<Unseen> {
+        val sends = file?.guards()?.unseen ?: return emptyList()
+        return sends[fingerprint].orEmpty().map { Unseen(it, needsBlock = it.holdsCancel) } + sends[older].orEmpty().map { Unseen(it, needsBlock = true) }
     }
 
     /**
-     * Those of [unseen] that may be out beside the payment of [guard], which the nodes are asked about before its bytes go again and before its
-     * fee bump goes ([repostStops]). One whose chain shares a transaction with that of [guard] is not among them, because only one of the two can
-     * be out. A guard whose chain holds a cancel has none: its bytes pay this wallet alone, and held back they would leave the payment they cancel
-     * free to go out beside the cleared one.
+     * Whether the cleared payment [send] stops a new one at [nowSeconds]: for 14 days from the clear, as long as a node keeps a payment that no
+     * block took, and once this run found it out on any later day too. Never again after the user was told that it is out.
      */
-    fun unseenBeside(guard: UnconfirmedSend, fingerprint: String, nowSeconds: Long, older: String? = null): List<Unseen> =
-        if (guard.holdsCancel) emptyList() else unseen(fingerprint, nowSeconds, older).filterNot { it.send.sharesWith(guard) }
+    private fun stopsNext(send: UnconfirmedSend, nowSeconds: Long): Boolean =
+        send.txid !in toldUnseen && (send.txid in foundTxs || nowSeconds - send.sinceSeconds <= UNSEEN_SECONDS)
+
+    /** These guards without the cleared payments that stop nothing any more at [nowSeconds], no new payment and no guard that stands. A clock that went back keeps them. */
+    private fun Guards.counting(nowSeconds: Long): Guards = keepingUnseen { line, send -> stopsNext(send, nowSeconds) || guardBeside(line, send) }
+
+    /** Writes [guards] with [send] as the line of [fingerprint], less the cleared payments that count no more. False when the file cannot hold it or the write failed. */
+    private fun PlainFile.add(guards: Guards, fingerprint: String, send: UnconfirmedSend): Boolean =
+        FINGERPRINT.matches(fingerprint) && send.writable() && write(encode(guards.counting(send.sinceSeconds).copy(lines = guards.lines + (fingerprint to send))))
 
     /**
      * Writes [send] as the guard of [fingerprint], unless that wallet already has one, the file is damaged or cannot take it, the form of [post]
@@ -163,6 +186,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         // Read again, because a form that lost its payment above took it out of the file's memory too.
         if (f.guards()?.let { f.add(it, fingerprint, send) } != true) return@synchronized Claim.NotSaved
         foundTxs -= send.txid
+        toldUnseen -= send.txid
         show(send.txid)
         // An earlier payment whose guard the user cleared may still be found, and it may be this one signed again.
         val earlier = posts[fingerprint]
@@ -303,12 +327,12 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
                 if (guard.txid in reposting) return@synchronized false
                 val held = lineOf(fingerprint, guard.txid)
                 if (guards == null || held == null) return@synchronized true
-                // The user was told that these are out, and [answered] kept them for as long as this guard stands.
-                val told = guards.unseen[fingerprint].orEmpty().filter { foundTxs[it.txid]?.formLost == true }
-                val left = guards.copy(lines = guards.lines - fingerprint).keepingUnseen { it !in told }
+                // [answered] kept what the user was told of for as long as a guard stands beside it.
+                val rest = guards.copy(lines = guards.lines - fingerprint)
+                val left = rest.keepingUnseen { line, send -> send.txid !in toldUnseen || rest.guardBeside(line, send, own = fingerprint) }
                 if (notKnown == null || guard.txid in foundTxs) return@synchronized f.keep(left)
                 if (notKnown.posts != postsOf(guard) || !guard.chain.containsAll(held.chain)) return@synchronized false
-                f.keep(left.remembering(fingerprint, guard, notKnown.atSeconds))
+                f.keep(left.counting(notKnown.atSeconds).remembering(fingerprint, guard, notKnown.atSeconds))
             }
         }
     }
@@ -322,7 +346,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val f = file ?: return@synchronized false
         if (guard.txid in foundTxs) return@synchronized true
         if (notKnown.posts != postsOf(guard)) return@synchronized false
-        f.keep((f.guards() ?: Guards(cleared = emptySet())).remembering(fingerprint, guard, notKnown.atSeconds))
+        f.keep((f.guards() ?: Guards(cleared = emptySet())).counting(notKnown.atSeconds).remembering(fingerprint, guard, notKnown.atSeconds))
     }
 
     /**
@@ -382,14 +406,18 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
      * bump said so, or its form lost it to a read. A read that judged the guard before that can end much later, when the form may hold a new
      * payment to the same recipient. A refusal and the user's clear forget nothing, because nobody was told that it is out and a read may still
      * find it. Every chain that shares a transaction with it goes too, because no two of their transactions can both be out, and so do those the
-     * file remembers ([unseen]), whichever line they are on. The file keeps those while the wallet's line holds the guard of another payment,
-     * because that one posted again beside them pays twice, told or not ([unseenBeside]), and [settle] drops them with it.
+     * file remembers ([unseen]), whichever line they are on. The file keeps one while the guard of another payment stands that would go out
+     * beside it ([Guards.guardBeside]), because that one posted again pays twice, told or not ([unseenBeside]), and [settle] drops it with that
+     * guard. No new payment stops for one kept so ([stopsNext]).
      */
     fun answered(fingerprint: String, send: UnconfirmedSend): Unit = synchronized(guardLock) {
         val guards = file?.guards()
-        val held = guards?.lines?.get(fingerprint) as? UnconfirmedSend
-        val left = guards?.takeIf { held == null || held.sharesWith(send) }?.keepingUnseen { !it.sharesWith(send) }
+        val left = guards?.keepingUnseen { line, cleared -> !cleared.sharesWith(send) || guards.guardBeside(line, cleared, own = fingerprint) }
         if (left != null && left != guards) file.keep(left)
+        for (kept in left?.unseen.orEmpty().values.flatten()) if (kept.sharesWith(send)) {
+            keepFound(kept, foundTxs[send.txid]?.txid ?: send.txid)
+            toldUnseen += kept.txid
+        }
         val post = posts[fingerprint] ?: return@synchronized
         val gone = post.guards.filter { it.sharesWith(send) }
         posts[fingerprint] = post.copy(posted = post.posted - gone.flatMap { it.chain }.toSet(), guards = post.guards - gone.toSet())
@@ -485,7 +513,7 @@ private val inFlight = mutableListOf<String>()
 /** By txid, how often this process began to post it. */
 private val begun = mutableMapOf<String, Int>()
 
-/** How long the file remembers a payment the user cleared: as long as Bitcoin Core keeps an unconfirmed transaction, 336 hours. */
+/** How long a payment the user cleared stops a new one: as long as Bitcoin Core keeps an unconfirmed transaction, 336 hours. */
 private const val UNSEEN_SECONDS = 14 * 24 * 3600L
 
 private val FINGERPRINT = Regex("[0-9a-f]{8}")
@@ -505,19 +533,24 @@ private const val EVERY_WALLET = "*"
 private data class Guards(val lines: Map<String, Unsettled> = emptyMap(), val cleared: Set<String>? = null, val unseen: Map<String, List<UnconfirmedSend>> = emptyMap()) {
     fun of(fingerprint: String): Unsettled? = lines[fingerprint] ?: DamagedGuard.takeIf { cleared != null && fingerprint !in cleared }
 
-    fun keepingUnseen(keep: (UnconfirmedSend) -> Boolean): Guards =
-        copy(unseen = unseen.mapValues { (_, sends) -> sends.filter(keep) }.filterValues { it.isNotEmpty() })
+    fun keepingUnseen(keep: (line: String, send: UnconfirmedSend) -> Boolean): Guards =
+        copy(unseen = unseen.mapValues { (line, sends) -> sends.filter { keep(line, it) } }.filterValues { it.isNotEmpty() })
 
-    /** These guards without the cleared payments that count no more at [nowSeconds]. A clock that went back keeps them. */
-    fun counting(nowSeconds: Long): Guards = keepingUnseen { nowSeconds - it.sinceSeconds <= UNSEEN_SECONDS }
+    /**
+     * Whether the guard of another payment stands whose bytes would go out beside [send], a cleared payment on [line], if they went again. On
+     * [own], the line of one wallet, only that wallet's guard would. Any other line may be a whole key's ([OneKeyGuard]), and the file does not
+     * say which guards are of the wallets of that key, so there every guard counts.
+     */
+    fun guardBeside(line: String, send: UnconfirmedSend, own: String? = null): Boolean =
+        (if (line == own) listOf(lines[line]) else lines.values).any { it is UnconfirmedSend && !it.sharesWith(send) }
 
     /**
      * These guards with the chain of [send], cleared at [nowSeconds], remembered for [fingerprint], in place of those whose every transaction it
      * names. It counts from the clear, because each repost before that began the 14 days of a node again.
      */
-    fun remembering(fingerprint: String, send: UnconfirmedSend, nowSeconds: Long): Guards = counting(nowSeconds).run {
+    fun remembering(fingerprint: String, send: UnconfirmedSend, nowSeconds: Long): Guards {
         val others = unseen[fingerprint].orEmpty().filterNot { send.chain.containsAll(it.chain) }
-        copy(unseen = unseen + (fingerprint to others + send.copy(hex = null, sinceSeconds = maxOf(send.sinceSeconds, nowSeconds))))
+        return copy(unseen = unseen + (fingerprint to others + send.copy(hex = null, sinceSeconds = maxOf(send.sinceSeconds, nowSeconds))))
     }
 }
 
@@ -526,10 +559,6 @@ private fun PlainFile.guards(): Guards? = read()?.let(::decode)
 
 /** Writes [guards] as the whole file, or deletes it when it would say nothing. */
 private fun PlainFile.keep(guards: Guards): Boolean = if (guards == Guards()) delete() else write(encode(guards))
-
-/** Writes [guards] with [send] as the line of [fingerprint], less the cleared payments that count no more. False when the file cannot hold it or the write failed. */
-private fun PlainFile.add(guards: Guards, fingerprint: String, send: UnconfirmedSend): Boolean =
-    FINGERPRINT.matches(fingerprint) && send.writable() && write(encode(guards.counting(send.sinceSeconds).copy(lines = guards.lines + (fingerprint to send))))
 
 /**
  * Whether [encode] writes this guard so that [decode] reads it back the same. That needs the txid's shape, bytes that are its own
