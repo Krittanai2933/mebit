@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.Copier
+import com.mebit.app.data.CLEAR_LINK
 import com.mebit.app.data.ClearAnswer
 import com.mebit.app.data.DamagedGuard
 import com.mebit.app.data.EARLIER_NOT_ASKED
@@ -259,7 +260,7 @@ internal class ClearConfirm(
     val named: String?,
     val tag: String,
     val warning: String,
-    val link: String = "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้",
+    val link: String = CLEAR_LINK,
     val confirm: String = "ยืนยันส่งใหม่",
     val failed: String = "ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง",
 )
