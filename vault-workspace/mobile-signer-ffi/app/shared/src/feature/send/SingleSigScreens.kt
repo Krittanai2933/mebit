@@ -142,6 +142,9 @@ fun S5ReviewSignScreen(
             attempt.end(paid = out != null)
         }
     }
+
+    // A post that left a guard has not failed. Its outcome is unknown, which the guard says while it stands, and once the user clears it no line of that post is left.
+    suspend fun post(): PostedPayment? = wallet.post(draft).also { failed = it == null && wallet.unconfirmedSend == null }
     SlipOnceFound(wallet, draft, running = attempt.running || repost.running, signedHere = repost::signed, open = onSigned)
     ReviewPage(
         tag = "screen_send/s5",
@@ -172,7 +175,7 @@ fun S5ReviewSignScreen(
                             if (notSigned) return@attemptTo null
                             wallet.heldSend?.let { repost.keep(it.prepared) }
                             if (wallet.heldQuestion(quoted) != null) return@attemptTo null
-                            wallet.post(draft).also { failed = it == null }
+                            post()
                         }
                     }
                 },
@@ -189,9 +192,7 @@ fun S5ReviewSignScreen(
                 held,
                 why,
                 quote = quote,
-                onConfirm = {
-                    attemptTo { wallet.post(draft).also { failed = it == null } }
-                },
+                onConfirm = { attemptTo { post() } },
                 onCancel = {
                     wallet.dropHeldSend()
                     retries++

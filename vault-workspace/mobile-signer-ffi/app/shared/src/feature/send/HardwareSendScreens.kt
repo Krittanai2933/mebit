@@ -184,8 +184,9 @@ fun HardwareSignScreen(
                                 val out = wallet.post(draft)
                                 // The post of one that is out never ends here, so its slip opens once and not from [SlipOnceFound] too.
                                 if (out != null) onSent(out) else {
+                                    // As on Review 4.5, a post that left a guard has not failed, and the guard says that its outcome is unknown.
+                                    postFailed = wallet.unconfirmedSend == null
                                     posting = false
-                                    postFailed = true
                                 }
                             }
                         }
@@ -202,8 +203,8 @@ fun HardwareSignScreen(
             Spacer(modifier = Modifier.height(SIGN_BOTTOM_GAP))
         },
     ) {
-        if (postFailed) {
-            reviewIssue(refused = false, failed = true, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError, reposted = repost.running || repost.wentOut || draft.found != null)?.let {
+        if (posted != null && !posting) {
+            reviewIssue(refused = false, failed = postFailed, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError, reposted = repost.running || repost.wentOut || draft.found != null)?.let {
                 Spacer(modifier = Modifier.height(12.dp))
                 IssueBanner(it.title, it.message, it.tag)
             }
