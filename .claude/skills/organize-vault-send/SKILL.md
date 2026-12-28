@@ -90,7 +90,7 @@ Move the sync commit below only after you have read the covered functions at the
 
 | | |
 |---|---|
-| Sync commit | the commit that asks the nodes about cleared payments before the same bytes go again (the first line of `git log --reverse --format=%h -S repostAsked -- vault-workspace/mobile-signer-ffi/app/shared/src/data/VaultSend.kt`) |
+| Sync commit | the commit that remembers a cleared payment while another guard can go out beside it (the first line of `git log --reverse --format=%h -S 'earlierStops(network, guards, unseen)' -- vault-workspace/mobile-signer-ffi/app/shared/src/data/VaultSend.kt`) |
 | Spec | `vault-workspace/mobile-signer-ffi/app/shared/test/OrganizeVaultSendSpecTest.kt`, `broadcastRequiresDistinctVaultFingerprints` |
 | Draft | `VaultSend.kt`: `prepare`, `sign`, `signOnDevice`, `collect`, `begin`, `keep`, `broadcast`, `signedFingerprints`, `readyToBroadcast`, `needsKey` |
 | Call sites | `VaultSendScreens.kt`: 5.1 `cta_m1_review`, 5.2 `cta_m2_sign_<i>` per key the payment still needs (a phone key's opens Sign on iPhone), the review's `cta_m8_send`. `VaultPhoneSign.kt`: `SignOnPhoneScreen`, which runs `sign` when it opens and on ลองอีกครั้ง. `NavGraph.kt`: the Sign on iPhone route's `confirmSign` |
