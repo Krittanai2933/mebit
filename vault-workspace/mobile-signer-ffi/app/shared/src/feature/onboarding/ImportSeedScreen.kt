@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -94,6 +93,7 @@ import com.mebit.app.resources.ic_warning
 import com.mebit.app.ui.components.CoverableSheet
 import com.mebit.app.ui.components.MebitScreen
 import com.mebit.app.ui.components.PrimaryCta
+import com.mebit.app.ui.components.SheetColumn
 import com.mebit.app.ui.components.rememberFullSheetState
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbBorder
@@ -551,7 +551,7 @@ internal fun PassphraseSheet(
         containerColor = MbWhite,
         modifier = Modifier.testTag("sheet_passphrase"),
     ) {
-        Column(modifier = Modifier.hideWhen(guard).fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp).imePadding()) {
+        SheetColumn(Modifier.hideWhen(guard)) {
             Text("Passphrase", color = MbNavyInk, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(8.dp))
             Text(
@@ -657,7 +657,7 @@ internal fun FingerprintSheet(session: OnboardingSession, copy: FingerprintCopy,
         containerColor = MbWhite,
         modifier = Modifier.testTag("sheet_fingerprint"),
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
+        SheetColumn {
             Text(copy.title, color = MbNavyInk, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(14.dp))
             Column(

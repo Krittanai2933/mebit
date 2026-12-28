@@ -7,15 +7,23 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.platform.LocalPlatformWindowInsets
+import androidx.compose.ui.platform.PlatformInsets
+import androidx.compose.ui.platform.PlatformWindowInsets
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
@@ -33,8 +41,11 @@ import androidx.compose.ui.unit.dp
 import com.mebit.app.BiometricResult
 import com.mebit.app.Biometrics
 import com.mebit.app.Marker
+import com.mebit.app.CaptureClaim
+import com.mebit.app.CaptureGuard
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
+import com.mebit.app.StoreProbe
 import com.mebit.app.WriteResult
 import com.mebit.app.plainText
 import com.mebit.app.toNSData
@@ -55,6 +66,7 @@ import com.mebit.app.data.amountText
 import com.mebit.app.data.thousands
 import com.mebit.app.data.twoOfOneKey
 import com.mebit.app.feature.send.groupedLines
+import com.mebit.app.data.ANY_VERSION
 import com.mebit.app.data.CANCEL_TX
 import com.mebit.app.data.ClearAnswer
 import com.mebit.app.data.CreatedVault
@@ -75,6 +87,7 @@ import com.mebit.app.data.KeySigner
 import com.mebit.app.data.KeySourceLabel
 import com.mebit.app.data.KNOWS_NOTHING
 import com.mebit.app.data.KeyringStore
+import com.mebit.app.data.NameTarget
 import com.mebit.app.data.NodeSettings
 import com.mebit.app.data.OTHER_SIGNED_HEX
 import com.mebit.app.data.OTHER_SIGNED_TXID
@@ -136,10 +149,17 @@ import com.mebit.app.data.keySigners
 import com.mebit.app.data.listing
 import com.mebit.app.data.nextRun
 import com.mebit.app.data.unseenLine
+import com.mebit.app.data.v1Bytes
 import com.mebit.app.data.vaultGuardKey
 import com.mebit.app.feature.keys.HardwareWalletScreen
+import com.mebit.app.feature.keys.RenameSheet
 import com.mebit.app.feature.keys.VerifyKeyScreen
 import com.mebit.app.feature.onboarding.AddressTypeScreen
+import com.mebit.app.feature.onboarding.FingerprintSheet
+import com.mebit.app.feature.onboarding.ImportPassphraseCopy
+import com.mebit.app.feature.onboarding.PassphraseSheet
+import com.mebit.app.feature.onboarding.TestnetWordsCopy
+import com.mebit.app.feature.onboarding.UnlockScreen
 import com.mebit.app.feature.send.CollectSignaturesScreen
 import com.mebit.app.feature.send.HardwareReviewScreen
 import com.mebit.app.feature.send.HardwareSendScreen
@@ -416,9 +436,53 @@ class NavHostIosTest {
         private fun said(text: String): SemanticsNode = nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }
 
         /** Whether [tag]'s button is on the screen in its full height. */
-        fun wholeButton(tag: String): Boolean = node(tag).run { size.height == 54 && onScreen(this) }
+        fun wholeButton(tag: String): Boolean = whole(tag, 54)
 
-        private fun onScreen(node: SemanticsNode): Boolean = node.boundsInWindow.let { it.height >= node.size.height - 1 && it.top >= 0 && it.bottom <= height }
+        /** Whether [tag]'s element is [tall] and all of it is on the screen, clear of a [keyboard]. */
+        fun whole(tag: String, tall: Int, keyboard: Int = 0): Boolean = node(tag).run { size.height == tall && onScreen(this, keyboard) }
+
+        /** Whether all of [tag]'s element is on the screen, clear of a [keyboard]. */
+        fun clear(tag: String, keyboard: Int): Boolean = node(tag).run { size.height > 0 && onScreen(this, keyboard) }
+
+        private fun onScreen(node: SemanticsNode, keyboard: Int = 0): Boolean =
+            node.boundsInWindow.let { it.height >= node.size.height - 1 && it.top >= 0 && it.bottom <= height - keyboard }
+
+        /** The part of [sheet] that scrolls. */
+        private fun scrolls(sheet: String): SemanticsNode {
+            fun inside(n: SemanticsNode): SemanticsNode? = if (SemanticsProperties.VerticalScrollAxisRange in n.config) n else n.children.firstNotNullOfOrNull(::inside)
+            return assertNotNull(inside(node(sheet)), "$sheet has a part that scrolls")
+        }
+
+        private fun way(sheet: String) = scrolls(sheet).config[SemanticsProperties.VerticalScrollAxisRange]
+
+        /** How far down [sheet] is scrolled. */
+        fun scrolledIn(sheet: String): Float = way(sheet).value()
+
+        /** Flicks [sheet] up with a finger until it is at its end. */
+        suspend fun flickToEnd(sheet: String) {
+            var flicks = 0
+            while (way(sheet).run { value() < maxValue() }) {
+                assertTrue(flicks++ < 20, "$sheet never came to its end")
+                scrolls(sheet).boundsInWindow.run { finger(center, by = -height) }
+            }
+        }
+
+        /** Leaves [sheet] scrolled [down] from its top, or at its end where that is nearer, as a screen reader scrolls it: with no finger and no lift. */
+        suspend fun scrollDown(sheet: String, down: Float) {
+            val way = way(sheet).run { minOf(down, maxValue()) - value() }
+            assertNotNull(scrolls(sheet).config[SemanticsActions.ScrollBy].action).invoke(0f, way)
+            rest()
+        }
+
+        /** A finger that lands in the middle of [sheet]'s scroll, moves down by [by] in [ms] milliseconds and lifts. */
+        suspend fun flickBack(sheet: String, by: Float, ms: Int) = finger(scrolls(sheet).boundsInWindow.center, by, ms)
+
+        /** The colours in the part of [sheet] that scrolls, as it is drawn now. */
+        fun colours(sheet: String): Set<Color> {
+            val drawn = scene.render(frames.elapsedNow().inWholeNanoseconds).toComposeImageBitmap().toPixelMap()
+            val seen = scrolls(sheet).boundsInWindow
+            return (seen.top.toInt() + 1 until seen.bottom.toInt() - 1).flatMap { y -> (seen.left.toInt() until seen.right.toInt()).map { x -> drawn[x, y] } }.toSet()
+        }
 
         /** A finger that lands on [text], flicks down by [by], or up when that is negative, and lifts. */
         suspend fun swipe(text: String, by: Float) = finger(said(text).boundsInWindow.center, by)
@@ -445,11 +509,11 @@ class NavHostIosTest {
             }
         }
 
-        /** The events are 16 ms apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
-        private suspend fun finger(from: Offset, by: Float) {
+        /** The events are [ms] / 10 apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
+        private suspend fun finger(from: Offset, by: Float, ms: Int = 160) {
             val began = frames.elapsedNow().inWholeMilliseconds
             fun send(type: PointerEventType, step: Int) =
-                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + 16 * step, type = PointerType.Touch)
+                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + ms * step / 10, type = PointerType.Touch)
             send(PointerEventType.Press, 0)
             frame()
             for (step in 1..10) {
@@ -498,6 +562,9 @@ class NavHostIosTest {
 
         /** What the user typed in [tag]'s field, or what the app put there. */
         fun typed(tag: String): String = assertNotNull(node(tag).config.getOrNull(SemanticsProperties.EditableText), "$tag is a field").text
+
+        /** What [tag]'s field holds, without the dots that a masked one shows. */
+        fun held(tag: String): String = assertNotNull(node(tag).config.getOrNull(SemanticsProperties.InputText), "$tag is a field").text
 
         /** What a screen reader reads for [tag]'s element: its own texts and its merged children's. */
         fun spoken(tag: String): List<String> =
@@ -5020,6 +5087,7 @@ class NavHostIosTest {
         assertEquals(SaveState.Saved, phone.wallets.at(Place.FIRST).session.saved, "the key is on the phone already")
         assertFalse("eyebrow" in screen.tags(), "an import counts no steps")
         assertFalse("back" in screen.tags(), "Back would leave a saved key behind and every later create or import refused, but App Lock shows ${screen.tags()}")
+        screen.close()
     }
 
     @Test
@@ -5781,6 +5849,248 @@ class NavHostIosTest {
 
     private data class Flick(val case: String, val width: Int, val height: Int, val fontScale: Float, val by: Float)
 
+    /** The keyboard as the system reports it to every window. It covers the lowest [height] of the screen. */
+    @OptIn(InternalComposeUiApi::class)
+    private class Keyboard : PlatformWindowInsets {
+        var height by mutableStateOf(0)
+        override val ime: PlatformInsets = PlatformInsets(getBottom = { height })
+    }
+
+    /**
+     * A sheet whose [buttons], each with the height it is drawn at, come after its text. [press] is the one that answers and [answer] what the
+     * page then hears, [closed] what it hears when the sheet is swiped away, and [opener] the page's button that opens it.
+     */
+    private class LongSheet(
+        val tag: String,
+        val title: String,
+        val buttons: Map<String, Int>,
+        val press: String,
+        val answer: String,
+        val closed: String?,
+        val heard: List<String>,
+        val field: String? = null,
+        val opener: String? = null,
+        val content: @Composable () -> Unit,
+    )
+
+    /** The page of an unlock that found a newer mebit's wallet, whose Forget has the longest words. */
+    private fun forgetSheet(): LongSheet {
+        val shelf = FakeShelf().apply {
+            places.getValue(Place.FIRST).run {
+                probe = StoreProbe.Present
+                read = ReadResult.Bytes(v1Bytes(version = 2), ANY_VERSION)
+            }
+        }
+        val gate = WalletGateState(Phone(shelf).wallets)
+        val heard = mutableListOf<String>()
+        val buttons = mapOf("cta_forget_confirm" to 54, "cta_forget_cancel" to 40)
+        return LongSheet("dialog_forget", "ลบกระเป๋าทั้งหมดออกจากเครื่องนี้ไหม", buttons, "cta_forget_confirm", "erased", closed = null, heard, opener = "cta_unlock_forget") {
+            UnlockScreen(gate)
+            LaunchedEffect(gate.boot) { if (gate.boot == Boot.Onboarding) heard += "erased" }
+        }
+    }
+
+    /** [sheet] over an empty page, which takes it away at its first answer. */
+    private fun sheetAlone(
+        tag: String,
+        title: String,
+        buttons: Map<String, Int>,
+        press: String,
+        answer: String,
+        closed: String,
+        field: String? = null,
+        sheet: @Composable (hears: (String) -> Unit) -> Unit,
+    ): LongSheet {
+        val heard = mutableStateListOf<String>()
+        return LongSheet(tag, title, buttons, press, answer, closed, heard, field) { if (heard.isEmpty()) sheet { heard += it } }
+    }
+
+    private fun fingerprintSheet(): LongSheet {
+        val session = OnboardingSession()
+        val buttons = mapOf("cta_fingerprint_ok" to 54, "cta_fingerprint_reject" to 40)
+        return sheetAlone("sheet_fingerprint", TestnetWordsCopy.title, buttons, "cta_fingerprint_ok", "ok", closed = "reject") { hears ->
+            FingerprintSheet(session, TestnetWordsCopy, onConfirm = { hears("ok") }, onReject = { hears("reject") })
+        }
+    }
+
+    private fun passphraseSheet(guard: () -> CaptureGuard = { SHOWN }): LongSheet {
+        val buttons = mapOf("cta_passphrase_use" to 54, "cta_passphrase_none" to 40)
+        return sheetAlone("sheet_passphrase", "Passphrase", buttons, "cta_passphrase_use", "use $TYPED", closed = "closed", field = "seed_passphrase_field") { hears ->
+            PassphraseSheet("", ImportPassphraseCopy, guard(), onUse = { hears("use $it") }, onNone = { hears("none") }, onDismiss = { hears("closed") })
+        }
+    }
+
+    private fun renameSheet(): LongSheet {
+        val buttons = mapOf("cta_rename_cancel" to 54, "cta_rename_save" to 54)
+        return sheetAlone("sheet_rename", "เปลี่ยนชื่อ Wallet", buttons, "cta_rename_save", "save $TYPED", closed = "closed", field = "rename_field") { hears ->
+            RenameSheet(NameTarget.SingleSig("sig_1"), "Wallet 1", onSave = { hears("save $it").run { null } }, onDismiss = { hears("closed") })
+        }
+    }
+
+    private fun longSheets(): List<LongSheet> = listOf(forgetSheet(), fingerprintSheet(), passphraseSheet(), renameSheet())
+
+    /** [sheet] open and at rest on a page of [width] x [height] at [fontScale], in the app's own font, over a [keyboard] that is down until a test raises it. */
+    @OptIn(InternalComposeUiApi::class)
+    private suspend fun open(sheet: LongSheet, width: Int, height: Int, fontScale: Float, keyboard: Keyboard = Keyboard()): Screen =
+        Screen(height = height, width = width, fontScale = fontScale) {
+            CompositionLocalProvider(LocalPlatformWindowInsets provides keyboard) { MebitTheme { sheet.content() } }
+        }.apply {
+            sheet.opener?.let { tap(it) }
+            until(sheet.press)
+            rest()
+        }
+
+    /** The user taps [sheet]'s field, the [keyboard] comes up by [height], and they type. */
+    private suspend fun Screen.typeIn(sheet: LongSheet, keyboard: Keyboard, height: Int) {
+        val field = sheet.field ?: return
+        focus(field)
+        keyboard.height = height
+        rest()
+        type(field, TYPED)
+        rest()
+    }
+
+    // The largest text on the largest display size, with the keyboard up where the sheet has a field. The buttons come after the text, so a sheet that cannot scroll has none.
+    @Test
+    fun aSheetTallerThanItsRoomScrollsToItsButtonsAndItsAnswerWorks(): Unit = runBlocking {
+        for (sheet in longSheets()) {
+            val keyboard = Keyboard()
+            open(sheet, width = 320, height = 497, fontScale = 2f, keyboard).run {
+                typeIn(sheet, keyboard, height = 260)
+                assertFalse(sheet.buttons.all { (tag, tall) -> whole(tag, tall, keyboard.height) }, "${sheet.tag} is taller than its room")
+                flickToEnd(sheet.tag)
+                for ((tag, tall) in sheet.buttons) assertTrue(whole(tag, tall, keyboard.height), tag)
+                press(sheet.press)
+                settle()
+                assertFalse(sheet.tag in tags(), "${sheet.press} closed the sheet")
+                close()
+            }
+            assertEquals(sheet.answer, sheet.heard.firstOrNull(), sheet.press)
+        }
+    }
+
+    // The sheet's room ends at the keyboard, not under it, or a field below that line stays hidden while the user types.
+    @Test
+    fun theKeyboardLeavesASheetsFieldInViewAndTypingMovesNothing(): Unit = runBlocking {
+        for (sheet in longSheets()) {
+            val field = sheet.field ?: continue
+            val keyboard = Keyboard()
+            open(sheet, width = 360, height = 568, fontScale = 2f, keyboard).run {
+                focus(field)
+                keyboard.height = 260
+                rest()
+                assertTrue(clear(field, keyboard.height), "$field is above the keyboard")
+                val before = top(sheet.tag) to scrolledIn(sheet.tag)
+                for (text in listOf("a", TYPED)) {
+                    type(field, text)
+                    rest()
+                    assertEquals(before, top(sheet.tag) to scrolledIn(sheet.tag), "${sheet.tag} after $text")
+                }
+                close()
+            }
+        }
+    }
+
+    // A sheet that fits closes on a gentle flick. One that is taller than the page scrolls, and closes on a quick one.
+    @Test
+    fun aSwipeDownOnALongSheetsTitleClosesItAndAnswersNothingElse(): Unit = runBlocking {
+        for (flick in listOf(
+            Flick("the sheet fits, 30 dp", 360, 568, 1f, by = 30f),
+            Flick("the sheet is taller than the page, at its top", 320, 497, 2f, by = 200f),
+        )) for (sheet in longSheets()) {
+            open(sheet, flick.width, flick.height, flick.fontScale).run {
+                // As for a confirm sheet, this host now and then sees no speed at the lift.
+                repeat(5) { if (sheet.tag in tags()) swipe(sheet.title, flick.by) }
+                assertFalse(sheet.tag in tags(), "${sheet.tag}: ${flick.case}")
+                close()
+            }
+            assertEquals(listOfNotNull(sheet.closed), sheet.heard.toList(), "${sheet.tag}: ${flick.case}")
+        }
+    }
+
+    // A finger that scrolls back up goes on past the top. It means to scroll, so it closes nothing. A pull that closes a sheet starts at the top.
+    @Test
+    fun aFlickBackUpALongSheetKeepsItOpenWithWhatWasTypedAndAPullFromItsTopClosesIt(): Unit = runBlocking {
+        val closed = mutableListOf<String>()
+        for (sheet in longSheets()) {
+            val keyboard = Keyboard()
+            open(sheet, width = 320, height = 497, fontScale = 2f, keyboard).run {
+                typeIn(sheet, keyboard, height = 260)
+                for ((by, ms) in BACK_UP) {
+                    scrollDown(sheet.tag, 100f)
+                    assertTrue(scrolledIn(sheet.tag) >= 50f, "${sheet.tag} is scrolled down")
+                    flickBack(sheet.tag, by, ms)
+                    if (sheet.tag !in tags()) {
+                        closed += "${sheet.tag} by $by dp in $ms ms"
+                        break
+                    }
+                    sheet.field?.let { assertEquals(TYPED, held(it), "${sheet.tag} by $by dp in $ms ms") }
+                }
+                if (sheet.tag in tags()) {
+                    scrollDown(sheet.tag, 0f)
+                    // As for a confirm sheet, this host now and then sees no speed at the lift.
+                    repeat(5) { if (sheet.tag in tags()) swipe(sheet.title, by = 200f) }
+                    assertFalse(sheet.tag in tags(), "a pull from the top closes ${sheet.tag}")
+                }
+                close()
+            }
+            assertEquals(listOfNotNull(sheet.closed), sheet.heard.toList(), "${sheet.tag} answers nothing but its close")
+        }
+        assertEquals(emptyList(), closed, "a flick back up closed the sheet")
+    }
+
+    // A new or an imported key whose passphrase went with the sheet is another key, and only the row's empty circle says so.
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun aPassphraseTypedOnASmallPhoneOutlivesAFlickBackUpItsSheetInCreateAndInImport(): Unit = runBlocking {
+        for (way in listOf(listOf("cta_create", "cta_phone", "cta_backup", "seed_passphrase"), listOf("cta_import", "seed_passphrase"))) {
+            val phone = Phone()
+            val keyboard = Keyboard()
+            Screen(height = 640, width = 360) {
+                CompositionLocalProvider(LocalPlatformWindowInsets provides keyboard) {
+                    MebitTheme { MebitNavHost(phone.wallets, Stop(MovieRoute.Welcome, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = OwnerCheck()) }
+                }
+            }.run {
+                for (tag in way) tap(tag)
+                focus("seed_passphrase_field")
+                keyboard.height = 300
+                rest()
+                type("seed_passphrase_field", TYPED)
+                flickToEnd("sheet_passphrase")
+                assertTrue(scrolledIn("sheet_passphrase") >= 50f, "the buttons are a scroll away, ${way.first()}")
+                flickBack("sheet_passphrase", by = 150f, ms = 100)
+                assertTrue("sheet_passphrase" in tags(), "the flick back closed the sheet and what was typed went with it, ${way.first()}")
+                assertEquals(TYPED, held("seed_passphrase_field"))
+                flickToEnd("sheet_passphrase")
+                press("cta_passphrase_use")
+                until("seed_passphrase_edit")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aPassphraseSheetDrawsNothingWhileTheScreenIsCapturedScrolledOrNot(): Unit = runBlocking {
+        var guard by mutableStateOf(SHOWN)
+        val sheet = passphraseSheet { guard }
+        val keyboard = Keyboard()
+        open(sheet, width = 360, height = 568, fontScale = 2f, keyboard).run {
+            typeIn(sheet, keyboard, height = 260)
+            assertTrue(colours(sheet.tag).size > 1, "the words show")
+            guard = CaptureGuard(CaptureClaim.HidesWhileRecording, hidden = true, screenshotTaken = false)
+            settle()
+            assertEquals(1, colours(sheet.tag).size, "captured")
+            flickToEnd(sheet.tag)
+            assertEquals(1, colours(sheet.tag).size, "captured, at the end of the scroll")
+            guard = SHOWN
+            settle()
+            assertTrue(colours(sheet.tag).size > 1, "the buttons show after the capture")
+            press(sheet.press)
+            close()
+        }
+        assertEquals(listOf(sheet.answer), sheet.heard.toList(), "what was typed is kept")
+    }
+
     /** Two keys of other phones, real ones, because this host reads them with the real core. */
     private fun otherPhones(): List<SavedKey> = (1..2).map { n ->
         val key = generateSoftwareMultisigKey("", KeyNetwork.TEST, n.toUInt())
@@ -5792,7 +6102,7 @@ private val JADE = SavedKey("key_1_aaaa0001", "Jade", "aaaa0001", "tpub-jade", "
 
 /** The app's drawables and fonts read from `shared/composeResources`, because the build puts none beside a test executable. */
 @OptIn(ExperimentalResourceApi::class, ExperimentalForeignApi::class)
-private object SourceResources : ResourceReader {
+internal object SourceResources : ResourceReader {
     private val folder: String = generateSequence(NSBundle.mainBundle.bundlePath) { it.substringBeforeLast('/', "").ifEmpty { null } }
         .map { "$it/shared/composeResources" }
         .first { NSFileManager.defaultManager.fileExistsAtPath(it) }
@@ -5886,6 +6196,13 @@ private val KEPT_WALLETS = listOf(
         "c67679fb73ffd6b1c96c7ec60d13c95617f7a033397a0438f09cfae7877a35d6",
     ),
 )
+
+/** Flicks back up a sheet that is scrolled down by 100, in dp and ms: two that go on past the top, and one that lifts before it and leaves the rest to its speed. */
+private val BACK_UP = listOf(200f to 80, 200f to 160, 60f to 40)
+
+/** What a test types in a sheet's field, and a screen that nothing captures. */
+private const val TYPED = "abcd"
+private val SHOWN = CaptureGuard(CaptureClaim.HidesWhileRecording, hidden = false, screenshotTaken = false)
 
 private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
 
