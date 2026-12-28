@@ -17,7 +17,8 @@ import kotlin.test.fail
  * [World] is the truth, kept apart from the app: what each payment signed, what the nodes have, and what the user was told and when. No two
  * payments share a coin, so nothing but the app keeps two of them from both confirming. After every step:
  * - No bytes that pay a recipient leave the phone while an earlier payment is on the nodes, unless the user was told of that one before they began the
- *   payment those bytes are of. Nor while an earlier one was cleared and no node can say.
+ *   payment those bytes are of. Nor while an earlier one was cleared and no node can say. A clear counts for 14 days of the phone's clock. The
+ *   next payment that takes its guard after them, or the next clear, may drop it, and that lets out no payment that took its guard before.
  * - Bytes leave only with their guard on the phone.
  *
  * At the end of every order the nodes answer and blocks come, and the user must get out by what the pages offer: the read, the clear, and a new payment.
@@ -44,17 +45,24 @@ class NoOrderPaysTwiceTest {
 
         /** The nodes stop answering questions, or answer again. A block takes everything the nodes have. */
         Silence, Block,
+
+        /** More than 14 days pass, or the phone's clock jumps as far ahead and at the next such step comes back. */
+        Weeks, ClockJumps,
     }
 
     private class Tx(val signed: SignedTx, val pays: Boolean)
 
     /**
      * One payment the user began at [begun], with every transaction signed for it, of which one can be out. [left] are those whose bytes left the
-     * phone. One that was held back is a payment too, because a several-key wallet keeps its signatures and its review can post it later.
+     * phone. One that was held back is a payment too, because a several-key wallet keeps its signatures and its review can post it later. [cleared] is
+     * when it was, by the phone's clock, and [forgotAt] is the step at which the phone could first drop it. [guardedAt] is the one at which its guard
+     * went to the phone.
      */
     private class Payment(val txs: MutableList<Tx>, val begun: Int) {
         var toldAt: Int? = null
-        var cleared = false
+        var cleared: Long? = null
+        var forgotAt: Int? = null
+        var guardedAt: Int? = null
         val left = mutableSetOf<String>()
     }
 
@@ -67,6 +75,8 @@ class NoOrderPaysTwiceTest {
         private val silent = atomic(false)
         private var time = 0
         private var made = 0x40
+        private var clock = 1_000L
+        private var jumped = 0L
         var posts = 0
             private set
         var stops = 0
@@ -84,10 +94,19 @@ class NoOrderPaysTwiceTest {
             pays(FIRST_PAYEE, PAID_SATS, arrives = false)
             clears()
             pays(FIRST_PAYEE, PAID_SATS, arrives = false)
-            check(guard != null && payments.size == 2 && payments[0].cleared)
+            check(guard != null && payments.size == 2 && payments[0].cleared != null)
+        }
+
+        /** The phone writes its file with no guard of an earlier payment in it, so it may drop the clears that are too old. */
+        private fun dropsOld() = payments.forEach { if (it.forgotAt == null && clock - (it.cleared ?: clock) > TWO_WEEKS) it.forgotAt = time }
+
+        private fun passes(seconds: Long) {
+            clock += seconds
+            wallets.forEach { it.clock = clock }
         }
 
         private fun meets() = wallets.forEach { each ->
+            each.clock = clock
             each.knows = { txid ->
                 check(!silent.value) { "no connection" }
                 if (txid !in onNodes.value) TxSeen.NOT_KNOWN else if (txid in inBlock) TxSeen.IN_BLOCK else TxSeen.UNCONFIRMED
@@ -134,14 +153,21 @@ class NoOrderPaysTwiceTest {
             posts++
             val payment = of(txid)
             payment.left += txid
+            val guardedAt = payment.guardedAt ?: time.also {
+                payment.guardedAt = it
+                // The user pays it again, and its last clear with that counts no more.
+                payment.cleared = null
+                payment.forgotAt = null
+                dropsOld()
+            }
             val held = wallet.file.guardOf(wallet.guardKey) as? UnconfirmedSend
             if (held?.txid != txid) wrong("$txid leaves with the guard of ${held?.txid}")
             if (!payment.txs.first { it.signed.txid == txid }.pays) return
             for (earlier in payments) {
-                if (earlier === payment || (earlier.toldAt ?: Int.MAX_VALUE) < payment.begun) continue
+                if (earlier === payment || (earlier.toldAt ?: Int.MAX_VALUE) < payment.begun || (earlier.forgotAt ?: Int.MAX_VALUE) <= guardedAt) continue
                 val out = earlier.txs.find { it.signed.txid in onNodes.value }
                 if (out != null) wrong("paid twice: ${name(payment)} leaves beside ${name(earlier)}, which is out and was told at ${earlier.toldAt}")
-                if (earlier.cleared && silent.value) wrong("${name(payment)} leaves while no node can say of ${name(earlier)}")
+                if (earlier.cleared != null && silent.value) wrong("${name(payment)} leaves while no node can say of ${name(earlier)}")
             }
         }
 
@@ -199,7 +225,7 @@ class NoOrderPaysTwiceTest {
         private fun newerThan(held: UnconfirmedSend): Boolean {
             val now = guard ?: return false
             val (old, new) = of(held.txid) to of(now.txid)
-            return held.txid in now.replaces || new.begun > old.begun && (old.cleared || old.toldAt != null)
+            return held.txid in now.replaces || new.begun > old.begun && (old.cleared != null || old.toldAt != null)
         }
 
         private fun clears(): ClearAnswer? {
@@ -207,7 +233,16 @@ class NoOrderPaysTwiceTest {
             val end = wallet.clearGuard()
             when (end) {
                 is ClearAnswer.Out -> told(end.txid)
-                ClearAnswer.Cleared -> if (guard == null) of(held.txid).cleared = true else if (!newerThan(held)) wrong("cleared, and the guard of ${guard?.txid} stands")
+                ClearAnswer.Cleared -> if (guard == null) {
+                    of(held.txid).run {
+                        cleared = maxOf(clock, held.sinceSeconds)
+                        forgotAt = null
+                        guardedAt = null
+                    }
+                    dropsOld()
+                } else if (!newerThan(held)) {
+                    wrong("cleared, and the guard of ${guard?.txid} stands")
+                }
                 is ClearAnswer.Waits, ClearAnswer.NotAsked -> Unit
                 ClearAnswer.NotSaved -> wrong("the phone writes, and the clear says it did not")
             }
@@ -269,6 +304,11 @@ class NoOrderPaysTwiceTest {
                     if (inBlock.containsAll(onNodes.value)) return false
                     inBlock += onNodes.value
                 }
+                Step.Weeks -> passes(TWO_WEEKS + 1)
+                Step.ClockJumps -> {
+                    jumped = if (jumped == 0L) 2 * TWO_WEEKS else 0L
+                    passes(if (jumped > 0L) jumped else -2 * TWO_WEEKS)
+                }
             }
             return true
         }
@@ -276,7 +316,7 @@ class NoOrderPaysTwiceTest {
         /** The nodes answer and time passes. Only what the pages offer may be used, and a new payment has to go in the end. */
         fun getsOut() {
             silent.value = false
-            wallets.forEach { it.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS }
+            passes(UNCONFIRMED_CLEAR_OFFER_SECONDS)
             repeat(TRIES) {
                 time++
                 val held = guard
@@ -356,5 +396,6 @@ class NoOrderPaysTwiceTest {
         const val KINDS = 5
         const val SEEDS = 150
         const val TRIES = 25
+        const val TWO_WEEKS = 14 * 24 * 3600L
     }
 }
