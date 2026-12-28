@@ -177,7 +177,7 @@ internal fun ClearExit(pending: Unsettled, onAsking: (Boolean) -> Unit = {}, cle
         text.named?.let { Text(it, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag)) }
         text.txids.forEachIndexed { i, txid ->
             if (i > 0) Spacer(modifier = Modifier.height(12.dp))
-            TxidToCopy("txid", txid, "${text.tag}_$i", copier)
+            TxidToCopy("txid", txid, "${text.tag}_$i", copier, which = "txid ${i + 1} จาก ${text.txids.size}".takeIf { text.txids.size > 1 })
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
@@ -525,14 +525,14 @@ private fun OutNote(line: String, txid: String, tag: String) {
 
 /**
  * [words], a chip that copies [txid] at their right, and the whole txid under them, for the user to find in an explorer. Lines that share
- * a [copier] say คัดลอกแล้ว one at a time.
+ * a [copier] say คัดลอกแล้ว one at a time. Where several stand in one card, [which] tells a screen reader their chips apart ([CopyChip]).
  */
 @Composable
-internal fun TxidToCopy(words: String, txid: String, tag: String, copier: Copier = rememberCopier()) {
+internal fun TxidToCopy(words: String, txid: String, tag: String, copier: Copier = rememberCopier(), which: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(words, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.weight(1f).testTag(tag))
         Spacer(modifier = Modifier.width(12.dp))
-        CopyChip(copier.copied == txid, "cta_copy_$tag") { copier.copy(txid) }
+        CopyChip(copier.copied == txid, "cta_copy_$tag", which) { copier.copy(txid) }
     }
     Spacer(modifier = Modifier.height(6.dp))
     WholeTxid(txid, "${tag}_full")
