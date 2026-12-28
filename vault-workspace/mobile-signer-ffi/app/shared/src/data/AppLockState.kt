@@ -11,9 +11,9 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /**
- * When the app asks for the owner again: after it has been in the background for more than a minute, and before money leaves. App Lock
- * has no off. In memory only: a cold start begins at the wallet gate, which asks for the owner itself when a wallet is saved, and this
- * lock starts unlocked with the nav host that owns it.
+ * When the app asks for the owner again: after it has been in the background for more than a minute, before a key on this phone signs a
+ * payment, and before any payment is posted again. App Lock has no off. In memory only: a cold start begins at the wallet gate, which asks
+ * for the owner itself when a wallet is saved, and this lock starts unlocked with the nav host that owns it.
  */
 class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
     var locked: Boolean by mutableStateOf(false)
@@ -37,8 +37,8 @@ class AppLockState(internal val clock: TimeSource = SleepCountingTime) {
     }
 
     /**
-     * Asks for the owner before money leaves, every time: no setting and nothing the phone stored skips it. The check of a phone whose
-     * own lock is gone answers Unavailable, so it signs nothing. Fails closed, so anything but a match refuses.
+     * Asks for the owner before a payment is signed here or posted again, every time: no setting and nothing the phone stored skips it. The
+     * check of a phone whose own lock is gone answers Unavailable, so it signs nothing. Fails closed, so anything but a match refuses.
      */
     suspend fun confirm(biometrics: Biometrics, reason: String): Boolean =
         biometrics.authenticate(reason, allowPasscode = true) == BiometricResult.Success

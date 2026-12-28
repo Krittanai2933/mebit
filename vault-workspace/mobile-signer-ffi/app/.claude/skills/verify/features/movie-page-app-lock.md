@@ -1,6 +1,6 @@
 # Movie Page app lock
 
-App Lock is on for every phone and has no off. The App Lock step ends first setup, and from then on the app asks for Face ID again after more than a minute in the background, and before a phone key signs a payment, posts one again, bumps its fee or cancels it. A phone that holds only a Jade or Safe 7 key or wallet never sees the step and locks after a minute too. The text button uses the phone's own passcode instead.
+App Lock is on for every phone and has no off. The App Lock step ends first setup, and from then on the app asks for Face ID again after more than a minute in the background, before a phone key signs a payment, a fee bump or a cancel, and before any payment is posted again, one that only a device signed too. A phone that holds only a Jade or Safe 7 key or wallet never sees the step and locks after a minute too. The text button uses the phone's own passcode instead.
 
 ## Sub-features
 
@@ -41,7 +41,7 @@ Preconditions:
 
 - `ios-stop` removes the app from the phone and the developer trust goes with it. `VERIFY_IOS_KEEP_APP=1` keeps it.
 - Android asks through the system prompt with a strong biometric or the screen lock, whatever the button says. A biometric-only sheet would need a cancel button and leaves a PIN-only phone nothing to answer with. Five wrong PINs come back as a cancel, so the unlock screen never asks again by itself. The screen still says Face ID on Android.
-- Hardware wallets (`WalletLink.signWalletPsbt`) confirm on their own screen, so a signature of theirs asks no owner on the phone.
+- Hardware wallets (`WalletLink.signWalletPsbt`) confirm on their own screen, so neither a signature of theirs nor the first post after it asks the owner on the phone. A post again of a payment of unknown outcome does.
 - The 60-second lock is in memory and starts unlocked. A cold start with a saved key or wallet opens the unlock screen first, see [wallet restart](./wallet-restart.md). Android does the same.
 - Leaving the app with `simctl launch` of another app leaves a "‹ Settings" breadcrumb in the status bar. That is the simulator, not the app.
 - `devicectl device capture screenshot` shows the whole screen, system sheets included, and does not wake the app. It is the only safe way to look while a sheet is up.

@@ -288,8 +288,9 @@ internal data class ReviewIssue(val title: String, val message: String, val tag:
 }
 
 /**
- * One signing attempt at a time on Review. A tap while one runs, or after one paid, starts nothing, so a double tap
- * cannot pay twice. A refusal or a failed broadcast frees the button for another try.
+ * One attempt at a time on Review, to sign and post, or on a several-key wallet's review to post. It runs through the owner's question too. A
+ * tap while one runs, or after one paid, starts nothing, so a double tap asks once and cannot pay twice. A refusal or a failed broadcast frees
+ * the button for another try.
  */
 internal class SignAttempt {
     var running by mutableStateOf(false)

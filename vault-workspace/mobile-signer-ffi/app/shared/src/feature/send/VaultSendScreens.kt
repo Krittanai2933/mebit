@@ -250,18 +250,19 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
             offered = send.clearOffered()
         }
     }
-    var outcome by remember(pending) { mutableStateOf<Repost?>(null) }
+    // Set from the tap on, through the owner's question, so a second tap before that shows asks and posts nothing more.
+    val repost = remember(send) { RepostAttempt() }
     if (pending is UnconfirmedSend && pending.hex != null) {
         val copy = retryCopy(pending)
         Spacer(modifier = Modifier.height(12.dp))
         PrimaryCta(
-            if (send.busy == VaultBusy.Posting) copy.running else copy.label,
+            if (repost.running || send.busy == VaultBusy.Posting) copy.running else copy.label,
             "unconfirmed_repost",
-            { scope.launch { if (confirmRepost()) outcome = withContext(Dispatchers.Default) { send.repostGuarded() } } },
-            enabled = send.busy == null,
+            { scope.launch { repost.run(pending.txid, confirmRepost) { send.repostGuarded() } } },
+            enabled = !repost.running && send.busy == null,
             height = 44.dp,
         )
-        when (val end = outcome) {
+        when (val end = repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
             Repost.Unknown -> GuardNote(copy.unknown, "unconfirmed_repost_unknown")
             Repost.Refused -> GuardNote(copy.refused, "unconfirmed_repost_refused")
             Repost.Failed -> GuardNote(copy.failed, "unconfirmed_repost_failed")
@@ -269,8 +270,8 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
             Repost.Out, Repost.Found, null -> Unit
         }
     }
-    if (!offered || !send.mayLeave) return
-    ClearExit(pending) { send.clearGuard() }
+    if (!offered || repost.running || !send.mayLeave) return
+    ClearExit(pending, onAsking = { repost.asking = it }) { send.clearGuard() }
 }
 
 @Composable
@@ -485,16 +486,19 @@ private fun SignButton(signer: KeySigner, signed: Boolean, signing: Boolean, idl
 /**
  * The page after 5.2, drawn as Penpot 4.5 draws a one-key payment's review ([ReviewPage]): what leaves and where to, from this wallet, the
  * fee, what leaves it in all, and what it keeps of [balanceSats], the balance of its last read, a dash while unknown. ส่งธุรกรรม finishes and
- * posts the payment ([VaultSend.broadcast]) and is on only at [VaultSend.readyToBroadcast], with no owner check of its own because each
- * signature had one. ยกเลิก and Back return to 5.2 with the signatures kept. A refusal, an unknown outcome and the second tap that posts the
- * same bytes again read as they did on 5.2. Once the payment is out it calls [onSent] once, and once the node refused it ([postRefused])
- * [onRefused], so 5.2 shows 5.8.1. A null [send], or one with nothing prepared, shows one line, as 5.2 does.
+ * posts the payment ([VaultSend.broadcast]) and is on only at [VaultSend.readyToBroadcast]. The first post asks no owner, because each key
+ * approved the payment when it signed, a phone key behind the owner check and a device on its own screen. Once the wallet's guard stands the
+ * tap posts bytes that may be out already, so it asks through [confirmRepost] first, as 5.1's retry does, and a check that fails leaves
+ * everything as it was. ยกเลิก and Back return to 5.2 with the signatures kept, and wait while a tap asks or posts. A refusal and an unknown
+ * outcome read as they did on 5.2. Once the payment is out it calls [onSent] once, and once the node refused it ([postRefused]) [onRefused],
+ * so 5.2 shows 5.8.1. A null [send], or one with nothing prepared, shows one line, as 5.2 does.
  */
 @Composable
 fun VaultReviewScreen(
     send: VaultSend?,
     balanceSats: Long?,
     quotes: QuoteCache,
+    confirmRepost: suspend () -> Boolean,
     onSent: () -> Unit,
     onRefused: () -> Unit,
     onBack: (() -> Unit)?,
@@ -513,8 +517,9 @@ fun VaultReviewScreen(
     }
     val quote = rememberFiatQuote(quotes)
     val scope = rememberCoroutineScope()
+    val attempt = remember(send) { SignAttempt() }
     // Back and ยกเลิก wait while the post runs, so no screen is left with a payment half out.
-    val leave = onBack?.let { back -> { if (send.busy == null) back() } }
+    val leave = onBack?.let { back -> { if (!attempt.running && send.busy == null) back() } }
     val amount = payment.amountSats.toLong()
     val fee = payment.feeSats.toLong()
     ReviewPage(
@@ -532,13 +537,20 @@ fun VaultReviewScreen(
         quote = quote,
         bottom = {
             BottomActions(
-                primaryLabel = if (send.busy == VaultBusy.Posting) "กำลังส่ง…" else "ส่งธุรกรรม",
+                primaryLabel = if (attempt.running || send.busy == VaultBusy.Posting) "กำลังส่ง…" else "ส่งธุรกรรม",
                 primaryTag = "cta_m8_send",
-                onPrimary = { scope.launch { withContext(Dispatchers.Default) { send.broadcast() } } },
+                onPrimary = {
+                    if (attempt.begin()) {
+                        scope.launch {
+                            val out = (send.guard == null || confirmRepost()) && withContext(Dispatchers.Default) { send.broadcast() }
+                            attempt.end(paid = out)
+                        }
+                    }
+                },
                 linkLabel = "ยกเลิก",
                 linkTag = "cta_m8_cancel",
                 onLink = leave,
-                enabled = send.readyToBroadcast() && send.busy == null,
+                enabled = send.readyToBroadcast() && !attempt.running && send.busy == null,
                 linkColor = MbBody,
             )
         },

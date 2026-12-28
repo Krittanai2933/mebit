@@ -1346,6 +1346,7 @@ internal fun MebitNavHost(
                         // The balance the list or the detail last read, so the review asks the chain nothing.
                         balanceSats = vaultSend?.vault?.let(wallets::vaultSats),
                         quotes = quotes,
+                        confirmRepost = confirmRepost,
                         onSent = {
                             vaultSend?.vault?.let { sent ->
                                 wallets.forgetVaultRead(sent)

@@ -324,12 +324,13 @@ class VaultSend internal constructor(
     /**
      * The review's ส่งธุรกรรม, only while [readyToBroadcast]. Rust finishes the transaction, and its guard reaches the phone before the post,
      * as a one-key [PhoneSingleSigChain.post] does. A finished transaction of another txid than the one 5.2 showed is neither guarded nor posted.
-     * A guard that already names this txid means these same bytes may be out, so they go again, as in [repostGuarded], and any other
-     * guard refuses. Out: the guard goes and [state] is [VaultSendState.Sent]. An unknown outcome keeps the guard. The node's refusal of a
-     * first post drops the guard and makes the payment stale, with no [lastError]. Refused while a signature holds the send, and with no error
-     * once a read took the payment off [draft]. A payment that a read of the wallet found on the chain meanwhile is out whatever its post was
-     * answered. Before a first post the nodes are asked about each payment the user cleared here ([earlierStops]). Once one is out, [draft] and the
-     * signatures go and [SendDraft.found] names it. While nobody can say, [lastError] says so and the signatures stay for the next try. Blocks.
+     * A guard that already names this txid means these same bytes may be out, so they go again, as in [repostGuarded], and any other guard
+     * refuses. The screen asks the owner first while a guard stands. Out: the guard goes and [state] is [VaultSendState.Sent]. An unknown
+     * outcome keeps the guard. The node's refusal of a first post drops the guard and makes the payment stale, with no [lastError]. Refused
+     * while a signature holds the send, and with no error once a read took the payment off [draft]. A payment that a read of the wallet found
+     * on the chain meanwhile is out whatever its post was answered. Before a first post the nodes are asked about each payment the user cleared
+     * here ([earlierStops]). Once one is out, [draft] and the signatures go and [SendDraft.found] names it. While nobody can say, [lastError]
+     * says so and the signatures stay for the next try. Blocks.
      */
     fun broadcast(): Boolean = synchronized(lock) {
         lastError = null
