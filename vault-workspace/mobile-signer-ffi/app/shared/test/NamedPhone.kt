@@ -18,6 +18,7 @@ import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.SoftwareAccountKey
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.TxSeen
 import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
 import com.mebit.ffi.signer.WalletShape
@@ -96,6 +97,9 @@ internal class NamedApp(private val phone: NamedPhone) {
     /** What the node answers a post. */
     var post: (txid: String) -> HotSendResult = { HotSendResult(it) }
 
+    /** What the nodes say of a txid when they are asked about it. */
+    var node: (network: KeyNetwork, txid: String) -> TxSeen = KNOWS_NOTHING
+
     /** Every txid that reached the node, in order. */
     val posts = mutableListOf<String>()
 
@@ -115,6 +119,9 @@ internal class NamedApp(private val phone: NamedPhone) {
             post(txid)
         },
         lastReceive = { _, _ -> "tb1qoffline" },
+        feeTiers = { error("no network") },
+        balance = { _, _ -> error("no network") },
+        findTx = { n, txid -> node(n, txid) },
     )
 
     val wallets: Wallets = Wallets(
@@ -129,6 +136,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         bookKeyName = { book.current.phoneKeyNames[it] },
         bookAnswersAppLock = { book.answersAppLock() },
         probeBook = phone.book::probe,
+        vaultCore = core,
     )
     val book: SavedVaults = SavedVaults(phone.book, KeyNetwork.TEST, owners = { wallets.vaultOwners() }, deriveAddress = ::fakeMultisigAddress, describe = ::fakeDescribe)
     val keyring = KeyringStore(book = book, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = phone.pairings, openLink = { device })
@@ -225,6 +233,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         core = DescribedCore(
             describe = { _, _ -> WalletShape(vault.m.toUByte(), vault.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
             snapshot = { _, n -> HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
+            feeTiers = { error("no network") },
             draft = { _, _, _, _, _ -> fakeReview("", next.first) },
             signWithWords = { _, _, psbt, txid, words, _ -> "$psbt ${words.single()}".trim().let { fakeReview(it, txid, it.split(" ")) } },
             finish = { _, _, _, _ -> signed() },
@@ -232,13 +241,14 @@ internal class NamedApp(private val phone: NamedPhone) {
                 posts += txid
                 post(txid)
             },
+            findTx = { n, txid -> node(n, txid) },
         ),
     )
 
     /** Pays from [wallet] as Send, Review and the device do. True when the node took it. */
     suspend fun pay(wallet: HardwareWallet): Boolean {
         val chain = hardware.chain(wallet).apply { refresh() }
-        return signOnDevice(wallet) && chain.post(formOf("tb1qdest", 10_000L))
+        return signOnDevice(wallet) && chain.post(formOf("tb1qdest", 10_000L)) != null
     }
 
     /** Send, Review and the device's signature of [wallet], up to the post. */
@@ -250,7 +260,7 @@ internal class NamedApp(private val phone: NamedPhone) {
 
     suspend fun pay(wallet: SingleSigRecord): Boolean {
         val chain = singleSigs.chain(wallet).apply { refresh() }
-        return chain.prepare(10_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 10_000L))
+        return chain.prepare(10_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 10_000L)) != null
     }
 
     suspend fun pay(vault: CreatedVault): Boolean {

@@ -20,6 +20,7 @@ import com.mebit.ffi.signer.walletDescribe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -246,7 +247,8 @@ class PhoneSingleSigChain internal constructor(
     private val keyGuards = object : KeyGuards {
         override fun of(fingerprint: String): Unsettled? = keySession?.unconfirmedSend() ?: payments.of(fingerprint)
 
-        override fun settle(fingerprint: String, guard: Unsettled): Boolean = keySession?.clearUnconfirmedSend(guard) ?: payments.settle(fingerprint, guard)
+        override fun settle(fingerprint: String, guard: Unsettled, notKnown: NotKnown?): Boolean =
+            keySession?.clearUnconfirmedSend(guard, notKnown) ?: payments.settle(fingerprint, guard, notKnown)
     }
     private val guards = OneKeyGuard(payments, keyGuards, wallet.guardKey, wallet.fingerprint)
 
@@ -279,15 +281,7 @@ class PhoneSingleSigChain internal constructor(
      */
     override var unconfirmedSend: Unsettled? by SteppedState(null)
         private set
-    override var lastTxid: String by SteppedState("")
-        private set
-
-    /** What the last payment that went out pays: the signed transaction's fee and amount, not the Send screen's estimate. */
-    override var lastFeeSats: Long by SteppedState(0L)
-        private set
-    override var lastAmountSats: Long by SteppedState(0L)
-        private set
-    override var lastSentAtSeconds: Long by SteppedState(0L)
+    override var lastSent: PostedPayment? by SteppedState(null)
         private set
 
     /**
@@ -446,32 +440,45 @@ class PhoneSingleSigChain internal constructor(
 
     /**
      * Posts the payment [prepare] holds, once the user confirmed it and only while [form] still asks for it: the guard goes to the phone first,
-     * then the post ([postWithGuard]). False with nothing posted while another guard is set, which stays, and with no error once a [refresh] took
-     * the payment off [form]. True too when a [refresh] found the payment on the chain while the post waited, whatever the post was answered then.
+     * then the post ([postWithGuard]). Answers the payment once it is out, for its slip, and keeps it in [lastSent]. So it does when a [refresh]
+     * found the payment on the chain while the post waited, whatever the post was answered then. Null with nothing posted while another guard is
+     * set, which stays, and with no error once a [refresh] took the payment off [form].
+     * Before all that the nodes are asked about each payment the user cleared here ([earlierStops]), and nothing is posted once one is out, which
+     * empties [form], or while nobody can say. A caller cancelled meanwhile posts nothing.
      */
-    suspend fun post(form: SendDraft): Boolean = withContext(io) {
+    suspend fun post(form: SendDraft): PostedPayment? = withContext(io) {
         lastError = null
         if (unconfirmedSend != null) {
             lastError = EARLIER_UNSETTLED
-            return@withContext false
+            return@withContext null
         }
         if (keySession == null) {
             heldSend = null
             lastError = link.cannotSend()?.line
-            return@withContext false
+            return@withContext null
         }
-        val (prepared, net, request) = heldSend ?: return@withContext false
+        val (prepared, net, request) = heldSend ?: return@withContext null
         heldSend = null
+        val payment = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
+        val unseen = guards.unseen(nowSeconds())
+        val known = { earlier: UnconfirmedSend, txid: String -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(net, payments, unseen, known)
+        ensureActive()
+        if (stop != null) {
+            lastError = postedLine(stop)
+            return@withContext null
+        }
         // It keeps the signed bytes only when they are this txid's transaction. Without them the payment still goes, with no repost.
         val pending = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex.takeIf { txidOf(it) == prepared.txid })
-        val post = PostedSend(PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong()), form) { _, formLost -> guardLeft(formLost) }
+        val sent = payment.copy(sinceSeconds = pending.sinceSeconds)
+        val post = PostedSend(sent, form, ::found)
         val posted = postWithGuard(
             pending,
             prepared.hex,
             net,
-            core.postHex,
-            claim = { send -> guards.claim(send, post).also { if (it == Claim.Written) unconfirmedSend = send } },
-            clear = { clearUnconfirmedSend(it) },
+            postHex = { net, hex, txid -> payments.posting(wallet.guardKey, txid) { core.postHex(net, hex, txid) } },
+            claim = { send -> guards.claim(send, post, unseen, known).also { if (it == Claim.Written) unconfirmedSend = send } },
+            clear = { letGo(it) },
         )
         when (posted) {
             is Posted.Taken -> unconfirmedSend = posted.earlier
@@ -479,29 +486,31 @@ class PhoneSingleSigChain internal constructor(
             else -> Unit
         }
         lastError = postedLine(posted)
-        if (posted != Posted.Out && !(posted.began && payments.isFound(pending))) return@withContext false
+        if (posted != Posted.Out && !(posted.began && payments.isFound(pending))) return@withContext null
         payments.answered(wallet.guardKey, pending)
         lastError = null
-        lastTxid = prepared.txid
-        lastFeeSats = prepared.feeSats.toLong()
-        lastAmountSats = prepared.amountSats.toLong()
-        lastSentAtSeconds = nowSeconds()
+        lastSent = sent
         // Its own try: the payment is out once the post returns, and reading it as failed invites a retry that pays twice.
         try {
             show(core.snapshot(wallet.descriptor, network))
         } catch (_: Exception) {
         }
-        true
+        // Not [lastSent], which a read that ended meanwhile can have moved to an older payment.
+        sent
     }
 
     /**
      * Posts the guarded payment's own bytes again: the same transaction, so it can never pay twice. Every end but [Repost.Out] and [Repost.Found]
      * keeps the guard, a refusal included, because it can mean that the payment confirmed or that another transaction spent its coins. A chain that holds a
      * cancel keeps its guard on [Repost.Out] too, because the payment it cancels may still confirm, until a [refresh] finds one of the chain in a block.
+     * [Repost.Stopped] posts nothing, because a payment that the user cleared before this one may be out ([repostStops]).
      */
     override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
         val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) } ?: Repost.Failed
+        val beside = guards.unseenBeside(pending)
+        val outcome = core.repostStops(network, payments, beside)
+            ?: payments.repost(guards.lineOf(pending), pending, beside, ::clearedIsOut) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
+            ?: Repost.Failed
         if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
             // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.
             if (!letGo(pending) && unconfirmedSend == pending) unconfirmedSend = null
@@ -556,9 +565,10 @@ class PhoneSingleSigChain internal constructor(
     /**
      * Posts the replacement [prepareReplacement] holds, once the user confirmed it. The file first swaps the guard it replaces for one that names
      * the whole chain and keeps a cancel mark ([PendingPayments.swap]), so whichever payment of the chain is out, the guard stays until a
-     * history settles it. A fee bump that is out drops the guard and counts as the last payment. A cancel that is out keeps it, because until a
-     * block holds one transaction of the chain the payment it cancels may confirm. [Repost.Failed] posts nothing, and neither does an end
-     * where a read found the payment before the swap.
+     * history settles it. A fee bump that is out drops the guard and counts as the last payment ([lastSent]). A cancel that is out keeps it,
+     * because until a block holds one transaction of the chain the payment it cancels may confirm. [Repost.Failed] posts nothing, and neither
+     * does an end where a read found the payment before the swap. A fee bump first asks about the payments that the user cleared, as a [repost]
+     * does. A cancel does not, because it pays this wallet alone and holding it back is what could let two payments out.
      */
     suspend fun postReplacement(): Repost = withContext(io) {
         val held = heldReplacement ?: return@withContext Repost.Failed
@@ -569,13 +579,19 @@ class PhoneSingleSigChain internal constructor(
         }
         val earlier = held.replaces
         val prepared = held.prepared
+        val beside = if (held.kind == Replacement.FeeBump) guards.unseenBeside(earlier) else emptyList()
+        val stop = core.repostStops(held.network, payments, beside)
+        // Once a read found the payment meanwhile, the swap below says so.
+        if (stop != null && !payments.isFound(earlier)) return@withContext stop
         val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
         if (stoppedByKey(earlier)) return@withContext Repost.Failed
-        val swap = payments.swap(guards.lineOf(earlier), earlier, next) {
+        var replacement: PostedPayment? = null
+        val swap = payments.swap(guards.lineOf(earlier), earlier, next, beside) {
+            val own = it.copy(txid = prepared.txid, sinceSeconds = next.sinceSeconds)
             when (held.kind) {
-                Replacement.FeeBump -> it.copy(txid = prepared.txid, amountSats = prepared.amountSats.toLong(), feeSats = prepared.feeSats.toLong())
-                Replacement.Cancel -> it.copy(txid = prepared.txid, cancelled = true)
-            }
+                Replacement.FeeBump -> own.copy(amountSats = prepared.amountSats.toLong(), feeSats = prepared.feeSats.toLong(), rateSatVb = null)
+                Replacement.Cancel -> own.copy(cancelled = true)
+            }.also { posted -> replacement = posted }
         }
         when (swap) {
             Swap.Written -> unconfirmedSend = next
@@ -584,28 +600,27 @@ class PhoneSingleSigChain internal constructor(
                 if (payments.isFound(next)) payments.answered(wallet.guardKey, next)
                 return@withContext payments.ended(next, Repost.Failed)
             }
+            is Swap.Stopped -> return@withContext clearedIsOut(swap.txid)
             Swap.NotSaved -> return@withContext Repost.Failed
         }
         val outcome = payments.repost(guards.lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed
         if (payments.isFound(next)) {
-            clearUnconfirmedSend(next)
+            letGo(next)
             payments.answered(wallet.guardKey, next)
             return@withContext payments.ended(next, outcome)
         }
         if (outcome == Repost.Out && !next.holdsCancel) {
-            clearUnconfirmedSend(next)
+            letGo(next)
             payments.answered(wallet.guardKey, next)
-            lastTxid = prepared.txid
-            lastFeeSats = prepared.feeSats.toLong()
-            lastAmountSats = prepared.amountSats.toLong()
-            lastSentAtSeconds = nowSeconds()
+            lastSent = replacement
         }
         outcome
     }
 
     override fun foundUntold(txid: String): String? = payments.untold[txid]
 
-    override fun clearUnconfirmedSend(guard: Unsettled): Boolean = letGo(guard)
+    override suspend fun clearUnconfirmedSend(guard: Unsettled, form: SendDraft): ClearAnswer =
+        core.clearAsked(guard, guards.needsBlock(guard), network, payments, nowSeconds, io) { txid, notKnown -> letGo(guard, txid, notKnown, form) }
 
     /** Whether an older guard of the key ([OneKeyGuard.ofKey]) other than [pending] stops the replacement of [pending]. It then shows in [pending]'s place, so the user can settle it. */
     private fun stoppedByKey(pending: UnconfirmedSend): Boolean {
@@ -616,9 +631,21 @@ class PhoneSingleSigChain internal constructor(
         return true
     }
 
-    /** Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] a [refresh] found off its form, all in one step. */
-    private fun letGo(guard: Unsettled, txid: String? = null): Boolean = guards.letGo(guard, txid) { kept, formLost ->
+    /**
+     * Drops [guard] on the phone and here, takes the other guard the phone may still hold for this wallet, and takes the payment [txid] that a
+     * [refresh] or the user's clear found out off its form, all in one step. [notKnown] and [form] are that clear's ([PendingPayments.letGo]).
+     */
+    private fun letGo(guard: Unsettled, txid: String? = null, notKnown: NotKnown? = null, form: SendDraft? = null): Boolean = guards.letGo(guard, txid, notKnown, form) { kept, formLost ->
         if (unconfirmedSend == guard) unconfirmedSend = kept
+        guardLeft(formLost)
+    }
+
+    /**
+     * A read of the chain or the user's clear found [payment] out, which this wallet or another of its key posted, and [formLost] says that its
+     * form lost it in this step ([PostedSend.onFound]). So a page that sees it gone from the form sees it in [lastSent] too.
+     */
+    private fun found(payment: PostedPayment, formLost: Boolean) {
+        if (formLost && !payment.cancelled) lastSent = payment
         guardLeft(formLost)
     }
 

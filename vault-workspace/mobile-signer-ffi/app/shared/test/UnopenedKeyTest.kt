@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -49,6 +50,7 @@ class UnopenedKeyTest {
                     post()
                 },
                 lastReceive = { _, _ -> "tb1qoffline" },
+                findTx = ASKS_NO_NODE,
             ),
             nowSeconds = { 1_000L },
             quoteSend = { _, _, _, _, _, amount, rate -> QuotedSend(rate * 141uL, amount ?: 50_000uL, 0uL, 141uL) },
@@ -139,7 +141,7 @@ class UnopenedKeyTest {
         assertEquals(run.app.wallets.at(Place.all[1]), assertIs<PhoneKeyLink.Present>(run.link(2)).key)
         val chain = run.chain(2)
         assertTrue(chain.prepare(10_000L, 5L, "tb1qdest"))
-        assertTrue(chain.post(formOf("tb1qdest", 10_000L)))
+        assertNotNull(chain.post(formOf("tb1qdest", 10_000L)))
         assertEquals(listOf(SIGNED_HEX), run.posted)
     }
 
@@ -195,7 +197,7 @@ class UnopenedKeyTest {
                 assertEquals(line, chain.lastError)
                 assertNull(chain.heldSend)
             }
-            assertFalse(chain.post(formOf("tb1qdest", 10_000L)), "$answer")
+            assertNull(chain.post(formOf("tb1qdest", 10_000L)), "$answer")
             assertEquals(line, chain.lastError)
 
             val guard = "${run.walletOf(2).guardKey} $OTHER_SIGNED_TXID 900 $OTHER_SIGNED_HEX\n"
@@ -233,13 +235,13 @@ class UnopenedKeyTest {
             assertTrue(chain.prepare(10_000L, 5L, "tb1qdest"))
             if (replacement) {
                 run.post = { throw MobileSignerException.BroadcastUnknown("timeout") }
-                assertFalse(chain.post(formOf("tb1qdest", 10_000L)), "the payment may be out")
+                assertNull(chain.post(formOf("tb1qdest", 10_000L)), "the payment may be out")
                 assertTrue(chain.prepareReplacement(Replacement.FeeBump, 10L))
             }
             val before = run.signed to run.posted.toList()
 
             assertEquals(KeyRemoval.Removed, run.app.wallets.removeKey(run.app.wallets.at(Place.FIRST), run.app.book, ownerCheck = { true }))
-            if (replacement) assertEquals(Repost.Failed, chain.postReplacement()) else assertFalse(chain.post(formOf("tb1qdest", 10_000L)))
+            if (replacement) assertEquals(Repost.Failed, chain.postReplacement()) else assertNull(chain.post(formOf("tb1qdest", 10_000L)))
             assertEquals(NEVER_OPENS_LINE, chain.lastError, "replacement $replacement")
             assertNull(chain.heldSend)
             assertNull(chain.heldReplacement)

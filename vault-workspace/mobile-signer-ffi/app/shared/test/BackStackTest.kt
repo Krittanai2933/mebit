@@ -1,10 +1,13 @@
 package com.mebit.app.navigation
 
 import com.mebit.app.Place
+import com.mebit.app.data.PostedPayment
+import com.mebit.app.data.SendRequest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -221,8 +224,8 @@ class BackStackTest {
             assertEquals(stacks[i - 1], stacks[i].dropLast(1), "Back from ${stacks[i].last().route.name}")
             assertEquals("hw_1", stacks[i].last().hardware)
         }
-        val sent = stackAfterSent(stacks.last(), MovieRoute.HardwareSent)
-        assertEquals(home + Stop(MovieRoute.HardwareSent, p1, "hw_1"), sent, "Back from the slip is Home, never a screen that could sign again")
+        val sent = stackAfterSent(stacks.last(), MovieRoute.HardwareSent, PAID)
+        assertEquals(home + Stop(MovieRoute.HardwareSent, p1, "hw_1", sent = PAID), sent, "Back from the slip is Home, never a screen that could sign again")
         assertEquals(home, stackAfterSlipHome(sent, MovieRoute.HardwareHome), "the slip's way home is Back to the Home under it")
 
         assertEquals(stacks[stacks.lastIndex - 1], stackBehindSign(stacks.last(), drafted = true), "Back from Sign is Review")
@@ -233,11 +236,11 @@ class BackStackTest {
 
         val chooser = stops(p1, MovieRoute.VaultList, MovieRoute.ChooseWalletReceive)
         val fromChooser = stackAfterOpen(chooser, Stop(MovieRoute.HardwareSend, p1, "hw_1"))
-        val sentFromChooser = stackAfterSent(walk(fromChooser, MovieRoute.HardwareReview, MovieRoute.HardwareSign).last(), MovieRoute.HardwareSent)
-        assertEquals(chooser + Stop(MovieRoute.HardwareSent, p1, "hw_1"), sentFromChooser)
+        val sentFromChooser = stackAfterSent(walk(fromChooser, MovieRoute.HardwareReview, MovieRoute.HardwareSign).last(), MovieRoute.HardwareSent, PAID)
+        assertEquals(chooser + Stop(MovieRoute.HardwareSent, p1, "hw_1", sent = PAID), sentFromChooser)
         assertEquals(sentFromChooser + Stop(MovieRoute.HardwareHome, p1, "hw_1"), stackAfterSlipHome(sentFromChooser, MovieRoute.HardwareHome), "with no Home under it the slip opens one")
         val signAlone = listOf(Stop(MovieRoute.HardwareSign, p1, "hw_1"))
-        assertEquals(listOf(Stop(MovieRoute.VaultList, p1), Stop(MovieRoute.HardwareSent, p1, "hw_1")), stackAfterSent(signAlone, MovieRoute.HardwareSent), "the catalog's Sign alone")
+        assertEquals(listOf(Stop(MovieRoute.VaultList, p1), Stop(MovieRoute.HardwareSent, p1, "hw_1", sent = PAID)), stackAfterSent(signAlone, MovieRoute.HardwareSent, PAID), "the catalog's Sign alone")
         assertEquals(signAlone, stackBehindSign(signAlone, drafted = false), "a stale tap on Back never empties the stack")
     }
 
@@ -266,14 +269,36 @@ class BackStackTest {
     @Test
     fun aPhoneWalletPaymentsSlipTakesThePlaceOfItsScreensAndItsWayHomeIsBack() {
         val home = stops(p1, MovieRoute.VaultList, MovieRoute.S1HomeSingleSig)
-        val sent = stackAfterSent(walk(home, MovieRoute.S4Send, MovieRoute.S5ReviewSign).last(), MovieRoute.S6SentSlip)
-        assertEquals(home + Stop(MovieRoute.S6SentSlip, p1), sent, "Back from the slip is Home, never the review of a paid payment")
+        val sent = stackAfterSent(walk(home, MovieRoute.S4Send, MovieRoute.S5ReviewSign).last(), MovieRoute.S6SentSlip, PAID)
+        assertEquals(home + Stop(MovieRoute.S6SentSlip, p1, sent = PAID), sent, "Back from the slip is Home, never the review of a paid payment")
         assertEquals(home, stackAfterSlipHome(sent, MovieRoute.S1HomeSingleSig), "the slip's way home is Back to the Home under it")
         val viaReceive = walk(home, MovieRoute.S3Receive, MovieRoute.S4Send, MovieRoute.S5ReviewSign).last()
-        assertEquals(sent, stackAfterSent(viaReceive, MovieRoute.S6SentSlip), "a switch from Receive leaves no Receive under the slip")
+        assertEquals(sent, stackAfterSent(viaReceive, MovieRoute.S6SentSlip, PAID), "a switch from Receive leaves no Receive under the slip")
         val chooser = stops(p1, MovieRoute.VaultList, MovieRoute.ChooseWalletReceive)
-        val sentFromChooser = stackAfterSent(walk(chooser, MovieRoute.S4Send, MovieRoute.S5ReviewSign).last(), MovieRoute.S6SentSlip)
-        assertEquals(chooser + Stop(MovieRoute.S6SentSlip, p1), sentFromChooser, "Back from a slip begun on the chooser is the chooser")
+        val sentFromChooser = stackAfterSent(walk(chooser, MovieRoute.S4Send, MovieRoute.S5ReviewSign).last(), MovieRoute.S6SentSlip, PAID)
+        assertEquals(chooser + Stop(MovieRoute.S6SentSlip, p1, sent = PAID), sentFromChooser, "Back from a slip begun on the chooser is the chooser")
+    }
+
+    @Test
+    fun aSlipKeepsItsPaymentWithItsPlaceAndNoOtherScreenCarriesOne() {
+        val next = PAID.copy(txid = "cd".repeat(32), amountSats = 50_000)
+        val kinds = listOf(
+            Triple(Stop(MovieRoute.S1HomeSingleSig, p1, singleSig = "sig_1"), MovieRoute.S6SentSlip, listOf(MovieRoute.S4Send, MovieRoute.S5ReviewSign)),
+            Triple(Stop(MovieRoute.HardwareHome, p1, "hw_1"), MovieRoute.HardwareSent, listOf(MovieRoute.HardwareSend, MovieRoute.HardwareReview, MovieRoute.HardwareSign)),
+        )
+        for ((home, slip, payment) in kinds) {
+            val under = stops(p1, MovieRoute.VaultList, MovieRoute.ChooseWalletReceive)
+            val sent = stackAfterSent(under + payment.map { stopFor(home, it) }, slip, PAID)
+            assertSame(sent.last(), stackAfterSent(sent, slip, PAID).last(), "$slip: the same payment told twice")
+            assertEquals(sent, stackAfterSent(sent, slip, PAID), "$slip: opens once")
+
+            // The way home puts Home on this slip, and the next payment goes out from there.
+            val again = stackAfterSent(stackAfterSlipHome(sent, home.route) + payment.map { stopFor(home, it) }, slip, next)
+            assertEquals(sent + home + stopFor(home, slip).copy(sent = next), again, "$slip: each slip its own payment")
+            assertEquals(listOf(PAID, next), again.mapNotNull { it.sent }, "$slip")
+            assertEquals(sent + home, stackAfterSlipHome(again, home.route), "$slip: the way home from the second one")
+            for (route in MovieRoute.entries) assertNull(stopFor(again.last(), route).sent, "${route.name} from $slip")
+        }
     }
 
     @Test
@@ -310,3 +335,6 @@ class BackStackTest {
         assertEquals(true, barShown(hardwareFirst.first().route), "a hardware-first first run lands on the Keyring with its bar")
     }
 }
+
+/** A payment that is out, as the page that posted it gives it to its slip. */
+private val PAID = PostedPayment("ab".repeat(32), SendRequest("tb1qdestination", 10_000, 8, sendAll = false), 10_000, 1_128, sinceSeconds = 1_792_740_720)

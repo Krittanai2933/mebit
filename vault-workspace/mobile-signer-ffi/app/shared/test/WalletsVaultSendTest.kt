@@ -31,6 +31,7 @@ class WalletsVaultSendTest {
                 WalletBalance(84_200_000uL, HotScan.COMPLETE)
             },
             history = { _, _ -> listed },
+            findTx = ASKS_NO_NODE,
         ),
         nowSeconds = { 1_000L },
         vaultPayments = guards,

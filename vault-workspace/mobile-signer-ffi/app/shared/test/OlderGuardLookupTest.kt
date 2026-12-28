@@ -99,7 +99,7 @@ class OlderGuardLookupTest {
             val before = posts.size
             assertTrue(pay(), story)
             assertEquals(listOf(NEW_TXID), posts.drop(before), story)
-            assertNull(phone.guards.text, "no guard is left in the file, $story")
+            assertEquals(emptyList(), phone.guards.guardLines(), "no guard is left in the file, $story")
         }
     }
 
@@ -462,7 +462,7 @@ class OlderGuardLookupTest {
     private suspend fun Run.clears(guard: Unsettled, story: String) {
         val exits = shown()
         assertEquals(guard, exits.unconfirmedSend, story)
-        assertTrue(exits.clearUnconfirmedSend(guard), story)
+        assertEquals(ClearAnswer.Cleared, exits.clearNow(guard), story)
     }
 
     // The txid on screen is what the user looks up before the clear. The payment and the damage are two questions, so each takes its own clear.
@@ -563,7 +563,7 @@ class OlderGuardLookupTest {
             val exits = run.shown()
             var reads = 0
             run.phone.guards.onRead = {
-                if (++reads == at) assertTrue(exits.clearUnconfirmedSend(older), "$on, read $at")
+                if (++reads == at) assertEquals(ClearAnswer.Cleared, exits.clearNow(older), "$on, read $at")
             }
             assertNull(run.shown().unconfirmedSend, "$on, read $at")
             run.phone.guards.onRead = {}
@@ -662,6 +662,7 @@ class OlderGuardLookupTest {
                     asked += n to txid
                     null
                 },
+                findTx = ASKS_NO_NODE,
             )
             val payments = PendingPayments(FakePlainFile().apply { text = line(older, PUBLIC_FINGERPRINT) })
             val jade = PUBLIC_JADE_WALLET.copy(network = network)

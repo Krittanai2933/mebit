@@ -120,6 +120,7 @@ private class UpdatedPhone(book: String = "", marker: Marker = Marker.Kept) {
                     posts++
                     HotSendResult(SIGNED_TXID)
                 },
+                findTx = ASKS_NO_NODE,
             ),
             quoteSend = { _, _, _, _, _, amount, rate -> QuotedSend(rate * 141uL, amount ?: 50_000uL, 0uL, 141uL) },
             prepareAtRate = { _, _, _, _, _, amount, rate -> PreparedSend(SIGNED_TXID, SIGNED_HEX, rate * 141uL, amount) },
@@ -393,7 +394,7 @@ class UpgradeFromMainTest {
                 val wallet = run.singleSigs.all.singleOrNull() ?: run.makeWalletOf(native)
                 val chain = run.singleSigs.chain(wallet).apply { refresh() }
                 assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), chain.quote(SendRequest("tb1qdest", 20_000L, 5L, sendAll = false)), "$case, run ${it + 1}")
-                assertFalse(chain.prepare(20_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 20_000L)), case)
+                assertFalse(chain.prepare(20_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 20_000L)) != null, case)
             }
             assertEquals(0, phone.posts, case)
         }

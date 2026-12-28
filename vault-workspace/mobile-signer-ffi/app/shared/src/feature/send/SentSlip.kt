@@ -58,7 +58,9 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.mebit.app.QrCode
 import com.mebit.app.data.FiatQuote
+import com.mebit.app.SystemBack
 import com.mebit.app.data.NodeSetting
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.rememberFiatQuote
 import com.mebit.app.data.txPageUrl
@@ -93,9 +95,10 @@ private val SlipRule = Color(0xFFC9CFD8)
 
 /**
  * Penpot 5.9.2 Sent · wallet · slip mood, which every sent screen draws: the warm card of [txid] from [walletName] to the whole
- * [destination], its date line (only once [sentAtSeconds] is set, after a send in this run), the amount with its baht (only with a
- * price), the fee at the picked rate, and a QR of the txid's page on [network] at the explorer of [node], the node the user set. Under it the
- * "แชร์สลิป" button that shares the card as a picture, and the link home. The tags are S6's on every screen, which [tag] tells apart.
+ * [destination], its date line (when the user sent it, [sentAtSeconds], and none for 0), the amount with its baht (only with a
+ * price), the fee at the picked rate (the fee alone with no [rateSatVb], as for a fee bump), and a QR of the txid's page on [network] at the
+ * explorer of [node], the node the user set. Under it the "แชร์สลิป" button that shares the card as a picture, and กลับหน้าหลัก ([onHome]), which
+ * the system Back also does. The tags are S6's on every screen, which [tag] tells apart.
  */
 @Composable
 fun SentSlip(
@@ -104,7 +107,7 @@ fun SentSlip(
     sentAtSeconds: Long,
     amountSats: Long,
     feeSats: Long,
-    rateSatVb: Long,
+    rateSatVb: Long?,
     destination: String,
     walletName: String,
     node: NodeSetting,
@@ -113,6 +116,7 @@ fun SentSlip(
     onHome: () -> Unit,
     onOpenCatalog: () -> Unit,
 ) {
+    SystemBack(onHome)
     val quote = rememberFiatQuote(quotes)
     val card = rememberGraphicsLayer()
     val frame = rememberGraphicsLayer()
@@ -163,13 +167,40 @@ fun SentSlip(
     }
 }
 
+/** [SentSlip] of [sent], a one-key wallet's payment that went out. Null, which only the debug catalog opens, draws an empty slip. */
+@Composable
+fun SentSlip(
+    tag: String,
+    sent: PostedPayment?,
+    walletName: String,
+    node: NodeSetting,
+    network: KeyNetwork,
+    quotes: QuoteCache,
+    onHome: () -> Unit,
+    onOpenCatalog: () -> Unit,
+) = SentSlip(
+    tag = tag,
+    txid = sent?.txid.orEmpty(),
+    sentAtSeconds = sent?.sinceSeconds ?: 0L,
+    amountSats = sent?.amountSats ?: 0L,
+    feeSats = sent?.feeSats ?: 0L,
+    rateSatVb = sent?.rateSatVb,
+    destination = sent?.request?.destination.orEmpty(),
+    walletName = walletName,
+    node = node,
+    network = network,
+    quotes = quotes,
+    onHome = onHome,
+    onOpenCatalog = onOpenCatalog,
+)
+
 @Composable
 private fun Slip(
     txid: String,
     sentAtSeconds: Long,
     amountSats: Long,
     feeSats: Long,
-    rateSatVb: Long,
+    rateSatVb: Long?,
     destination: String,
     quote: FiatQuote?,
     walletName: String,
