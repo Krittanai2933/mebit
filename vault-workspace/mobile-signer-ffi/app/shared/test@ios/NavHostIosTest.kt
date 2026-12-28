@@ -506,11 +506,12 @@ class NavHostIosTest {
             untilSays(tag, "คัดลอกแล้ว")
         }
 
-        /** Draws frames until [tag]'s element says [text], for at most ten seconds. */
+        /** Draws frames until [tag]'s element says [text], for at most ten seconds. It may be gone meanwhile, as an error line is while its call runs again. */
         suspend fun untilSays(tag: String, text: String) {
+            fun said() = if (tag in tags()) text(tag) else null
             val began = TimeSource.Monotonic.markNow()
-            while (text(tag) != text) {
-                assertTrue(began.elapsedNow() < 10.seconds, "$tag never said $text, only ${text(tag)}")
+            while (said() != text) {
+                assertTrue(began.elapsedNow() < 10.seconds, "$tag never said $text, only ${said()}")
                 frame()
             }
         }
