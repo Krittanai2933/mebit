@@ -15,7 +15,7 @@ use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::{Address, BlockHash, Transaction, TxMerkleNode, Txid};
 use serde_json::Value;
 
-use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, forget_lost_blocks};
+use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, proven_block};
 use crate::proof::NotProven;
 use crate::{KeyNetwork, MobileSignerError};
 
@@ -1222,7 +1222,7 @@ pub fn chain_node_status(network: KeyNetwork) -> NodeStatus {
 pub enum TxSeen {
     /// At least one node of this network answered that it does not know it, and none that answered knows it.
     NotKnown,
-    /// A node knows it, and no block on the best chain of a node that does holds it.
+    /// A node knows it, and none showed that a block on its best chain holds it.
     Unconfirmed,
     /// A block on a node's best chain holds it.
     InBlock,
@@ -1284,9 +1284,10 @@ pub(crate) fn find_on<T: Transport + Send + 'static>(
 
 /// What `host` says of `txid`. An error is no answer. Only the transaction itself says that the host knows it, as for
 /// `shows`, and it says so even when the rest of the answer, the tip or the look at its block fails, because a payment that
-/// is out must never read as one that is not. `known` runs as soon as the host shows the transaction, because the requests
-/// after that can outlast the caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says
-/// that the host does not know it. Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
+/// is out must never read as one that is not. It is in a block only by `proven_block`, so each of those failures leaves it
+/// unconfirmed. `known` runs as soon as the host shows the transaction, because the requests after that can outlast the
+/// caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says that the host does not know it.
+/// Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
 fn seen_on(
     host: &dyn Transport,
     network: KeyNetwork,
@@ -1312,19 +1313,19 @@ fn seen_on(
         return Err(bad("the answer is another transaction".into()));
     }
     known();
-    let Ok(mut tx) = tx_view(&tx) else {
+    let Ok(TxView {
+        confirmed: Some(block),
+        ..
+    }) = tx_view(&tx)
+    else {
         return Ok(TxSeen::Unconfirmed);
     };
-    if tx.confirmed.is_some() {
+    Ok(
         match get("/blocks/tip/height").map(|text| tip_height(&text)) {
-            Ok(Ok(tip)) => forget_lost_blocks(&EsploraSource(host), [&mut tx], tip),
-            _ => tx.confirmed = None,
-        }
-    }
-    Ok(match tx.confirmed {
-        Some(_) => TxSeen::InBlock,
-        None => TxSeen::Unconfirmed,
-    })
+            Ok(Ok(tip)) if proven_block(&EsploraSource(host), &block, tip) => TxSeen::InBlock,
+            _ => TxSeen::Unconfirmed,
+        },
+    )
 }
 
 /// One host asked by itself, for `chain_find_tx`: no pick, no retry and no verdict, so the question changes nothing of
@@ -2695,6 +2696,16 @@ mod find_tx_tests {
         InLostBlock,
         /// In a block, and the host fails to say its tip.
         InBlockNoTip,
+        /// In a block, and the host's request limit comes at the tip.
+        InBlockLimitedTip,
+        /// In a block, and the host says no more once it was asked for its tip.
+        ThenSilentTip,
+        /// In a block, and the host says no more once it was asked for the block of that height.
+        ThenSilentBlock,
+        /// In a block, and the host fails to say the block of that height.
+        ThenNoBlock,
+        /// In a block, and the host's request limit comes at the block of that height.
+        ThenLimitedBlock,
         /// The transaction with a part that nobody can read.
         Unreadable,
         Without,
@@ -2710,11 +2721,16 @@ mod find_tx_tests {
         Silent,
     }
 
-    const EVERY: [Is; 15] = [
+    const EVERY: [Is; 20] = [
         Is::InMempool,
         Is::InBlock,
         Is::InLostBlock,
         Is::InBlockNoTip,
+        Is::InBlockLimitedTip,
+        Is::ThenSilentTip,
+        Is::ThenSilentBlock,
+        Is::ThenNoBlock,
+        Is::ThenLimitedBlock,
         Is::Unreadable,
         Is::Without,
         Is::OtherNetwork,
@@ -2732,9 +2748,15 @@ mod find_tx_tests {
     fn says(host: Is) -> Option<TxSeen> {
         match host {
             Is::InBlock => Some(TxSeen::InBlock),
-            Is::InMempool | Is::InLostBlock | Is::InBlockNoTip | Is::Unreadable => {
-                Some(TxSeen::Unconfirmed)
-            }
+            Is::InMempool
+            | Is::InLostBlock
+            | Is::InBlockNoTip
+            | Is::InBlockLimitedTip
+            | Is::ThenSilentTip
+            | Is::ThenSilentBlock
+            | Is::ThenNoBlock
+            | Is::ThenLimitedBlock
+            | Is::Unreadable => Some(TxSeen::Unconfirmed),
             Is::Without => Some(TxSeen::NotKnown),
             _ => None,
         }
@@ -2767,6 +2789,10 @@ mod find_tx_tests {
                 )))
             };
             let status = |code: u16| refused(format!("{url}: status code {code}"));
+            let silent = || {
+                std::thread::sleep(Duration::from_secs(4));
+                status(500)
+            };
             let path = url.strip_prefix(ESPLORA_TESTNET4).unwrap();
             match self.0 {
                 Is::ServerError => return status(500),
@@ -2776,10 +2802,7 @@ mod find_tx_tests {
                     return refused(limited_text("a host", now + Duration::from_secs(60), now));
                 }
                 Is::NoConnection => return refused(format!("{url}: Connection Failed")),
-                Is::Silent => {
-                    std::thread::sleep(Duration::from_secs(4));
-                    return status(500);
-                }
+                Is::Silent => return silent(),
                 Is::SignInPage => return Ok("<html>Sign in</html>".into()),
                 Is::FourOhFourToAll => return status(404),
                 _ => {}
@@ -2791,12 +2814,27 @@ mod find_tx_tests {
                 })
                 .0
                 .to_string()),
-                "/blocks/tip/height" if self.0 == Is::InBlockNoTip => status(500),
-                "/blocks/tip/height" => Ok(TIP.to_string()),
-                _ if path.starts_with("/block-height/") => Ok(BEST.to_string()),
+                "/blocks/tip/height" => match self.0 {
+                    Is::InBlockNoTip => status(500),
+                    Is::InBlockLimitedTip => refused("HTTP status 429".into()),
+                    Is::ThenSilentTip => silent(),
+                    _ => Ok(TIP.to_string()),
+                },
+                _ if path.starts_with("/block-height/") => match self.0 {
+                    Is::ThenSilentBlock => silent(),
+                    Is::ThenNoBlock => status(500),
+                    Is::ThenLimitedBlock => refused("HTTP status 429".into()),
+                    _ => Ok(BEST.to_string()),
+                },
                 _ if path.split('?').next() == Some(&format!("/tx/{TXID}")) => match self.0 {
                     Is::InMempool => Ok(tx_json(TXID, None)),
-                    Is::InBlock | Is::InBlockNoTip => Ok(tx_json(TXID, Some(BEST))),
+                    Is::InBlock
+                    | Is::InBlockNoTip
+                    | Is::InBlockLimitedTip
+                    | Is::ThenSilentTip
+                    | Is::ThenSilentBlock
+                    | Is::ThenNoBlock
+                    | Is::ThenLimitedBlock => Ok(tx_json(TXID, Some(BEST))),
                     Is::InLostBlock => Ok(tx_json(TXID, Some(LOST))),
                     Is::AnotherTx => Ok(tx_json(LOST, Some(BEST))),
                     Is::Unreadable => Ok(format!(r#"{{"txid":"{TXID}","vin":7}}"#)),
@@ -2833,10 +2871,10 @@ mod find_tx_tests {
         for a in each {
             mixes.extend(each.iter().flat_map(|b| each.map(|c| vec![a, *b, c])));
         }
-        assert_eq!(mixes.len(), 15 + 15 * 15 + 5 * 5 * 5);
+        assert_eq!(mixes.len(), 20 + 20 * 20 + 5 * 5 * 5);
         let wrong = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
-            for part in mixes.chunks(mixes.len() / 24 + 1) {
+            for part in mixes.chunks(mixes.len() / 48 + 1) {
                 let wrong = &wrong;
                 scope.spawn(move || {
                     for mix in part {
@@ -2880,6 +2918,291 @@ mod find_tx_tests {
             "{:?}",
             begun.elapsed()
         );
+    }
+
+    /// A host that takes its time, in milliseconds, over each of the three requests: the transaction, its tip, and the block of that
+    /// height.
+    struct Slow(Is, [u64; 3]);
+
+    impl Transport for Slow {
+        fn canonical(&self) -> &'static str {
+            ESPLORA_TESTNET4
+        }
+
+        fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+            let request = match url.strip_prefix(ESPLORA_TESTNET4).unwrap() {
+                "/blocks/tip/height" => 1,
+                path if path.starts_with("/block-height/") => 2,
+                _ => 0,
+            };
+            std::thread::sleep(Duration::from_millis(self.1[request]));
+            Fake(self.0).get(url)
+        }
+
+        fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+            panic!("a question posts nothing")
+        }
+    }
+
+    // The payment is out, and the host that shows it is only slow to say of which block. A host that never saw it is no word against that,
+    // because on its word the user's clear lets the same payment go again.
+    #[test]
+    fn a_host_that_shows_the_payment_and_then_says_nothing_wins_over_one_without_it() {
+        let limit = Duration::from_millis(400);
+        for shows in [Is::ThenSilentTip, Is::ThenSilentBlock] {
+            for hosts in [
+                vec![shows],
+                vec![shows, Is::Without],
+                vec![Is::Without, shows],
+                vec![Is::Without, shows, Is::Without],
+                vec![shows, Is::Silent, Is::Without],
+                vec![Is::ServerError, shows],
+                vec![shows, shows],
+            ] {
+                let begun = Instant::now();
+                assert_eq!(
+                    asked_of(&hosts, limit),
+                    Some(TxSeen::Unconfirmed),
+                    "{hosts:?}"
+                );
+                assert!(
+                    begun.elapsed() < limit * 4,
+                    "{hosts:?}: {:?}",
+                    begun.elapsed()
+                );
+            }
+            // A finer word of another host still counts.
+            assert_eq!(
+                asked_of(&[shows, Is::InBlock], limit),
+                Some(TxSeen::InBlock)
+            );
+        }
+    }
+
+    // A host that shows the payment knows it, whichever of its later answers fails, and without them it is in no block.
+    #[test]
+    fn a_host_that_fails_after_it_showed_the_payment_still_knows_it() {
+        for shows in [
+            Is::InBlockNoTip,
+            Is::InBlockLimitedTip,
+            Is::ThenNoBlock,
+            Is::ThenLimitedBlock,
+        ] {
+            for hosts in [
+                vec![shows],
+                vec![shows, Is::Without],
+                vec![Is::Without, shows],
+            ] {
+                let seen = asked_of(&hosts, Duration::from_secs(2));
+                assert_eq!(seen, Some(TxSeen::Unconfirmed), "{hosts:?}");
+            }
+        }
+    }
+
+    /// A host that has the payment with this `status`, and its answers to the two requests after that: a body, or the status code of a
+    /// failure. `looks` counts how often it was asked for the block of a height.
+    #[derive(Clone)]
+    struct Shows {
+        status: String,
+        tip: Result<String, u16>,
+        block: Result<String, u16>,
+        looks: Arc<Mutex<usize>>,
+    }
+
+    impl Shows {
+        /// In the block `hash`, which has this many confirmations at the host's tip, and which the host answers with `block` when asked
+        /// for the one of that height.
+        fn deep(confirmations: u64, hash: Option<&str>, block: Result<&str, u16>) -> Self {
+            let hash = hash.map_or(String::new(), |hash| format!(r#","block_hash":"{hash}""#));
+            let height = TIP + 1 - confirmations;
+            Self {
+                status: format!(r#"{{"confirmed":true,"block_height":{height}{hash}}}"#),
+                tip: Ok(TIP.to_string()),
+                block: block.map(str::to_string),
+                looks: Arc::default(),
+            }
+        }
+    }
+
+    impl Transport for Shows {
+        fn canonical(&self) -> &'static str {
+            ESPLORA_TESTNET4
+        }
+
+        fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+            let answer = match url.strip_prefix(ESPLORA_TESTNET4).unwrap() {
+                "/blocks/tip/height" => self.tip.clone(),
+                path if path.starts_with("/block-height/") => {
+                    *self.looks.lock().unwrap() += 1;
+                    self.block.clone()
+                }
+                _ => Ok(format!(
+                    r#"{{"txid":"{TXID}","vin":[],"vout":[],"status":{}}}"#,
+                    self.status
+                )),
+            };
+            answer.map_err(|code| {
+                MobileSignerError::InvalidPsbtJson(format!(
+                    "esplora get: {url}: status code {code}"
+                ))
+            })
+        }
+
+        fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+            panic!("a question posts nothing")
+        }
+    }
+
+    fn seen_by(host: &Shows) -> Option<TxSeen> {
+        let hosts = vec![host.clone()];
+        let limit = Duration::from_secs(5);
+        find_on(hosts, KeyNetwork::Test, TXID.parse().unwrap(), limit).ok()
+    }
+
+    // Only a block settles a payment that has a cancel, so the word of one has to stand on more than the host's first answer.
+    #[test]
+    fn a_block_counts_only_when_the_host_names_it_at_its_height_too() {
+        let cut = &BEST[..40];
+        let line = format!("{BEST}\n");
+        let cases = [
+            ("the same block", Some(BEST), Ok(BEST), true),
+            ("the same, with a line end", Some(BEST), Ok(&*line), true),
+            ("another block", Some(LOST), Ok(BEST), false),
+            ("no block at that height", Some(BEST), Err(404), false),
+            ("a server error", Some(BEST), Err(500), false),
+            ("a request limit", Some(BEST), Err(429), false),
+            ("nothing", Some(BEST), Ok(""), false),
+            ("a cut id", Some(BEST), Ok(cut), false),
+            (
+                "a sign-in page",
+                Some(BEST),
+                Ok("<html>Sign in</html>"),
+                false,
+            ),
+            ("no id of its own", None, Ok(BEST), false),
+            ("no id and no block there", None, Err(404), false),
+            ("an id that is none", Some("zz"), Ok(BEST), false),
+            ("an empty id", Some(""), Ok(""), false),
+        ];
+        for confirmations in [1, 2, 5] {
+            for (what, own, block, shown) in cases {
+                let host = Shows::deep(confirmations, own, block);
+                let want = [TxSeen::Unconfirmed, TxSeen::InBlock][usize::from(shown)];
+                let told = format!("{what}, {confirmations} confirmations");
+                assert_eq!(seen_by(&host), Some(want), "{told}");
+                let looks = usize::from(own.is_some_and(|own| own.len() == 64));
+                assert_eq!(*host.looks.lock().unwrap(), looks, "{told}");
+            }
+        }
+    }
+
+    // Six confirmations are the depth at which the app takes a host's word everywhere else.
+    #[test]
+    fn a_block_six_deep_counts_with_no_look_at_it_and_one_five_deep_does_not() {
+        for own in [Some(BEST), Some(LOST), None] {
+            for (confirmations, want) in [
+                (5, TxSeen::Unconfirmed),
+                (6, TxSeen::InBlock),
+                (7, TxSeen::InBlock),
+                (TIP, TxSeen::InBlock),
+            ] {
+                let host = Shows::deep(confirmations, own, Err(500));
+                assert_eq!(
+                    seen_by(&host),
+                    Some(want),
+                    "{own:?}, {confirmations} confirmations"
+                );
+                let looks = usize::from(confirmations == 5 && own.is_some());
+                assert_eq!(*host.looks.lock().unwrap(), looks, "{confirmations}");
+            }
+        }
+    }
+
+    // A host behind its own tip, or with none, cannot say how deep a block is.
+    #[test]
+    fn a_block_above_the_hosts_tip_or_with_no_tip_to_count_from_does_not_count() {
+        let shown = Shows::deep(1, Some(BEST), Ok(BEST));
+        let tips: [Result<&str, u16>; 8] = [
+            Ok("149999"),
+            Ok("0"),
+            Ok("-1"),
+            Ok(""),
+            Ok("soon"),
+            Ok("99999999999999999999999"),
+            Err(404),
+            Err(500),
+        ];
+        for tip in tips {
+            let host = Shows {
+                tip: tip.map(str::to_string),
+                ..shown.clone()
+            };
+            assert_eq!(
+                seen_by(&host),
+                Some(TxSeen::Unconfirmed),
+                "a tip of {tip:?}"
+            );
+        }
+        for status in [
+            r#"{"confirmed":true}"#.to_string(),
+            format!(r#"{{"confirmed":true,"block_height":"{TIP}","block_hash":"{BEST}"}}"#),
+            format!(r#"{{"confirmed":true,"block_height":-1,"block_hash":"{BEST}"}}"#),
+            format!(r#"{{"confirmed":"true","block_height":{TIP},"block_hash":"{BEST}"}}"#),
+            format!(
+                r#"{{"confirmed":true,"block_height":{},"block_hash":"{BEST}"}}"#,
+                u64::MAX
+            ),
+            format!(r#"{{"confirmed":false,"block_height":{TIP},"block_hash":"{BEST}"}}"#),
+            "null".to_string(),
+        ] {
+            let host = Shows {
+                status: status.clone(),
+                ..shown.clone()
+            };
+            assert_eq!(seen_by(&host), Some(TxSeen::Unconfirmed), "{status}");
+        }
+        assert_eq!(seen_by(&shown), Some(TxSeen::InBlock), "{TIP} is its tip");
+    }
+
+    // Each request may take as long as a probe, so the three of one host can outlast the question.
+    #[test]
+    fn what_a_slow_host_said_before_the_limit_counts_and_nothing_after_it() {
+        let limit = Duration::from_millis(1_200);
+        let cases = [
+            ("all in time", [100, 100, 100], TxSeen::InBlock),
+            (
+                "shown just before the limit",
+                [700, 900, 0],
+                TxSeen::Unconfirmed,
+            ),
+            (
+                "the tip after the limit",
+                [100, 1_600, 0],
+                TxSeen::Unconfirmed,
+            ),
+            (
+                "the block after the limit",
+                [100, 100, 1_600],
+                TxSeen::Unconfirmed,
+            ),
+            (
+                "each in time, together after it",
+                [500, 500, 500],
+                TxSeen::Unconfirmed,
+            ),
+        ];
+        for (what, pace, want) in cases {
+            for others in [None, Some(Slow(Is::Without, [0; 3]))] {
+                let alone = others.is_none();
+                let hosts = std::iter::once(Slow(Is::InBlock, pace))
+                    .chain(others)
+                    .collect();
+                let begun = Instant::now();
+                let seen = find_on(hosts, KeyNetwork::Test, TXID.parse().unwrap(), limit);
+                assert_eq!(seen.ok(), Some(want), "{what}, alone {alone}");
+                assert!(begun.elapsed() < limit * 2, "{what}: {:?}", begun.elapsed());
+            }
+        }
     }
 
     /// What a host on this computer answers a path: the status and the body, or None to hold the request.
@@ -3047,6 +3370,33 @@ mod find_tx_tests {
         while_in_use(&["http://127.0.0.1:1/api"], || {
             assert_eq!(ask().ok(), None, "nobody listens")
         });
+    }
+
+    // The hosts of the export itself, with a shorter limit than the app's: one shows the payment and holds the request after that open.
+    #[test]
+    fn over_real_http_a_host_that_goes_silent_after_the_payment_wins_over_one_without_it() {
+        for held in ["/blocks/tip/height", "/block-height/"] {
+            let shows = node(Some(tx_json(TXID, Some(BEST))));
+            let (quiet, asked) = serve(Box::new(move |path| {
+                if path.starts_with(held) {
+                    return None;
+                }
+                shows(path)
+            }));
+            let (without, _) = serve(node(None));
+            let hosts = [quiet, without]
+                .map(|base| HostSpec {
+                    base,
+                    operator: Operator::Blockstream,
+                })
+                .map(|host| OneHost::new(host, KeyNetwork::Main))
+                .into();
+            let limit = Duration::from_secs(1);
+            let seen = find_on(hosts, KeyNetwork::Main, TXID.parse().unwrap(), limit);
+            assert_eq!(seen.ok(), Some(TxSeen::Unconfirmed), "{held}");
+            let asked = asked.lock().unwrap();
+            assert!(asked.iter().any(|path| path.starts_with(held)), "{asked:?}");
+        }
     }
 
     #[test]

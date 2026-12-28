@@ -233,6 +233,7 @@ internal class NamedApp(private val phone: NamedPhone) {
         core = DescribedCore(
             describe = { _, _ -> WalletShape(vault.m.toUByte(), vault.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
             snapshot = { _, n -> HotWalletSnapshot("tb1qnext", 80_000uL, 75_000uL, n, HotScan.COMPLETE) },
+            feeTiers = { error("no network") },
             draft = { _, _, _, _, _ -> fakeReview("", next.first) },
             signWithWords = { _, _, psbt, txid, words, _ -> "$psbt ${words.single()}".trim().let { fakeReview(it, txid, it.split(" ")) } },
             finish = { _, _, _, _ -> signed() },

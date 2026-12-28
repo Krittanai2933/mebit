@@ -5,6 +5,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -15,9 +16,13 @@ import kotlin.test.assertTrue
  * what the user typed and was told, and says after every step what may be paid and what the screens must hold.
  */
 class AnyOrderOfASendTest {
-    /** A payment that left the phone: what it asked for, whether the network has it at once or may get it later, and whether a read or a clear found it. */
+    /**
+     * A payment that left the phone: what it asked for, whether the network has it at once or may get it later, whether the app [listed] it as
+     * out since, by a read, a clear or a repost of a later payment, and whether the user was [told] where it went.
+     */
     private class Sent(val tx: SignedTx, val payee: String, val sats: Long, val onChain: Boolean, val lost: Boolean) {
         var listed = false
+        var told = false
     }
 
     private class Told(val wallet: PayingWallet, val random: Random, val story: String) {
@@ -37,17 +42,29 @@ class AnyOrderOfASendTest {
         /** Every payment that left the phone and that the user was not told is out, a refused one and one whose guard they cleared included. */
         private val untold = mutableListOf<Sent>()
 
-        /** Those of [untold] whose guard the user cleared because no node knew them, in that order. The nodes are asked about each before the next payment. */
+        /**
+         * Those whose guard the user cleared because no node knew them, in that order. The nodes are asked about each before the next payment, and
+         * before the bytes of the payment that waits as [unknown] go again. One that the user was told of leaves, but not before [unknown] does,
+         * because those bytes beside it pay twice whatever the user read. It stops no new payment any more.
+         */
         private val cleared = mutableListOf<Sent>()
         private val chain = mutableListOf<Sent>()
         private var readRuns = false
         var paid = 0
             private set
 
-        /** How often the question before a payment stopped it, and how often the one of a clear found the payment. */
+        /** How often the question before a payment stopped it, or needed none because the app saw the cleared one out before, and how often the one of a clear found the payment. */
         var stopped = 0
             private set
+        var stoppedUnasked = 0
+            private set
         var foundByAClear = 0
+            private set
+
+        /** How often a cleared payment stopped the bytes of a later one, and how often it did after the user was told of it. */
+        var repostsStopped = 0
+            private set
+        var stoppedOnceTold = 0
             private set
 
         private fun next(): SignedTx = relocked(++made).let { (txid, hex) -> SignedTx(txid, hex) }
@@ -68,8 +85,7 @@ class AnyOrderOfASendTest {
         }
 
         /** Sets what the nodes say from now on: the truth, or nothing. Tells whether they answer. */
-        private fun nodes(): Boolean {
-            val answer = random.nextInt(4) != 0
+        private fun nodes(answer: Boolean = random.nextInt(4) != 0): Boolean {
             log += if (answer) "the nodes answer" else "no node answers"
             wallet.knows = { txid ->
                 check(answer) { "no connection" }
@@ -79,28 +95,29 @@ class AnyOrderOfASendTest {
             return answer
         }
 
-        private fun pays() {
+        private fun pays(end: Int = random.nextInt(4), nodesAnswer: Boolean = random.nextInt(4) != 0) {
             val tx = next()
             val request = asked
             if (request != null && unknown == null && cleared.isNotEmpty()) {
-                val answer = nodes()
-                val out = cleared.find { it in chain }
+                // One that the app saw out stops it whatever the nodes say now, or whether they answer.
+                val seen = cleared.find { it.listed }
+                val answer = nodes(nodesAnswer)
+                val out = seen ?: cleared.find { answer && it in chain }
                 if (!answer || out != null) {
                     log += "pays, stopped"
-                    if (answer) stopped++
+                    if (seen != null) stoppedUnasked++ else if (answer) stopped++
                     wallet.answer = { error("$where: a payment leaves the phone over one that may be out") }
                     val questions = wallet.asked.size
                     assertTrue(wallet.signs(tx), "$where: signed")
                     assertFalse(wallet.posts(), where)
-                    assertTrue(wallet.asked.size > questions, "$where: the nodes were asked")
-                    if (answer) isTold(listOfNotNull(out)) else assertEquals(EARLIER_NOT_ASKED, wallet.line, where)
+                    assertEquals(seen == null, wallet.asked.size > questions, "$where: whether the nodes were asked")
+                    if (out != null) isTold(listOf(out)) else assertEquals(EARLIER_NOT_ASKED, wallet.line, where)
                     return
                 }
             }
             // A read listed it while the form held something else, so nobody was told, and the same payment may not go out before that.
             val known = untold.filter { it.listed && request == it.payee to it.sats }.takeIf { unknown == null }.orEmpty()
             val may = request != null && unknown == null && known.isEmpty()
-            val end = random.nextInt(4)
             log += "pays ${tx.txid.take(4)} ${listOf("out", "unknown and out", "unknown and lost", "refused")[end]}"
             var reached = false
             wallet.answer = { txid ->
@@ -127,16 +144,16 @@ class AnyOrderOfASendTest {
             }
         }
 
-        private fun clears() {
+        private fun clears(answer: Boolean = random.nextInt(4) != 0) {
             val guard = unknown ?: return
-            val answer = nodes()
+            nodes(answer)
             log += "clears"
             val end = wallet.clearGuard()
             if (!answer) {
                 assertEquals(ClearAnswer.NotAsked, end, where)
                 return
             }
-            unknown = null
+            settled()
             if (guard !in chain) {
                 assertEquals(ClearAnswer.Cleared, end, where)
                 cleared += guard
@@ -156,8 +173,17 @@ class AnyOrderOfASendTest {
             chain += late
         }
 
+        /** The guard of [unknown] left, whatever its end was, and with it the reason to remember a payment that the user was told of. */
+        private fun settled() {
+            unknown = null
+            cleared.removeAll { it.told }
+        }
+
+        /** The bytes of [unknown] go again, unless a cleared payment holds them back ([isStopped]). No two payments share a coin here, so both could confirm. */
         private fun reposts() {
             val guard = unknown ?: return
+            if (cleared.isNotEmpty() && isStopped()) return
+            val questions = wallet.asked.size
             val end = random.nextInt(3)
             log += "reposts ${listOf("out", "unknown", "refused")[end]}"
             var again = 0
@@ -168,14 +194,34 @@ class AnyOrderOfASendTest {
             }
             assertEquals(listOf(Repost.Out, Repost.Unknown, Repost.Refused)[end], wallet.reposts(), where)
             assertEquals(1, again, where)
+            assertEquals(cleared.map { it.tx.txid }.sorted(), wallet.asked.drop(questions).sorted(), "$where: the nodes are asked about each cleared payment and about no other")
             if (end != 0) return
             if (guard !in chain) chain += guard
-            unknown = null
+            settled()
             untold -= guard
             // A one-key wallet's screen drops its form with a repost that went out, and a several-key send does it itself.
             if (wallet !is PayingVault) wallet.form.reset()
             asked = null
             named = null
+        }
+
+        /** Whether the cleared payments hold back the bytes of [unknown], which is then tried, and stopped with the reason. Nothing else changes. */
+        private fun isStopped(): Boolean {
+            val seen = cleared.filter { it.listed }
+            val answer = nodes()
+            val out = seen.ifEmpty { cleared.filter { answer && it in chain } }
+            if (answer && out.isEmpty()) return false
+            log += "reposts, stopped"
+            repostsStopped++
+            if (out.any { it.told }) stoppedOnceTold++
+            wallet.answer = { error("$where: a payment goes again beside one that may be out") }
+            val before = listOf(wallet.file.text, wallet.typed(), wallet.form.found, wallet.ready, wallet.line)
+            val end = assertIs<Repost.Stopped>(wallet.reposts(), where)
+            assertEquals(if (out.isEmpty()) CLEARED_NOT_ASKED else CLEARED_IS_OUT, end.line, where)
+            // Once the app saw one out it stays out for it, whatever a node says later.
+            if (out.isEmpty()) assertNull(end.txid, where) else assertNotNull(out.find { it.tx.txid == end.txid }, "$where: it names ${end.txid}").listed = true
+            assertEquals(before, listOf(wallet.file.text, wallet.typed(), wallet.form.found, wallet.ready, wallet.line), where)
+            return true
         }
 
         /** A read of the wallet, with up to two steps of the user while its coins are read and two more while its history is. */
@@ -194,18 +240,19 @@ class AnyOrderOfASendTest {
             readRuns = false
             log += "and ends"
             val listed = untold.filter { it in chain }.onEach { it.listed = true }
-            if (unknown in listed) unknown = null
             val held = listed.filter { asked == null || asked == it.payee to it.sats }
             // An empty form that names one already keeps its line, and the next reads look for the others.
             if (held.isNotEmpty() && named == null) isTold(held)
+            if (unknown in listed) settled()
         }
 
         /** The form is empty and names one of [out], which the user typed or could type now. The others are still to be told. */
         private fun isTold(out: List<Sent>) {
             assertEquals("" to 0L, wallet.form.destination to wallet.form.amountSats, "$where: a payment that is out stays in the form")
             named = assertNotNull(out.find { it.tx.txid == wallet.form.found?.txid }, "$where: the page names ${wallet.form.found?.txid}").also {
+                it.told = true
                 untold -= it
-                cleared -= it
+                if (unknown == null || unknown == it) cleared.removeAll { sent -> sent.told }
             }
             asked = null
         }
@@ -227,7 +274,9 @@ class AnyOrderOfASendTest {
         private fun holds() {
             assertEquals(unknown?.tx?.txid, (wallet.guard as? UnconfirmedSend)?.txid, "$where: the guard on the screens")
             assertEquals(unknown?.tx?.txid, (wallet.file.guardOf(guardKey) as? UnconfirmedSend)?.txid, "$where: the guard on the phone")
-            assertEquals(cleared.map { it.tx.txid }, wallet.payments.unseen(guardKey, wallet.clock).map { it.send.txid }, "$where: the cleared payments the phone remembers")
+            val lines = wallet.file.text.orEmpty().lines().map { it.split(' ') }.filter { it.getOrNull(1) == "unseen" }
+            assertEquals(cleared.map { listOf(guardKey, it.tx.txid) }, lines.map { listOf(it[0], it[3]) }, "$where: the cleared payments the phone remembers")
+            assertEquals(cleared.filterNot { it.told }.map { it.tx.txid }, wallet.payments.unseen(guardKey, wallet.clock).map { it.send.txid }, "$where: those that stop the next payment")
             named?.let { assertEquals(it.tx.txid, wallet.form.found?.txid, "$where: the line stays") }
             val now = asked ?: return
             assertEquals(now, wallet.form.destination to wallet.form.amountSats, "$where: what the user typed stays")
@@ -236,14 +285,28 @@ class AnyOrderOfASendTest {
 
         private val guardKey = wallet.guardKey
 
+        /** The user paid, cleared that, and paid again, and every post was lost. Steps at random come here too seldom. */
+        fun paysClearsAndPaysAgain() {
+            types()
+            pays(end = 2)
+            clears(answer = true)
+            types()
+            pays(end = 2, nodesAnswer = true)
+            holds()
+            check(unknown != null && cleared.size == 1) { where }
+        }
+
         fun runs(steps: Int) = repeat(steps) { step() }
     }
 
     @Test
     fun noOrderOfStepsPaysWhatTheUserDidNotAskForOrKeepsAPaymentThatIsOut() {
-        val walks = (0 until SEEDS).flatMap { seed -> everyPayer().map { Told(it, Random(seed), "seed $seed").apply { runs(STEPS) } } }
-        val reached = listOf(walks.sumOf { it.paid }, walks.sumOf { it.stopped }, walks.sumOf { it.foundByAClear })
-        assertTrue(reached[0] > SEEDS && reached.drop(1).all { it > SEEDS / 10 }, "payments that left the phone, stopped ones and clears that found theirs: $reached")
+        val walks = (0 until SEEDS).flatMap { seed -> everyPayer().map { wallet -> Told(wallet, Random(seed), "seed $seed").apply { if (seed % 2 == 1) paysClearsAndPaysAgain() }.apply { runs(STEPS) } } }
+        val reached = listOf<(Told) -> Int>({ it.paid }, { it.stopped }, { it.stoppedUnasked }, { it.foundByAClear }, { it.repostsStopped }, { it.stoppedOnceTold }).map { walks.sumOf(it) }
+        assertTrue(
+            reached[0] > SEEDS && reached.drop(1).all { it > SEEDS / 10 },
+            "payments that left the phone, stopped ones, those stopped with no question, clears that found theirs, stopped reposts and those after the user was told: $reached",
+        )
     }
 
     private companion object {

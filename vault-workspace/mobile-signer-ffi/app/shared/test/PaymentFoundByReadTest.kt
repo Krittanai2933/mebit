@@ -162,8 +162,9 @@ class PaymentFoundByReadTest {
         assertEquals(nothing, wallet.typed(), "the form")
     }
 
+    // The read leaves what is typed and signed for someone else. That one's post is where the user hears of the first payment, once.
     @Test
-    fun aPaymentFoundAfterItsGuardWasClearedLeavesAnotherPaymentAlone() {
+    fun aPaymentFoundAfterItsGuardWasClearedLeavesAnotherPaymentAloneUntilItsPostTellsOfIt() {
         for ((payee, sats) in listOf(OTHER_PAYEE to PAID_SATS, FIRST_PAYEE to PAID_SATS + 1)) for (wallet in everyPayer()) {
             val where = "$wallet, $sats sats to $payee"
             wallet.paysUnknown()
@@ -178,7 +179,16 @@ class PaymentFoundByReadTest {
             assertNull(wallet.form.found, "$where: no line of the old payment")
             assertEquals(SendRequest(payee, sats, NORMAL_RATE, sendAll = false), wallet.form.shown, "$where: no figure of the old payment")
             assertTrue(wallet.ready, "$where: the signed payment waits")
-            assertTrue(wallet.posts(), "$where: and goes out")
+            val questions = wallet.asked.size
+            assertFalse(wallet.posts(), "$where: and stops once")
+            assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$where: nothing leaves the phone")
+            assertEquals(FIRST_TX.txid, wallet.form.found?.txid, "$where: the user is told of the first one")
+            assertEquals(nothing, wallet.typed(), "$where: the form, for the user to fill once they read of it")
+            wallet.fills(payee, sats)
+            assertTrue(wallet.signs(SECOND_TX), where)
+            assertTrue(wallet.posts(), "$where: and goes out, ${wallet.line}")
+            assertEquals(questions, wallet.asked.size, "$where: the app knew, so no node was asked")
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, where)
             assertEquals(slip(wallet, SECOND_TX, payee, sats), wallet.slip(), where)
         }
     }

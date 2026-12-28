@@ -299,7 +299,7 @@ class RepostAttemptTest {
     @Test
     fun theDraftGoesWithAReplacementThatIsOut() = runBlocking {
         val scope = CoroutineScope(coroutineContext + Job())
-        for (kind in Replacement.entries) for (outcome in Repost.entries) {
+        for (kind in Replacement.entries) for (outcome in EVERY_END) {
             val draft = SendDraft().apply {
                 destination = "tb1qthepayee"
                 setAmountInSats(100_000)
@@ -321,7 +321,7 @@ class RepostAttemptTest {
             setAmountInSats(100_000)
         }
         val payment = draft().request
-        for (outcome in Repost.entries) {
+        for (outcome in EVERY_END) {
             val left = payment.takeIf { outcome == Repost.Out }
             val reposted = RepostAttempt().apply { start(scope, TXID, { true }, draft()) { outcome }.join() }
             assertEquals(left, reposted.sent, "a repost, $outcome")
@@ -342,7 +342,7 @@ class RepostAttemptTest {
     @Test
     fun aLaterPostThatFailsDoesNotUndoOneThatWentOut() = runBlocking {
         val scope = CoroutineScope(coroutineContext + Job())
-        for (later in Repost.entries) {
+        for (later in EVERY_END) {
             val retried = RepostAttempt()
             retried.postReplacement(scope, held(Replacement.Cancel), SendDraft()) { Repost.Unknown }.join()
             assertFalse(retried.wentOut, "nothing is out yet")
@@ -359,7 +359,7 @@ class RepostAttemptTest {
     fun aFeeBumpCountsAsSentOnceItsOwnBytesAreOut() = runBlocking {
         val scope = CoroutineScope(coroutineContext + Job())
         val bump = held(Replacement.FeeBump)
-        for (first in Repost.entries) {
+        for (first in EVERY_END) {
             val attempt = RepostAttempt()
             attempt.postReplacement(scope, bump, SendDraft()) { first }.join()
             assertEquals(bump.prepared.takeIf { first == Repost.Out }, attempt.figures(null), "the bump's own post: $first")
@@ -444,6 +444,22 @@ class RepostAttemptTest {
         assertEquals(1, left, "only the tap after both ended left")
     }
 
+}
+
+/** Every way a repost or the post of a replacement can end, a stop beside each kind of cleared payment included. */
+private val EVERY_END: List<Repost> = listOf(
+    Repost.Out, Repost.Found, Repost.Unknown, Repost.Refused, Repost.Failed, Repost.Stopped("it is out", "e".repeat(64)), Repost.Stopped("no node could say"),
+).also { ends ->
+    // A new way does not compile here, and one that is missing above stops the class.
+    fun way(end: Repost): Int = when (end) {
+        Repost.Out -> 0
+        Repost.Found -> 1
+        Repost.Unknown -> 2
+        Repost.Refused -> 3
+        Repost.Failed -> 4
+        is Repost.Stopped -> 5
+    }
+    check(ends.map(::way).toSet() == (0..5).toSet())
 }
 
 private const val TXID = "c5ed075ef44b807f51123cf0c6e53c75385a17a510f995b560bf73b1102d5474"

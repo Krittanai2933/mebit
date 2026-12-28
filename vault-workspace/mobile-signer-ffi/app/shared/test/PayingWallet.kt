@@ -27,7 +27,7 @@ internal class SignedTx(val txid: String, val hex: String)
 internal val FIRST_TX = SignedTx(SIGNED_TXID, SIGNED_HEX)
 internal val SECOND_TX = SignedTx(OTHER_SIGNED_TXID, OTHER_SIGNED_HEX)
 
-/** What the core signs to cancel [FIRST_TX], and to pay it again at a higher fee. */
+/** What the core signs to cancel the payment of a guard, and to pay it again for a higher fee. */
 internal val CANCEL_TX = relocked(0x20).let { (txid, hex) -> SignedTx(txid, hex) }
 internal val BUMP_TX = relocked(0x10).let { (txid, hex) -> SignedTx(txid, hex) }
 
@@ -61,10 +61,10 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
 
     private val questions = atomic(emptyList<String>())
 
-    /** Every txid the nodes were asked about, in order. */
+    /** Every txid the nodes were asked about, in order. Those of one question come in any order. */
     val asked: List<String> get() = questions.value
 
-    /** What the nodes say of a txid. One that throws could not be asked. */
+    /** What the nodes say of a txid. One that throws could not be asked. Two questions can run it at the same time on threads of their own. */
     var knows: (txid: String) -> TxSeen = { TxSeen.NOT_KNOWN }
 
     /** What a read says of the wallet's own history. */
@@ -138,6 +138,28 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
     fun reads() = runBlocking { read() }
 
     fun reposts(): Repost = runBlocking { postAgain() }
+
+    /**
+     * Runs [then] once, when the nodes were asked and before the app reads its guard file again, which every step that lets a payment go does first.
+     * The app holds the lock of that file then, so [then] may do only what needs no other thread: [readEnds], and not a whole read.
+     */
+    fun afterTheQuestion(then: () -> Unit) {
+        val says = knows
+        knows = { txid ->
+            file.beforeRead = {
+                file.beforeRead = {}
+                knows = says
+                then()
+            }
+            says(txid)
+        }
+    }
+
+    /** The last step of a read that found [tx], a payment this run posted: what [read] does with it once the history loaded. */
+    fun readEnds(tx: SignedTx) {
+        val send = payments.awaited(guardKey).last { tx.txid in it.chain }
+        check(payments.letGo(guardKey, send, tx.txid)) { "$name drops the guard" }
+    }
 
     /** What the form holds: nothing once a read took the payment off it. */
     fun typed(): List<Any> = listOf(form.destination, form.amountText, form.amountSats, form.sendAllMarked)
@@ -238,8 +260,9 @@ internal class PayingPhoneWallet(
         payments = payments,
     ).apply { restoreFromWords(PUBLIC_WORDS_24) }
 
-    /** What the core signs as the next cancel. */
+    /** What the core signs as the next cancel and as the next fee bump. */
     var cancel = CANCEL_TX
+    var bump = BUMP_TX
 
     /** What the core signs as the next fee bump pays, less than [PAID_SATS] when its fee came out of the amount. */
     var bumpSats = PAID_SATS
@@ -257,7 +280,7 @@ internal class PayingPhoneWallet(
         quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, sats ?: ALL_SATS.toULong(), 0uL, 141uL) },
         bumpAtRate = { _, _, _, _, _, rate ->
             onReplace()
-            prepared(BUMP_TX, bumpSats, rate)
+            prepared(bump, bumpSats, rate)
         },
         cancelAtRate = { _, _, _, _, _, rate ->
             onReplace()

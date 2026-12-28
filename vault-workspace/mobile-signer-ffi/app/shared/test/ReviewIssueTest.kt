@@ -68,7 +68,7 @@ class ReviewIssueTest {
             assertEquals(ReviewIssue.BroadcastUnknown, reviewIssue(refused = false, failed = true, unconfirmedSend = true, failure = line))
         }
         assertEquals("ยังถามโหนดไม่ได้ว่ารายการเดิมออกไปแล้วหรือยัง จึงยังส่งใหม่ไม่ได้ ลองอีกครั้ง หรือเปลี่ยนโหนดในหน้าตั้งค่า", EARLIER_NOT_ASKED)
-        assertEquals("โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้", EARLIER_WAITS)
+        assertEquals("โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้ ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า", EARLIER_WAITS)
     }
 
     // A block only the network would make says so. Before, every refused sign showed the failed-post banner, which named no reason

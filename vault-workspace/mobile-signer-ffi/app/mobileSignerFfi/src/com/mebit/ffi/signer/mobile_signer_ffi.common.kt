@@ -1421,7 +1421,7 @@ public enum class TxSeen {
      */
     NOT_KNOWN,
     /**
-     * A node knows it, and no block on the best chain of a node that does holds it.
+     * A node knows it, and none showed that a block on its best chain holds it.
      */
     UNCONFIRMED,
     /**

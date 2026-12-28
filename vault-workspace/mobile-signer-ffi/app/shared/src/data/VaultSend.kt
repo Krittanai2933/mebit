@@ -344,11 +344,12 @@ class VaultSend internal constructor(
             val payment = PostedPayment(held.txid, held.request, held.amountSats.toLong(), held.feeSats.toLong())
             // Under a guard there is nothing to ask here: it refuses another payment, and [repostAsked] asks before the same bytes go again.
             val unseen = if (guards.of(guardKey) == null) guards.unseen(guardKey, nowSeconds()) else emptyList()
-            val stop = core.earlierStops(network, unseen) { earlier, txid -> guards.tell(guardKey, earlier, txid, payment, draft, ::dropHeld) }
+            val known = { earlier: UnconfirmedSend, txid: String -> guards.tell(guardKey, earlier, txid, payment, draft, ::dropHeld) }
+            val stop = core.earlierStops(network, guards, unseen, known)
             if (stop != null) return@synchronized postedLine(stop)?.let(::fail) ?: false
             val pending = UnconfirmedSend(ready.txid, nowSeconds(), ready.hex.takeIf { txidOf(it) == ready.txid })
             val post = PostedSend(payment.copy(sinceSeconds = pending.sinceSeconds), draft, ::lost)
-            val claim = guards.claim(guardKey, pending, post, unseen)
+            val claim = guards.claim(guardKey, pending, post, unseen, known = known)
             val out = when (claim) {
                 Claim.Written -> firstPost(held, pending, ready.hex)
                 is Claim.Taken -> if (claim.earlier.txid == ready.txid) repostSame(held, claim.earlier) else return@synchronized stopped(claim.earlier, EARLIER_UNSETTLED)
@@ -498,10 +499,12 @@ class VaultSend internal constructor(
     }
 
     /** Posts the bytes of the guard [earlier] again, unless a payment that the user cleared before may be out beside it ([repostStops]). */
-    private fun repostAsked(earlier: UnconfirmedSend): Repost =
-        core.repostStops(network, guards, guards.unseenBeside(earlier, guardKey, nowSeconds()))
-            ?: guards.repost(guardKey, earlier) { hex -> posted(hex, earlier.txid) }
+    private fun repostAsked(earlier: UnconfirmedSend): Repost {
+        val beside = guards.unseenBeside(earlier, guardKey)
+        return core.repostStops(network, guards, beside)
+            ?: guards.repost(guardKey, earlier, beside, ::clearedIsOut) { hex -> posted(hex, earlier.txid) }
             ?: Repost.Failed
+    }
 
     /** [held] is out, which a read that found it first may have said already ([lost]). */
     private fun out(held: VaultPayment, sent: UnconfirmedSend): Boolean {
