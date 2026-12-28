@@ -468,7 +468,8 @@ class PhoneSingleSigChain internal constructor(
         heldSend = null
         val payment = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
         val unseen = guards.unseen(nowSeconds())
-        val stop = core.earlierStops(net, payments, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        val known = { earlier: UnconfirmedSend, txid: String -> payments.tell(wallet.guardKey, earlier, txid, payment, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(net, payments, unseen, known)
         ensureActive()
         if (stop != null) {
             lastError = postedLine(stop)
@@ -482,7 +483,7 @@ class PhoneSingleSigChain internal constructor(
             prepared.hex,
             net,
             postHex = { net, hex, txid -> payments.posting(wallet.guardKey, txid) { core.postHex(net, hex, txid) } },
-            claim = { send -> guards.claim(send, post, unseen).also { if (it == Claim.Written) unconfirmedSend = send } },
+            claim = { send -> guards.claim(send, post, unseen, known).also { if (it == Claim.Written) unconfirmedSend = send } },
             clear = { letGo(it) },
         )
         when (posted) {
@@ -514,8 +515,9 @@ class PhoneSingleSigChain internal constructor(
      */
     override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
         val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending))
-            ?: payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
+        val beside = guards.unseenBeside(pending)
+        val outcome = core.repostStops(network, payments, beside)
+            ?: payments.repost(guards.lineOf(pending), pending, beside, ::clearedIsOut) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
             ?: Repost.Failed
         if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
             // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.
@@ -585,14 +587,13 @@ class PhoneSingleSigChain internal constructor(
         }
         val earlier = held.replaces
         val prepared = held.prepared
-        if (held.kind == Replacement.FeeBump) {
-            val stop = core.repostStops(held.network, payments, guards.unseenBeside(earlier))
-            // Once a read found the payment meanwhile, the swap below says so.
-            if (stop != null && !payments.isFound(earlier)) return@withContext stop
-        }
+        val beside = if (held.kind == Replacement.FeeBump) guards.unseenBeside(earlier) else emptyList()
+        val stop = core.repostStops(held.network, payments, beside)
+        // Once a read found the payment meanwhile, the swap below says so.
+        if (stop != null && !payments.isFound(earlier)) return@withContext stop
         val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
         if (stoppedByKey(earlier)) return@withContext Repost.Failed
-        val swap = payments.swap(guards.lineOf(earlier), earlier, next) {
+        val swap = payments.swap(guards.lineOf(earlier), earlier, next, beside) {
             when (held.kind) {
                 Replacement.FeeBump -> it.copy(txid = prepared.txid, amountSats = prepared.amountSats.toLong(), feeSats = prepared.feeSats.toLong())
                 Replacement.Cancel -> it.copy(txid = prepared.txid, cancelled = true)
@@ -605,6 +606,7 @@ class PhoneSingleSigChain internal constructor(
                 if (payments.isFound(next)) payments.answered(wallet.guardKey, next)
                 return@withContext payments.ended(next, Repost.Failed)
             }
+            is Swap.Stopped -> return@withContext clearedIsOut(swap.txid)
             Swap.NotSaved -> return@withContext Repost.Failed
         }
         val outcome = payments.repost(guards.lineOf(next), next) { hex -> postAgain(core.postHex, held.network, hex, next.txid) } ?: Repost.Failed

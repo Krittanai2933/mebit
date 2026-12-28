@@ -363,7 +363,8 @@ class DescribedWallet internal constructor(
         val (request, _, prepared) = signed
         val next = PostedPayment(prepared.txid, request, prepared.amountSats.toLong(), prepared.feeSats.toLong())
         val unseen = guards.unseen(nowSeconds())
-        val stop = core.earlierStops(network, payments, unseen) { earlier, txid -> payments.tell(wallet.guardKey, earlier, txid, next, form) { guardLeft(formLost = true) } }
+        val known = { earlier: UnconfirmedSend, txid: String -> payments.tell(wallet.guardKey, earlier, txid, next, form) { guardLeft(formLost = true) } }
+        val stop = core.earlierStops(network, payments, unseen, known)
         ensureActive()
         // It can be let go while the nodes are asked.
         if (stop != null || payment !== signed) {
@@ -379,7 +380,7 @@ class DescribedWallet internal constructor(
             network,
             postHex = { net, hex, txid -> payments.posting(wallet.guardKey, txid) { core.postHex(net, hex, txid) } },
             claim = { send ->
-                guards.claim(send, post, unseen).also {
+                guards.claim(send, post, unseen, known).also {
                     if (it == Claim.Written) unconfirmedSend = send
                     // Another wallet of this key cleared a payment meanwhile, and the next try asks about it.
                     if (it == Claim.Unasked) payment = signed
@@ -411,8 +412,9 @@ class DescribedWallet internal constructor(
     /** Posts the guarded payment's own bytes again, as [PhoneSingleSigChain.repost] does: the same transaction, so it can never pay twice, and not beside a cleared payment that may be out. Only [Repost.Out] and [Repost.Found] drop the guard. */
     override suspend fun repost(guard: UnconfirmedSend?): Repost = withContext(io) {
         val pending = guard ?: unconfirmedSend as? UnconfirmedSend ?: return@withContext Repost.Failed
-        val outcome = core.repostStops(network, payments, guards.unseenBeside(pending))
-            ?: payments.repost(guards.lineOf(pending), pending) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
+        val beside = guards.unseenBeside(pending)
+        val outcome = core.repostStops(network, payments, beside)
+            ?: payments.repost(guards.lineOf(pending), pending, beside, ::clearedIsOut) { hex -> postAgain(core.postHex, network, hex, pending.txid) }
             ?: Repost.Failed
         if (payments.isFound(pending) || outcome == Repost.Out && !pending.holdsCancel) {
             // It is out, so its guard has nothing left to say here, even while the phone keeps it for another repost that still runs.

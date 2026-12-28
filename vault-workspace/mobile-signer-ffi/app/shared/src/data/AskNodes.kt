@@ -161,7 +161,7 @@ internal fun DescribedCore.repostStops(network: KeyNetwork, payments: PendingPay
     val seen = askCleared(network, payments, unseen)
     for ((send, said) in seen) if (said is ChainSeen.Out) {
         payments.found(send, said.txid)
-        return Repost.Stopped(CLEARED_IS_OUT, said.txid)
+        return clearedIsOut(said.txid)
     }
     val waits = seen.firstNotNullOfOrNull { (_, said) -> said as? ChainSeen.Waits }
     return when {
@@ -170,3 +170,6 @@ internal fun DescribedCore.repostStops(network: KeyNetwork, payments: PendingPay
         else -> null
     }
 }
+
+/** The end of a repost or a fee bump beside the cleared payment that is out as [txid]. */
+internal fun clearedIsOut(txid: String): Repost.Stopped = Repost.Stopped(CLEARED_IS_OUT, txid)
