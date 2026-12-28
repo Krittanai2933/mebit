@@ -26,7 +26,7 @@ private fun only(txid: String, seen: TxSeen): (String) -> TxSeen = { if (it == t
  */
 class RepostBesideAClearedPaymentTest {
     private val third = relocked(5).let { (txid, hex) -> SignedTx(txid, hex) }
-    private val isOut = Repost.Stopped("รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ ล้างสถานะแล้วส่งใหม่ได้", FIRST_TX.txid)
+    private val isOut = Repost.Stopped("รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ กด \"ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้\" แล้วส่งใหม่", FIRST_TX.txid)
     private val notAsked = Repost.Stopped("ยังถามโหนดไม่ได้ว่ารายการที่ล้างสถานะไปก่อนหน้านี้ออกไปแล้วหรือยัง จึงยังส่งรายการนี้อีกครั้งไม่ได้ ลองใหม่ หรือเปลี่ยนโหนดในหน้าตั้งค่า")
     private val waits =
         "โหนดเห็นรายการที่ล้างสถานะไปก่อนหน้านี้แล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการนี้อีกครั้งไม่ได้ ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า"

@@ -141,8 +141,11 @@ private const val TRY_ANOTHER_NODE = "ถ้ารอนานแล้วยั
 /** A node knows an earlier payment that only a block settles: at the user's clear ([ClearAnswer.Waits]) and before a new post. Draft copy awaiting design review (open item 119). */
 internal const val EARLIER_WAITS = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้ $TRY_ANOTHER_NODE"
 
+/** The link that opens the clear of a payment that may be out. The screens draw it by this name, and [CLEARED_IS_OUT] tells the user to press it. */
+internal const val CLEAR_LINK = "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้"
+
 /** The ways a payment that the user cleared stops the bytes of a later guard, or its fee bump ([repostStops]). Draft copy awaiting design review (open item 119). */
-internal const val CLEARED_IS_OUT = "รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ ล้างสถานะแล้วส่งใหม่ได้"
+internal const val CLEARED_IS_OUT = "รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ กด \"$CLEAR_LINK\" แล้วส่งใหม่"
 internal const val CLEARED_WAITS = "โหนดเห็นรายการที่ล้างสถานะไปก่อนหน้านี้แล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการนี้อีกครั้งไม่ได้ $TRY_ANOTHER_NODE"
 internal const val CLEARED_NOT_ASKED = "ยังถามโหนดไม่ได้ว่ารายการที่ล้างสถานะไปก่อนหน้านี้ออกไปแล้วหรือยัง จึงยังส่งรายการนี้อีกครั้งไม่ได้ ลองใหม่ หรือเปลี่ยนโหนดในหน้าตั้งค่า"
 
