@@ -197,6 +197,111 @@ class LastSentTest {
         }
     }
 
+    // The nodes know nothing of the cleared payment, and then a read finds it before the claim. Only the form that asks for it again loses it to that read.
+    @Test
+    fun theSamePaymentAgainStopsForTheOneAReadFindsRightAfterTheQuestionWhichIsThenTheLastOneOut() {
+        for (again in listOf(SECOND_TX, FIRST_TX)) for (wallet in everyPayer()) {
+            val where = "$wallet, signed again as ${again.txid.take(6)}"
+            wallet.clearedAtPressed()
+            wallet.fills()
+            assertTrue(wallet.signs(again), where)
+            wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+            assertFalse(wallet.posts(), where)
+            val first = out(FIRST_TX, wallet.feeSats, at = PRESSED)
+            assertNull(wallet.handed, where)
+            assertEquals(FIRST_TX.txid to false, wallet.form.found?.run { txid to earlier }, where)
+            // A several-key wallet has its slip from what it signed, so only for those very bytes.
+            val last = first.takeUnless { wallet is PayingVault && again === SECOND_TX }
+            assertEquals(last, wallet.sent, where)
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertEquals(last, wallet.sent, "$where: a read lists it again")
+            assertEquals(listOf(FIRST_TX.txid) to null, wallet.posted to wallet.guard, where)
+            wallet.paysAnother("$where, the next payment")
+        }
+    }
+
+    @Test
+    fun anotherPaymentThatAFoundOneStopsIsNotTheLastOneOutAndNeitherIsTheFoundOne() {
+        for ((payee, sats) in listOf(OTHER_PAYEE to PAID_SATS, FIRST_PAYEE to PAID_SATS + 1)) for (wallet in everyPayer()) {
+            val where = "$wallet, $sats to $payee"
+            wallet.clock = PRESSED - 86_400
+            wallet.paysAnother("$where, the day before")
+            val before = wallet.sent
+            wallet.opensSend()
+            wallet.clearedAtPressed()
+            // A new way into a several-key send shows nothing of the last one.
+            val last = before.takeUnless { wallet is PayingVault }
+            wallet.fills(payee, sats)
+            assertTrue(wallet.signs(SECOND_TX), where)
+            wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+            assertFalse(wallet.posts(), where)
+            assertEquals(FIRST_TX.txid to true, wallet.form.found?.run { txid to earlier }, where)
+            assertEquals(null to last, wallet.handed to wallet.sent, where)
+            wallet.listed = listing(FIRST_TX)
+            wallet.reads()
+            assertEquals(last, wallet.sent, "$where: a read lists the first one")
+
+            val posted = wallet.posted
+            wallet.clock += 60
+            wallet.fills(payee, sats)
+            assertTrue(wallet.signs(SECOND_TX) && wallet.posts(), "$where: the next try")
+            assertEquals(posted + SECOND_TX.txid, wallet.posted, where)
+            assertEquals(out(SECOND_TX, wallet.feeSats, payee, sats, wallet.clock), wallet.sent, "$where: its own figures")
+        }
+    }
+
+    // The payment that waits goes on waiting, so nothing is out here but the cleared one, which its page only names.
+    @Test
+    fun aRepostOrAFeeBumpHeldBackLeavesTheLastOneOutUntilItsOwnPaymentIsFound() {
+        for (bump in listOf(false, true)) for (wallet in everyPayer()) {
+            if (bump && wallet !is PayingPhoneWallet) continue
+            val where = "$wallet, ${if (bump) "a fee bump" else "a repost"}"
+            wallet.clearedAtPressed()
+            wallet.paysUnknown(SECOND_TX, OTHER_PAYEE)
+            val second = out(SECOND_TX, wallet.feeSats, OTHER_PAYEE, at = wallet.clock)
+            if (bump) assertTrue((wallet as PayingPhoneWallet).chain.prepareReplacementNow(Replacement.FeeBump, 20), where)
+            wallet.clock += 60
+            wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+            val end = if (bump) (wallet as PayingPhoneWallet).chain.postReplacementNow() else wallet.reposts()
+            assertEquals<Repost>(Repost.Stopped(CLEARED_IS_OUT, FIRST_TX.txid), end, where)
+            assertNull(wallet.sent, where)
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, where)
+
+            wallet.listed = listing(SECOND_TX) + listing(FIRST_TX)
+            wallet.reads()
+            assertEquals(second, wallet.sent, "$where: a read finds the second one too")
+            assertNull(wallet.guard, where)
+
+            // The page named the first one under a payment that waited, so the next one is told of it, once.
+            wallet.opensSend()
+            wallet.fills(OTHER_PAYEE, 55_000L)
+            assertTrue(wallet.signs(CANCEL_TX), where)
+            assertFalse(wallet.posts(), "$where: the next payment")
+            assertEquals(FIRST_TX.txid to true, wallet.form.found?.run { txid to earlier }, where)
+            assertEquals(second.takeUnless { wallet is PayingVault }, wallet.sent, where)
+            wallet.paysAnother("$where, the one after it")
+        }
+    }
+
+    /** [FIRST_TX] posted at [PRESSED] with no answer, and cleared ten minutes later while no node knew it. */
+    private fun PayingWallet.clearedAtPressed() {
+        clock = PRESSED
+        paysUnknown()
+        clock += 600
+        assertEquals(ClearAnswer.Cleared, clearGuard(), "$this")
+    }
+
+    /** A new payment, unlike every other of the test, goes with the first tap and is the last one out. */
+    private fun PayingWallet.paysAnother(where: String) {
+        opensSend()
+        fills(OTHER_PAYEE, 44_000L)
+        val tx = relocked(0x30).let { (txid, hex) -> SignedTx(txid, hex) }
+        assertTrue(signs(tx) && posts(), "$where: $line, ${form.found}")
+        assertEquals(out(tx, feeSats, OTHER_PAYEE, 44_000L, clock), sent, where)
+        assertEquals(sent, handed, where)
+    }
+
     @Test
     fun aPaymentThatOneWalletOfAKeyPostedIsNotTheOtherOnesLast() {
         for (first in 0..1) for (reader in 0..1) {

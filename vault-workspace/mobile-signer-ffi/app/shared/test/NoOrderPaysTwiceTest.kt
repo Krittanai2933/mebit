@@ -20,6 +20,9 @@ import kotlin.test.fail
  *   payment those bytes are of. Nor while an earlier one was cleared and no node can say. A clear counts for 14 days of the phone's clock. The
  *   next payment that takes its guard after them, or the next clear, may drop it, and that lets out no payment that took its guard before.
  * - Bytes leave only with their guard on the phone.
+ * - What a slip draws from ([PayingWallet.sent], [PayingWallet.handed]) is a payment that the nodes took, with the recipient, the amount and the time
+ *   of that one, and never a cancel. The pages open one slip at most of each payment.
+ * - A page that emptied its form for a payment that is out said so for good: no new payment of that run stops for it again.
  *
  * At the end of every order the nodes answer and blocks come, and the user must get out by what the pages offer: the read, the clear, and a new payment.
  */
@@ -61,12 +64,17 @@ class NoOrderPaysTwiceTest {
      * when it was, by the phone's clock, and [forgotAt] is the step at which the phone could first drop it. [guardedAt] is the one at which its guard
      * went to the phone.
      */
-    private class Payment(val txs: MutableList<Tx>, val begun: Int) {
+    private class Payment(val txs: MutableList<Tx>, val begun: Int, val payee: String, val sats: Long) {
         var toldAt: Int? = null
         var cleared: Long? = null
         var forgotAt: Int? = null
         var guardedAt: Int? = null
         val left = mutableSetOf<String>()
+
+        /** By txid, the phone's clock as the last guard of it was written. */
+        val sentAt = mutableMapOf<String, Long>()
+        var slips = 0
+        var saidByForm = false
     }
 
     /** [wallets] are one wallet, or the two of one key, whose Send the user has open for one of them at a time. */
@@ -75,6 +83,12 @@ class NoOrderPaysTwiceTest {
         private val payments = mutableListOf<Payment>()
         private val onNodes = atomic(emptySet<String>())
         private val inBlock = mutableSetOf<String>()
+
+        /** Every transaction the nodes ever took, though a replacement can have taken its place since. */
+        private val taken = atomic(emptySet<String>())
+
+        /** The payment whose slip the page would open now, as [com.mebit.app.feature.send.SlipOnceFound] asks for it. */
+        private var slip: PostedPayment? = null
         private val silent = atomic(false)
         private var time = 0
         private var made = 0x40
@@ -125,6 +139,9 @@ class NoOrderPaysTwiceTest {
                 listOf(PayingPhoneWallet(left, payments), PayingDeviceWallet(left, payments, wallets.firstNotNullOf { (it as? PayingDeviceWallet)?.chain?.wallet }))
             }
             wallet = wallets.first { it::class == wallet::class }
+            // The run that knew what it had said is gone, and so is what its slip drew from.
+            payments.forEach { it.saidByForm = false }
+            slip = null
             meets()
         }
 
@@ -133,6 +150,7 @@ class NoOrderPaysTwiceTest {
             val chain = of(txid).txs.map { it.signed.txid }
             if (chain.any { it in inBlock && it != txid }) return false
             onNodes.update { it - chain.toSet() + txid }
+            taken.update { it + txid }
             return true
         }
 
@@ -162,11 +180,13 @@ class NoOrderPaysTwiceTest {
             payment.left += txid
             val guardedAt = payment.guardedAt ?: time.also {
                 payment.guardedAt = it
+                payment.sentAt.clear()
                 // The user pays it again, and its last clear with that counts no more.
                 payment.cleared = null
                 payment.forgotAt = null
                 dropsOld()
             }
+            payment.sentAt.getOrPut(txid) { clock }
             val held = wallet.file.guardOf(wallet.guardKey) as? UnconfirmedSend
             if (held?.txid != txid) wrong("$txid leaves with the guard of ${held?.txid}")
             if (!payment.txs.first { it.signed.txid == txid }.pays) return
@@ -185,17 +205,44 @@ class NoOrderPaysTwiceTest {
         }
 
         /** What the pages say of a payment that is out. */
-        private fun reads(): String? = wallet.form.found?.txid.also(::told)
+        private fun reads(): String? = wallet.form.found?.txid.also(::told).also { if (it != null) of(it).saidByForm = true }
+
+        /** What a slip shows as [sent] is right. */
+        private fun drawn(sent: PostedPayment) {
+            val payment = of(sent.txid)
+            val what = "the slip of ${name(payment)}"
+            if (sent.cancelled || sent.earlier || payment.txs.none { it.signed.txid == sent.txid && it.pays }) wrong("$what shows no payment: $sent")
+            if (sent.txid !in taken.value) wrong("$what shows a payment that no node took: $sent")
+            val truth = listOf(payment.payee, payment.sats, payment.sentAt[sent.txid])
+            if (listOf<Any?>(sent.request.destination, sent.amountSats, sent.sinceSeconds) != truth) wrong("$what is wrong: $sent, and not $truth")
+        }
+
+        private fun opensSlip(sent: PostedPayment) = of(sent.txid).run { if (++slips > 1) wrong("${name(this)} opens $slips slips, now with $sent") }
+
+        /**
+         * The slip that the page of a one-key wallet opens once a read or a clear found its payment, as if that page had signed every payment, so it
+         * opens here more often than in the app. A several-key wallet's slip is of the payment it holds signed.
+         */
+        private fun looksForASlip() {
+            wallets.mapNotNull { it.sent }.forEach(::drawn)
+            val now = wallet.sent?.takeIf { if (wallet is PayingVault) true else it == wallet.form.found && wallet.guard == null }
+            if (now != null && now != slip) opensSlip(now)
+            slip = now
+        }
 
         private fun pays(payee: String, sats: Long, arrives: Boolean, answers: Boolean = false): Boolean {
-            val payment = Payment(mutableListOf(Tx(sign(), pays = true)), ++time)
+            val payment = Payment(mutableListOf(Tx(sign(), pays = true)), ++time, payee, sats)
             wallet.fills(payee, sats)
             if (!wallet.signs(payment.txs[0].signed)) wrong("the core signs nothing: ${wallet.line}")
             payments += payment
+            val said = payments.filter { it.saidByForm }
             val out = posting(arrives, answers) { wallet.posts() }
             if (payment.left.isEmpty()) stops++
             if (out) told(payment.txs[0].signed.txid)
             time++
+            wallet.form.found?.let { of(it.txid) }?.let { if (it in said) wrong("${name(payment)} stops for ${name(it)}, which the form named before") }
+            // A several-key wallet's slip opens from what it holds, below.
+            if (out && wallet !is PayingVault) opensSlip(checkNotNull(wallet.handed).also(::drawn))
             reads()
             return out
         }
@@ -218,6 +265,7 @@ class NoOrderPaysTwiceTest {
             val held = guard ?: return false
             val tx = sign()
             if (kind == Replacement.Cancel) phone.cancel = tx else phone.bump = tx
+            phone.bumpSats = of(held.txid).sats
             val signed = phone.chain.prepareReplacementNow(kind, 20)
             if (!signed) return if (kind == Replacement.FeeBump && held.holdsCancel) false else wrong("no replacement: ${phone.line}")
             of(held.txid).txs += Tx(tx, pays = kind == Replacement.FeeBump)
@@ -282,7 +330,9 @@ class NoOrderPaysTwiceTest {
         }
 
         /** Whether [step] did something here, so a longer order that begins with one that did not is the same as a shorter one. */
-        fun does(step: Step): Boolean {
+        fun does(step: Step): Boolean = steps(step).also { looksForASlip() }
+
+        private fun steps(step: Step): Boolean {
             time++
             val phone = wallet as? PayingPhoneWallet
             val vault = wallet as? PayingVault
@@ -347,7 +397,7 @@ class NoOrderPaysTwiceTest {
                         else -> (w as PayingVault).send.clearOffered()
                     }
                     if (!offered) wrong("no clear is offered for the guard of ${held.txid}")
-                    when (val end = clears()) {
+                    when (val end = clears().also { looksForASlip() }) {
                         ClearAnswer.Cleared -> Unit
                         ClearAnswer.NotAsked -> wrong("the nodes answer, and the clear says they do not")
                         is ClearAnswer.Waits -> {
@@ -359,7 +409,9 @@ class NoOrderPaysTwiceTest {
                     }
                 } else {
                     wallet.opensSend()
-                    if (pays(OTHER_PAYEE, 44_000L, arrives = true, answers = true)) return
+                    looksForASlip()
+                    if (pays(OTHER_PAYEE, 44_000L, arrives = true, answers = true)) return looksForASlip()
+                    looksForASlip()
                     // Stopped, so the page says which payment is out, or shows the guard that the key's other wallet holds, or says that one waits for its block.
                     if (wallet.form.found != null || guard != null && wallet.line == EARLIER_UNSETTLED) return@repeat
                     if (wallet.line != EARLIER_WAITS) wrong("a payment that did not go says ${wallet.line}")
