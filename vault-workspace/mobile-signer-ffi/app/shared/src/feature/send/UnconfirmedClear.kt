@@ -29,11 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.Copier
@@ -59,6 +57,7 @@ import com.mebit.app.data.amountCutLine
 import com.mebit.app.data.replacementQuestion
 import com.mebit.app.rememberCopier
 import com.mebit.app.ui.components.PrimaryCta
+import com.mebit.app.ui.components.rememberAnswerScroll
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbBorder
 import com.mebit.app.ui.theme.MbEyebrow
@@ -92,7 +91,7 @@ internal fun UnconfirmedClearControl(
     val shown = wallet.unconfirmedSend
     val from = repost.signFailure?.from ?: repost.replaced?.from
     val stopped = shown != null && from != null && from != (shown as? UnconfirmedSend)?.txid && wallet.lastError == EARLIER_UNSETTLED
-    if (stopped) Note(EARLIER_UNSETTLED, "replacement_stopped")
+    if (stopped) Note(EARLIER_UNSETTLED, "replacement_stopped", Modifier.bringIntoViewRequester(repost.signAnswer).bringIntoViewRequester(repost.postAnswer))
     UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost) { pending ->
         if (wallet.keyPresent) {
             PhoneReplacementControls(wallet, draft, quote, repost, scope, confirmReplacement, pending)
@@ -120,6 +119,7 @@ internal fun UnconfirmedClearControl(
     replacements: @Composable (UnconfirmedSend) -> Unit = {},
 ) {
     val pending = exits.unconfirmedSend ?: return
+    val answers = rememberAnswerScroll()
     var offered by remember(pending) { mutableStateOf(exits.unconfirmedClearOffered()) }
     // The clock decides only when to offer the link, and a tick keeps that offer honest while the screen stays open.
     LaunchedEffect(pending) {
@@ -134,28 +134,49 @@ internal fun UnconfirmedClearControl(
         PrimaryCta(
             if (repost.step == Step.Retry) copy.running else copy.label,
             "unconfirmed_repost",
-            { repost.start(scope, pending.txid, confirmRepost, draft, cancel = pending.holdsCancel) { exits.repost(pending) } },
+            {
+                val retry = repost.start(scope, pending.txid, confirmRepost, draft, cancel = pending.holdsCancel) { exits.repost(pending) }
+                scope.launch {
+                    retry.join()
+                    answers.show(repost.outAnswer, repost.retryAnswer)
+                }
+            },
             enabled = !repost.running && !repost.asking,
             height = 44.dp,
         )
-        when (val end = repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
-            Repost.Unknown -> Note(copy.unknown, "unconfirmed_repost_unknown")
-            Repost.Refused -> Note(copy.refused, "unconfirmed_repost_refused")
-            Repost.Failed -> Note(copy.failed, "unconfirmed_repost_failed")
-            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "unconfirmed_repost_stopped")
-            Repost.Out, Repost.Found, null -> Unit
-        }
+        RetryNote(repost, pending, copy)
         replacements(pending)
     }
     if (!offered || repost.running) return
-    ClearExit(pending, onAsking = { repost.asking = it }) { exits.clearUnconfirmedSend(pending, draft) }
+    ClearExit(
+        pending,
+        onAsking = {
+            repost.asking = it
+            // Where the payment went stands on the page and not in the card, which left with the guard.
+            if (!it && exits.unconfirmedSend != pending) scope.launch { answers.show(repost.outAnswer) }
+        },
+    ) { exits.clearUnconfirmedSend(pending, draft) }
+}
+
+/** Under the retry of the guard [pending], how the last one ended that did not put it out, in the words of [copy]. */
+@Composable
+internal fun RetryNote(repost: RepostAttempt, pending: UnconfirmedSend, copy: RetryCopy) {
+    val here = Modifier.bringIntoViewRequester(repost.retryAnswer)
+    when (val end = repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
+        Repost.Unknown -> Note(copy.unknown, "unconfirmed_repost_unknown", here)
+        Repost.Refused -> Note(copy.refused, "unconfirmed_repost_refused", here)
+        Repost.Failed -> Note(copy.failed, "unconfirmed_repost_failed", here)
+        is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "unconfirmed_repost_stopped", modifier = here)
+        Repost.Out, Repost.Found, null -> Unit
+    }
 }
 
 /**
  * The text link that opens the clear of the guard [pending], then the confirm in its place ([clearConfirm]). Its button runs [clear], which asks
  * the nodes first, and stays off with a running line until they answered, with [onAsking] told both ends. ยกเลิก closes the confirm and gives the
- * question up, as leaving the page does. An answer that keeps the guard shows under the button. The confirm scrolls into view as it opens and
- * as it grows, because its warning is what stops a second payment.
+ * question up, as leaving the page does. An answer that keeps the guard shows under the button. As the confirm opens the page scrolls to its
+ * end, the warning that stops a second payment and both buttons, so where the card is taller than the page it is cut at its top, through the
+ * txids. An answer scrolls into view with ยกเลิก under it.
  */
 @Composable
 internal fun ClearExit(pending: Unsettled, onAsking: (Boolean) -> Unit = {}, clear: suspend () -> ClearAnswer) {
@@ -167,66 +188,71 @@ internal fun ClearExit(pending: Unsettled, onAsking: (Boolean) -> Unit = {}, cle
     val scope = key(pending) { rememberCoroutineScope() }
     val text = clearConfirm(pending)
     val copier = rememberCopier()
+    val answers = rememberAnswerScroll()
+    val card = remember { BringIntoViewRequester() }
+    val end = remember { BringIntoViewRequester() }
+    val said = remember { BringIntoViewRequester() }
     Spacer(modifier = Modifier.height(12.dp))
     if (!confirming) {
-        LinkRow(text.link, "unconfirmed_clear") { confirming = true }
+        LinkRow(text.link, "unconfirmed_clear") {
+            confirming = true
+            // The end first. A card taller than the page then stays there, because all of it cannot show, and a card that fits shows whole.
+            scope.launch { answers.show(end, card) }
+        }
         return
     }
     val shape = RoundedCornerShape(16.dp)
-    Column(modifier = Modifier.keptInView().fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp)) {
+    Column(modifier = Modifier.bringIntoViewRequester(card).fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(start = 16.dp, top = 16.dp, end = 16.dp)) {
         text.named?.let { Text(it, color = MbNavyInk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp, modifier = Modifier.testTag(text.tag)) }
         text.txids.forEachIndexed { i, txid ->
             if (i > 0) Spacer(modifier = Modifier.height(12.dp))
             TxidToCopy("txid", txid, "${text.tag}_$i", copier, which = "txid ${i + 1} จาก ${text.txids.size}".takeIf { text.txids.size > 1 })
         }
         Spacer(modifier = Modifier.height(6.dp))
-        Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
-        Spacer(modifier = Modifier.height(12.dp))
-        PrimaryCta(
-            if (asking) CLEAR_ASKING else text.confirm,
-            "unconfirmed_clear_confirm",
-            {
-                if (question?.isActive != true) question = scope.launch {
-                    asking = true
-                    onAsking(true)
-                    answer = null
-                    try {
-                        answer = clear()
-                    } finally {
-                        asking = false
-                        onAsking(false)
+        Column(modifier = Modifier.bringIntoViewRequester(end)) {
+            Text(text.warning, color = MbNavyInk, fontSize = 14.sp, lineHeight = 20.sp)
+            Spacer(modifier = Modifier.height(12.dp))
+            PrimaryCta(
+                if (asking) CLEAR_ASKING else text.confirm,
+                "unconfirmed_clear_confirm",
+                {
+                    if (question?.isActive != true) question = scope.launch {
+                        asking = true
+                        onAsking(true)
+                        answer = null
+                        try {
+                            answer = clear()
+                        } finally {
+                            asking = false
+                            onAsking(false)
+                        }
+                        // On its own, because the button takes no tap while the question runs.
+                        scope.launch { answers.show(said) }
                     }
+                },
+                enabled = !asking,
+                height = 44.dp,
+            )
+            Column(modifier = Modifier.bringIntoViewRequester(said).padding(bottom = 16.dp)) {
+                when (val kept = answer) {
+                    ClearAnswer.NotSaved -> Note(text.failed, "unconfirmed_clear_failed")
+                    ClearAnswer.NotAsked -> Note(EARLIER_NOT_ASKED, "unconfirmed_clear_not_asked")
+                    is ClearAnswer.Waits -> NoteWithTxid(EARLIER_WAITS, kept.txid, "unconfirmed_clear_waits", copier)
+                    ClearAnswer.Cleared, is ClearAnswer.Out, null -> Unit
                 }
-            },
-            enabled = !asking,
-            height = 44.dp,
-        )
-        when (val kept = answer) {
-            ClearAnswer.NotSaved -> Note(text.failed, "unconfirmed_clear_failed")
-            ClearAnswer.NotAsked -> Note(EARLIER_NOT_ASKED, "unconfirmed_clear_not_asked")
-            is ClearAnswer.Waits -> NoteWithTxid(EARLIER_WAITS, kept.txid, "unconfirmed_clear_waits", copier)
-            ClearAnswer.Cleared, is ClearAnswer.Out, null -> Unit
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) {
-            question?.cancel()
-            answer = null
-            confirming = false
+                Spacer(modifier = Modifier.height(4.dp))
+                LinkRow("ยกเลิก", "unconfirmed_clear_cancel", color = MbBody) {
+                    question?.cancel()
+                    answer = null
+                    confirming = false
+                }
+            }
         }
     }
 }
 
 /** The clear's button while the nodes are asked. Draft copy awaiting design review (open item 119). */
 private const val CLEAR_ASKING = "กำลังถามโหนด…"
-
-/** Scrolls the page to show all of this when it appears and whenever its size changes. */
-@Composable
-private fun Modifier.keptInView(): Modifier {
-    val requester = remember { BringIntoViewRequester() }
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    LaunchedEffect(size) { if (size != IntSize.Zero) requester.bringIntoView() }
-    return bringIntoViewRequester(requester).onSizeChanged { size = it }
-}
 
 /** The words of the retry of a guard's own bytes, a draft awaiting design review. */
 internal class RetryCopy(val label: String, val running: String, val unknown: String, val refused: String, val failed: String)
@@ -326,17 +352,19 @@ private fun PhoneReplacementControls(
     confirmReplacement: suspend (Replacement) -> Boolean,
     pending: UnconfirmedSend,
 ) {
+    val answers = rememberAnswerScroll()
     repost.replaced?.takeIf { pending.txid == it.from || pending.txid == it.txid }?.let { last ->
         val copy = last.kind.copy
+        val here = Modifier.bringIntoViewRequester(repost.postAnswer)
         when (val end = last.outcome) {
-            Repost.Unknown -> Note(copy.unknown, "replacement_unknown")
-            Repost.Refused -> Note(copy.refused, "replacement_refused")
-            Repost.Failed -> Note(copy.failed, "replacement_failed")
-            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "replacement_cleared")
+            Repost.Unknown -> Note(copy.unknown, "replacement_unknown", here)
+            Repost.Refused -> Note(copy.refused, "replacement_refused", here)
+            Repost.Failed -> Note(copy.failed, "replacement_failed", here)
+            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "replacement_cleared", modifier = here)
             Repost.Out, Repost.Found -> Unit
         }
     }
-    repost.signFailure?.takeIf { it.from == pending.txid && it.line != EARLIER_UNSETTLED }?.let { Note(it.line, "replacement_not_signed") }
+    repost.signFailure?.takeIf { it.from == pending.txid && it.line != EARLIER_UNSETTLED }?.let { Note(it.line, "replacement_not_signed", Modifier.bringIntoViewRequester(repost.signAnswer)) }
     when (val step = repost.step) {
         is Step.Sign -> Note(step.kind.copy.signing, "replacement_signing")
         is Step.Post -> Note(step.kind.copy.posting, "replacement_posting")
@@ -345,15 +373,32 @@ private fun PhoneReplacementControls(
     if (repost.running) return
     val held = wallet.heldReplacement?.takeIf { it.replaces.txid == pending.txid }
     if (held != null) {
-        ReplacementCard(held, quote, enabled = !repost.asking, onConfirm = { repost.postReplacement(scope, held, draft) { wallet.postReplacement() } }, onDrop = wallet::dropHeldReplacement)
+        ReplacementCard(
+            held,
+            quote,
+            enabled = !repost.asking,
+            onConfirm = {
+                val post = repost.postReplacement(scope, held, draft) { wallet.postReplacement() }
+                scope.launch {
+                    post.join()
+                    answers.show(repost.outAnswer, repost.postAnswer)
+                }
+            },
+            onDrop = wallet::dropHeldReplacement,
+            modifier = Modifier.bringIntoViewRequester(repost.signAnswer),
+        )
         return
     }
     for (kind in repost.offers(pending)) {
         val label = if (kind == Replacement.Cancel && pending.holdsCancel) "ยกเลิกอีกครั้งด้วยค่าธรรมเนียมที่สูงขึ้น" else kind.copy.link
         Spacer(modifier = Modifier.height(12.dp))
         LinkRow(label, kind.copy.tag, enabled = !repost.asking) {
-            repost.startReplacement(scope, kind, pending.txid, { confirmReplacement(kind) }) {
+            val signing = repost.startReplacement(scope, kind, pending.txid, { confirmReplacement(kind) }) {
                 if (wallet.prepareReplacement(kind, wallet.feeTiers().fast)) null else wallet.lastError ?: "เตรียมรายการใหม่ไม่สำเร็จ ลองใหม่ภายหลัง"
+            }
+            scope.launch {
+                signing.join()
+                answers.show(repost.signAnswer)
             }
         }
     }
@@ -361,12 +406,12 @@ private fun PhoneReplacementControls(
 
 /** The card of a signed replacement before its post. It shows what it pays, its new fee and what the user must know, with the confirm and a way back. */
 @Composable
-private fun ReplacementCard(held: HeldReplacement, quote: FiatQuote?, enabled: Boolean, onConfirm: () -> Unit, onDrop: () -> Unit) {
+private fun ReplacementCard(held: HeldReplacement, quote: FiatQuote?, enabled: Boolean, onConfirm: () -> Unit, onDrop: () -> Unit, modifier: Modifier) {
     val amount = amountText(held.prepared.amountSats.toLong(), LocalBtcUnit.current)
     val copy = held.kind.copy
     Spacer(modifier = Modifier.height(12.dp))
     val shape = RoundedCornerShape(16.dp)
-    Column(modifier = Modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp).testTag("replacement_card")) {
+    Column(modifier = modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp).testTag("replacement_card")) {
         when (held.kind) {
             Replacement.FeeBump -> ReviewRow("ผู้รับเดิม", amount, tag = "replacement_amount")
             Replacement.Cancel -> Text("คืน $amount เข้ากระเป๋านี้", color = MbNavyInk, fontSize = 14.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp, modifier = Modifier.testTag("replacement_amount"))
@@ -441,18 +486,27 @@ private val CANCEL_COPY = ReplacementCopy(
 
 /** One line under a control, in the colour of the screen's warnings. */
 @Composable
-private fun Note(line: String, tag: String) {
+private fun Note(line: String, tag: String, modifier: Modifier = Modifier) {
     Spacer(modifier = Modifier.height(6.dp))
-    Text(line, color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = Modifier.testTag(tag))
+    NoteText(line, tag, modifier)
+}
+
+@Composable
+private fun NoteText(line: String, tag: String, modifier: Modifier = Modifier) {
+    Text(line, color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = modifier.testTag(tag))
 }
 
 /** A [Note], and the whole [txid] of the payment it speaks of under it when there is one, whose tag is [tag] and "_txid". */
 @Composable
-internal fun NoteWithTxid(line: String, txid: String?, tag: String, copier: Copier = rememberCopier()) {
-    Note(line, tag)
-    if (txid == null) return
+private fun NoteWithTxid(line: String, txid: String?, tag: String, copier: Copier = rememberCopier(), modifier: Modifier = Modifier) {
     Spacer(modifier = Modifier.height(6.dp))
-    TxidToCopy("txid", txid, "${tag}_txid", copier)
+    Column(modifier = modifier) {
+        NoteText(line, tag)
+        if (txid != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            TxidToCopy("txid", txid, "${tag}_txid", copier)
+        }
+    }
 }
 
 /**
@@ -460,12 +514,14 @@ internal fun NoteWithTxid(line: String, txid: String?, tag: String, copier: Copi
  * After a repost or a fee bump the guard and its controls are gone, so this line says where the payment went. What a read found with no form to
  * tell ([GuardExits.foundUntold]) is named here in place of what was posted, and so is that of the last guard the page showed, which may be of
  * an earlier run. A cancel that is out keeps its guard until a block holds it, so the line says to wait, and says nothing once that guard is gone.
+ * It stands at [RepostAttempt.outAnswer].
  */
 @Composable
 internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: SendDraft) {
     val guard = wallet.unconfirmedSend as? UnconfirmedSend
     SideEffect { if (guard != null) repost.shown = guard }
-    draft.found?.let { return PaymentFoundNote(it) }
+    val here = Modifier.bringIntoViewRequester(repost.outAnswer)
+    draft.found?.let { return PaymentFoundNote(it, here) }
     val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out }
     val posted = replaced?.txid ?: repost.outTxid
     val left = repost.shown?.takeIf { posted == null && guard == null }
@@ -473,16 +529,16 @@ internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: Send
     val cancel = left?.holdsCancel ?: if (replaced != null) replaced.kind == Replacement.Cancel else repost.done?.cancel == true
     val found = wallet.foundUntold(last)
     when {
-        found != null -> if (cancel && found == last) CancelledNote(found) else RepostOutNote(found)
+        found != null -> if (cancel && found == last) OutNote(CANCELLED, found, "payment_found_cancelled", here) else RepostOutNote(found, here)
         posted == null -> Unit
-        !cancel -> if (replaced != null) OutNote(FEE_BUMP_COPY.out, posted, "replacement_out") else RepostOutNote(posted)
-        posted == guard?.txid -> OutNote(CANCEL_COPY.out, posted, "replacement_out")
+        !cancel -> if (replaced != null) OutNote(FEE_BUMP_COPY.out, posted, "replacement_out", here) else RepostOutNote(posted, here)
+        posted == guard?.txid -> OutNote(CANCEL_COPY.out, posted, "replacement_out", here)
     }
 }
 
 /** What a screen shows once a repost on it ended with the payment [txid] out, or a read found that payment while the form asks for another. */
 @Composable
-internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการเดิมออกไปแล้ว", txid, "unconfirmed_repost_out")
+internal fun RepostOutNote(txid: String, modifier: Modifier = Modifier) = OutNote(REPOST_OUT, txid, "unconfirmed_repost_out", modifier)
 
 /**
  * What a screen shows in place of a payment of unknown outcome that is out, [found] by a read of the chain or when the nodes were asked: that it
@@ -490,13 +546,16 @@ internal fun RepostOutNote(txid: String) = OutNote("ส่งรายการ�
  * payment, and a second one says that what was typed did not go. No Penpot board has these lines yet (open item 119).
  */
 @Composable
-internal fun PaymentFoundNote(found: PostedPayment) {
-    when {
-        found.cancelled -> CancelledNote(found.txid)
-        found.earlier -> RepostOutNote(found.txid)
-        else -> OutNote("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
+internal fun PaymentFoundNote(found: PostedPayment, modifier: Modifier = Modifier) {
+    Spacer(modifier = Modifier.height(12.dp))
+    Column(modifier = modifier) {
+        when {
+            found.cancelled -> OutLine(CANCELLED, found.txid, "payment_found_cancelled")
+            found.earlier -> OutLine(REPOST_OUT, found.txid, "unconfirmed_repost_out")
+            else -> OutLine("รายการนี้ส่งออกไปแล้ว", found.txid, "payment_found_out")
+        }
+        if (found.earlier && (found.request.destination.isNotEmpty() || found.request.amountSats > 0)) Note(TYPED_NOT_SENT, "payment_found_typed")
     }
-    if (found.earlier && (found.request.destination.isNotEmpty() || found.request.amountSats > 0)) Note(TYPED_NOT_SENT, "payment_found_typed")
 }
 
 /**
@@ -514,14 +573,17 @@ internal fun SlipOnceFound(wallet: HomeSource, draft: SendDraft, running: Boolea
 
 private const val TYPED_NOT_SENT = "รายการที่กรอกไว้ยังไม่ได้ส่ง ถ้าเป็นคนละรายการกับรายการเดิม ให้กรอกแล้วส่งใหม่ได้"
 
-@Composable
-private fun CancelledNote(txid: String) = OutNote("ยกเลิกรายการนี้แล้ว", txid, "payment_found_cancelled")
+private const val REPOST_OUT = "ส่งรายการเดิมออกไปแล้ว"
+private const val CANCELLED = "ยกเลิกรายการนี้แล้ว"
 
 @Composable
-private fun OutNote(line: String, txid: String, tag: String) {
+private fun OutNote(line: String, txid: String, tag: String, modifier: Modifier) {
     Spacer(modifier = Modifier.height(12.dp))
-    TxidToCopy("$line · txid", txid, tag, rememberCopier())
+    Column(modifier = modifier) { OutLine(line, txid, tag) }
 }
+
+@Composable
+private fun OutLine(line: String, txid: String, tag: String) = TxidToCopy("$line · txid", txid, tag, rememberCopier())
 
 /**
  * [words], a chip that copies [txid] at their right, and the whole txid under them, for the user to find in an explorer. Lines that share
@@ -591,6 +653,14 @@ internal class RepostAttempt {
 
     /** What Review shows for each txid, the payment signed here under it or, for a cancel, the payment that it takes back. */
     private val figuresByTxid = mutableMapOf<String, PreparedSend>()
+
+    /** Where the page shows what a tap came to, for [AnswerScroll][com.mebit.app.ui.components.AnswerScroll]: under the retry, a replacement signed or why not, and under its post. */
+    val retryAnswer = BringIntoViewRequester()
+    val signAnswer = BringIntoViewRequester()
+    val postAnswer = BringIntoViewRequester()
+
+    /** Where the page says that a payment is out, whichever tap or read said so ([RepostedNote]). */
+    val outAnswer = BringIntoViewRequester()
 
     fun keep(payment: PreparedSend) {
         figuresByTxid[payment.txid] = payment
