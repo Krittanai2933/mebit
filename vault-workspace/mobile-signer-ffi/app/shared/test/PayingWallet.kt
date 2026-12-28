@@ -135,6 +135,28 @@ internal abstract class PayingWallet(private val name: String, val file: FakePla
 
     fun reposts(): Repost = runBlocking { postAgain() }
 
+    /**
+     * Runs [then] once, when the nodes were asked and before the app reads its guard file again, which every step that lets a payment go does first.
+     * The app holds the lock of that file then, so [then] may do only what needs no other thread: [readEnds], and not a whole read.
+     */
+    fun afterTheQuestion(then: () -> Unit) {
+        val says = knows
+        knows = { txid ->
+            file.beforeRead = {
+                file.beforeRead = {}
+                knows = says
+                then()
+            }
+            says(txid)
+        }
+    }
+
+    /** The last step of a read that found [tx], a payment this run posted: what [read] does with it once the history loaded. */
+    fun readEnds(tx: SignedTx) {
+        val send = payments.awaited(guardKey).last { tx.txid in it.chain }
+        check(payments.letGo(guardKey, send, tx.txid)) { "$name drops the guard" }
+    }
+
     /** What the form holds: nothing once a read took the payment off it. */
     fun typed(): List<Any> = listOf(form.destination, form.amountText, form.amountSats, form.sendAllMarked)
 
