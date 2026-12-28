@@ -3107,7 +3107,7 @@ class NavHostIosTest {
         }
     }
 
-    private val clearedIsOut = "รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ ล้างสถานะแล้วส่งใหม่ได้"
+    private val clearedIsOut = "รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ กด \"ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้\" แล้วส่งใหม่"
     private val clearedNotAsked = "ยังถามโหนดไม่ได้ว่ารายการที่ล้างสถานะไปก่อนหน้านี้ออกไปแล้วหรือยัง จึงยังส่งรายการนี้อีกครั้งไม่ได้ ลองใหม่ หรือเปลี่ยนโหนดในหน้าตั้งค่า"
     private val clearedWaits =
         "โหนดเห็นรายการที่ล้างสถานะไปก่อนหน้านี้แล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการนี้อีกครั้งไม่ได้ ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า"
@@ -3202,7 +3202,22 @@ class NavHostIosTest {
         }
     }
 
-    // The line says ล้างสถานะแล้วส่งใหม่ได้, so that way has to work from the page that says it.
+    // The line tells the user to press a link by its name, so the pages that say it under the repost have that link, once the guard is old enough for it.
+    @Test
+    fun theLinkThatTheHeldBackLineNamesIsOnThePageByThatName(): Unit = runBlocking {
+        besideACleared { visit, where ->
+            visit.wallet.knows = { if (it == FIRST_TX.txid) TxSeen.UNCONFIRMED else TxSeen.NOT_KNOWN }
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_stopped")
+            visit.wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+            until("unconfirmed_clear")
+            assertEquals(clearedIsOut.split('"')[1], spoken("unconfirmed_clear").single(), where)
+            assertTrue(takesATap("unconfirmed_clear"), where)
+            assertEquals(clearedIsOut, text("unconfirmed_repost_stopped"), "$where: the line is still there beside it")
+        }
+    }
+
+    // The way on that the line names has to work from the page that says it.
     @Test
     fun theWayOnThatTheHeldBackLineNamesWorksFromTheSamePage(): Unit = runBlocking {
         for (wallet in everyPayer()) clearsOnSend(wallet.holdsASecond()) { nodes, visit ->
