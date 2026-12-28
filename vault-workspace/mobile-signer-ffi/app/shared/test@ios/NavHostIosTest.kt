@@ -4254,7 +4254,7 @@ private val JADE = SavedKey("key_1_aaaa0001", "Jade", "aaaa0001", "tpub-jade", "
 
 /** The app's drawables and fonts read from `shared/composeResources`, because the build puts none beside a test executable. */
 @OptIn(ExperimentalResourceApi::class, ExperimentalForeignApi::class)
-private object SourceResources : ResourceReader {
+internal object SourceResources : ResourceReader {
     private val folder: String = generateSequence(NSBundle.mainBundle.bundlePath) { it.substringBeforeLast('/', "").ifEmpty { null } }
         .map { "$it/shared/composeResources" }
         .first { NSFileManager.defaultManager.fileExistsAtPath(it) }
