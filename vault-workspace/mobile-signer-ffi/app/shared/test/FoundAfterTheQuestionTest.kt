@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -274,11 +275,13 @@ class FoundAfterTheQuestionTest {
         val payments = PendingPayments(file)
         val beside = payments.unseenBeside(next, STRANGER, older = TEST_CHECK)
         assertEquals(setOf(one, two), beside.map { it.send }.toSet())
+        // The count is one for the whole process, and other tests post this transaction too.
+        val before = assertNotNull(payments.postsOf(next))
         assertEquals("posted ${next.hex}", payments.repost(STRANGER, next, beside, { error("nothing was found") }) { "posted $it" })
         payments.found(two, third.txid)
         assertEquals("stopped by ${third.txid}", payments.repost(STRANGER, next, beside, { "stopped by $it" }) { error("the bytes go") })
         assertEquals(guard + text, file.text)
-        assertEquals(1, payments.postsOf(next), "a stopped repost is no post")
+        assertEquals(before + 1, payments.postsOf(next), "a stopped repost is no post")
         val bump = UnconfirmedSend(CANCEL_TX.txid, 1_030L, CANCEL_TX.hex, listOf(next.txid))
         assertEquals(third.txid, assertIs<Swap.Stopped>(payments.swap(STRANGER, next, bump, beside)).txid)
         assertEquals(guard + text, file.text)
