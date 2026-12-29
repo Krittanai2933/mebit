@@ -179,7 +179,6 @@ fn read_descriptor(
     }
     match wallet_describe(stored.clone(), network) {
         Ok(shape) => Ok((stored, shape, form)),
-        // shortcut: script.rs words its refusals as text, so these three are told apart by their wording.
         Err(e) => {
             let why = e.to_string();
             let found = if why.contains("same key") {
@@ -191,6 +190,8 @@ fn read_descriptor(
                 Some("two keys from one phrase")
             } else if why.contains("at most") {
                 Some("more than 15 keys")
+            } else if why.contains("this wallet's keys are at") {
+                Some("key path")
             } else {
                 None
             };
@@ -539,10 +540,12 @@ mod tests {
         );
         // An xpub at the testnet coin type is not this wallet's key.
         let at_1 = main.replace("48'/0'/0'/2'", "48'/1'/0'/2'");
-        assert!(matches!(
+        assert_eq!(
             wallet_file_read(at_1, KeyNetwork::Main),
-            WalletFileRead::Unreadable { .. }
-        ));
+            WalletFileRead::Unsupported {
+                found: "key path".into(),
+            }
+        );
     }
 
     #[test]
