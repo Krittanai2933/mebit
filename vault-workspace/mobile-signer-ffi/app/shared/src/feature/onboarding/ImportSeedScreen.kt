@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.CaptureGuard
 import com.mebit.app.SecretField
+import com.mebit.app.WhenKeyboardRests
 import com.mebit.app.data.ImportSeedDraft
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.POPOVER_ROW
@@ -254,13 +255,15 @@ private fun SeedGrid(
         if (editing) runCatching { focus.requestFocus() }
     }
     // Keep the active row and its list above the keyboard.
-    LaunchedEffect(draft.active, window.shown.size) {
+    val showRow: suspend () -> Unit = {
         if (editing) {
             val top = if (window.shown.isEmpty()) slotTop else minOf(slotTop, placement.top)
             val bottom = maxOf(slotTop + SEED_SLOT, placement.top + POPOVER_ROW * window.shown.size)
             reveal.bringIntoView(Rect(0f, top * density, 1f, bottom * density))
         }
     }
+    LaunchedEffect(draft.active, window.shown.size) { showRow() }
+    WhenKeyboardRests(showRow)
 
     // The popover always fits inside the card (popoverPlacement), so its rows are inside the box and can be tapped.
     BoxWithConstraints(
