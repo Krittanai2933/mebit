@@ -421,7 +421,7 @@ class DescribedWallet internal constructor(
         payments.ended(pending, outcome)
     }
 
-    override fun foundUntold(txid: String): String? = payments.untold[txid]
+    override fun foundUntold(txid: String): FoundTx? = payments.untold[txid]
 
     override suspend fun clearUnconfirmedSend(guard: Unsettled, form: SendDraft): ClearAnswer =
         core.clearAsked(guard, guards.needsBlock(guard), network, payments, nowSeconds, io) { txid, notKnown -> letGo(guard, txid, notKnown, form) }

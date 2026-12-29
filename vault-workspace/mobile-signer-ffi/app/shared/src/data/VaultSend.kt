@@ -392,7 +392,7 @@ class VaultSend internal constructor(
                 draft.reset()
                 dropHeld()
                 lastError = null
-                repostedTxid = guards.foundUntold(earlier.txid) ?: earlier.txid
+                repostedTxid = guards.foundUntold(earlier.txid)?.txid ?: earlier.txid
             }
             outcome
         } finally {

@@ -583,7 +583,7 @@ class PhoneSingleSigChain internal constructor(
         val stop = core.repostStops(held.network, payments, beside)
         // Once a read found the payment meanwhile, the swap below says so.
         if (stop != null && !payments.isFound(earlier)) return@withContext stop
-        val next = UnconfirmedSend(prepared.txid, nowSeconds(), prepared.hex, earlier.replaces + earlier.txid, earlier.holdsCancel || held.kind == Replacement.Cancel)
+        val next = earlier.replacedBy(prepared, held.kind, nowSeconds())
         if (stoppedByKey(earlier)) return@withContext Repost.Failed
         var replacement: PostedPayment? = null
         val swap = payments.swap(guards.lineOf(earlier), earlier, next, beside) {
@@ -617,7 +617,7 @@ class PhoneSingleSigChain internal constructor(
         outcome
     }
 
-    override fun foundUntold(txid: String): String? = payments.untold[txid]
+    override fun foundUntold(txid: String): FoundTx? = payments.untold[txid]
 
     override suspend fun clearUnconfirmedSend(guard: Unsettled, form: SendDraft): ClearAnswer =
         core.clearAsked(guard, guards.needsBlock(guard), network, payments, nowSeconds, io) { txid, notKnown -> letGo(guard, txid, notKnown, form) }

@@ -3,6 +3,7 @@ package com.mebit.app.data
 import com.mebit.app.PlainFile
 import com.mebit.app.sha256
 import com.mebit.ffi.signer.AddressType
+import com.mebit.ffi.signer.PreparedSend
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 
@@ -67,8 +68,8 @@ data class PostedSend(
     constructor(payment: PostedPayment, form: SendDraft, onFound: (PostedPayment, formLost: Boolean) -> Unit) : this(mapOf(payment.txid to payment), form, onFound)
 }
 
-/** That a read, or a node that was asked, found [txid] of a guard's chain, and whether the form that asked for it lost it then. */
-private class FoundTx(val txid: String, val formLost: Boolean = false)
+/** That a read, or a node that was asked, found [txid] of a guard's chain, whether it is a cancel ([UnconfirmedSend.cancelledBy]), and whether the form that asked for it lost it then. */
+data class FoundTx(val txid: String, val cancelled: Boolean, val formLost: Boolean = false)
 
 /**
  * The pay-twice guards on this phone: for each wallet, the payment that may be out. A key is 8 hex: a one-key wallet's guardKey, or the
@@ -93,13 +94,15 @@ private class FoundTx(val txid: String, val formLost: Boolean = false)
  * replaces, "fingerprint txid seconds hex replaced,replaced", each 64 lowercase hex, distinct and not the line's own, and "cancel"
  * after them once its chain holds a cancel. A payment that the user cleared is a line of its own, "fingerprint unseen seconds txid,txid", the
  * whole chain, oldest first, each txid 64 lowercase hex and named once, and "cancel" after it once that chain holds one. The seconds are the
- * phone clock at the clear, and a wallet may have several such lines. A file that cannot be read, or holds anything else, is damaged. It may
- * hide any wallet's guard, so it is [DamagedGuard] for every wallet, refuses every claim, and only a user's clear ([settle]) or a
+ * phone clock at the clear, and a wallet may have several such lines. After either "cancel" stands how many transactions come before the first
+ * cancel ([UnconfirmedSend.beforeCancel]), "cancel 2", or "cancel 1-2" once a chain goes on that an older build wrote. The word alone is what
+ * that build wrote of every such chain, and says all there is to say of a payment and its one cancel. A file that cannot be read, or holds
+ * anything else, is damaged. It may hide any wallet's guard, so it is [DamagedGuard] for every wallet, refuses every claim, and only a user's clear ([settle]) or a
  * forget of a key that names an older payment ([keptForErase]) replaces it. One user's clear speaks for one wallet, and the lost guard may be of a wallet deleted since, which no list on the phone names. So
  * the new file starts with "* damaged", which is [DamagedGuard] for every wallet but those with a "fingerprint cleared" line, a wallet
  * made or imported later included. It stays for good, because nothing can say which guards were lost. "fingerprint damaged" is what an
  * earlier build wrote for each wallet it knew of. A build before "* damaged" reads the file as damaged, which refuses every claim, and so does
- * a build before "unseen" with a file that remembers a cleared payment.
+ * a build before "unseen" with a file that remembers a cleared payment, and a build before the number after "cancel" with a file that has one.
  * Only a wallet's own settle deletes its guard, never a forget of the wallet, so the same words imported again still refuse until
  * that payment settles.
  */
@@ -114,7 +117,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     private val toldUnseen = mutableSetOf<String>()
 
     /** What screens read of [foundTxs], which Compose cannot watch: by a guard's txid, the transaction a read found that no form lost. */
-    var untold: Map<String, String> by SteppedState(emptyMap())
+    var untold: Map<String, FoundTx> by SteppedState(emptyMap())
         private set
 
     /** By a one-key wallet's guardKey, its Send form ([sendDraft]). */
@@ -402,14 +405,14 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         show(guard.txid)
     }
 
-    private fun keepFound(guard: UnconfirmedSend, txid: String) {
-        if (foundTxs[guard.txid]?.txid != txid) foundTxs[guard.txid] = FoundTx(txid)
+    private fun keepFound(guard: UnconfirmedSend, txid: String, cancelled: Boolean = guard.cancelledBy(txid)) {
+        if (foundTxs[guard.txid]?.txid != txid) foundTxs[guard.txid] = FoundTx(txid, cancelled)
     }
 
     /** Takes what [foundTxs] says of the guard [txid] to [untold], which is nothing once a form [lost] the payment. Under [guardLock], after the record changed. */
     private fun show(txid: String, lost: Boolean = false) {
         val found = foundTxs[txid]?.takeUnless { lost || it.formLost }
-        untold = if (found == null) untold - txid else untold + (txid to found.txid)
+        untold = if (found == null) untold - txid else untold + (txid to found)
     }
 
     /** Whether a read [found] the payment of [guard] since it was claimed, so whatever its post was answered it is out, or its cancel is. */
@@ -421,8 +424,8 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     /** The first of [cleared] that this run found out, with [outTxid], or null. A read can find one after the nodes were asked, so whatever lets a payment go asks this in the hold of [guardLock] that lets it go. */
     private fun firstOut(cleared: List<Unseen>): Pair<UnconfirmedSend, String>? = cleared.firstNotNullOfOrNull { (send) -> outTxid(send)?.let { send to it } }
 
-    /** The transaction a read [found] of the chain of the guard [txid] when no form lost it then, so whoever posts that guard again says where it went. */
-    fun foundUntold(txid: String): String? = synchronized(guardLock) { foundTxs[txid]?.takeUnless { it.formLost }?.txid }
+    /** What a read [found] of the chain of the guard [txid] when no form lost it then, so whoever posts that guard again says where it went. */
+    fun foundUntold(txid: String): FoundTx? = synchronized(guardLock) { foundTxs[txid]?.takeUnless { it.formLost } }
 
     /** How a post for [guard] that was answered [outcome] ended: out once a read [found] it, whatever the answer was, and [Repost.Found] when its form lost it then. */
     fun ended(guard: UnconfirmedSend, outcome: Repost): Repost = synchronized(guardLock) {
@@ -446,8 +449,10 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         val guards = file?.guards()
         val left = guards?.keepingUnseen { line, cleared -> !cleared.sharesWith(send) || guards.guardBeside(line, cleared, own = fingerprint) }
         if (left != null && left != guards) file.keep(left)
+        // It may be a transaction that only the chain of [send] names.
+        val out = foundTxs[send.txid] ?: FoundTx(send.txid, send.cancelledBy(send.txid))
         for (kept in left?.unseen.orEmpty().values.flatten()) if (kept.sharesWith(send)) {
-            keepFound(kept, foundTxs[send.txid]?.txid ?: send.txid)
+            keepFound(kept, out.txid, out.cancelled)
             toldUnseen += kept.txid
         }
         val post = posts[fingerprint] ?: return@synchronized
@@ -492,12 +497,12 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
         if (send == null || post == null || payment == null) {
             val told = form != null && send != null && found != null && !found.formLost
             inOneStep {
-                if (told) form.takeEarlier(found.txid, cancelled = send.cancelledBy(found.txid))
+                if (told) form.takeEarlier(found.txid, found.cancelled)
                 forget(told)
                 if (send != null) show(send.txid, lost = told)
             }
             if (told) {
-                foundTxs[send.txid] = FoundTx(found.txid, formLost = true)
+                foundTxs[send.txid] = found.copy(formLost = true)
                 answered(fingerprint, send)
             }
             return@synchronized true
@@ -509,7 +514,7 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
                 show(send.txid, lost = it)
             }
         }
-        foundTxs[send.txid] = FoundTx(payment.txid, formLost)
+        foundTxs[send.txid] = found.copy(formLost = formLost)
         if (formLost) answered(fingerprint, send)
         true
     }
@@ -523,9 +528,10 @@ class PendingPayments internal constructor(private val file: PlainFile?) : KeyGu
     fun tell(fingerprint: String, send: UnconfirmedSend, txid: String, next: PostedPayment, form: SendDraft, forget: () -> Unit): Unit = synchronized(guardLock) {
         if (!form.holds(next.request)) return@synchronized
         val payment = posts[fingerprint]?.posted?.get(txid)
-        foundTxs[send.txid] = FoundTx(txid, formLost = true)
+        val found = FoundTx(txid, send.cancelledBy(txid), formLost = true)
+        foundTxs[send.txid] = found
         inOneStep {
-            if (payment == null || !form.takeFound(payment)) form.takeEarlier(txid, payment?.cancelled ?: send.cancelledBy(txid), next)
+            if (payment == null || !form.takeFound(payment)) form.takeEarlier(txid, found.cancelled, next)
             forget()
             show(send.txid)
         }
@@ -599,7 +605,10 @@ private fun PlainFile.keep(guards: Guards): Boolean = if (guards == Guards()) de
 private fun UnconfirmedSend.writable(): Boolean =
     TXID.matches(txid) && (hex == null || txidOf(hex) == txid) &&
         (replaces.isEmpty() || hex != null && replaces.all(REPLACED::matches) && replaces.toSet().size == replaces.size && txid !in replaces) &&
-        (!holdsCancel || replaces.isNotEmpty())
+        cancelsFit()
+
+/** Whether [UnconfirmedSend.beforeCancel] fits the chain of this guard: at least one payment comes before the first cancel, and the last transaction is one. */
+private fun UnconfirmedSend.cancelsFit(): Boolean = !holdsCancel || beforeCancel.first in 1..beforeCancel.last && beforeCancel.last <= replaces.size
 
 /** Every transaction of this guard's chain, oldest first, of which at most one can be out. */
 internal val UnconfirmedSend.chain: List<String> get() = replaces + txid
@@ -607,8 +616,21 @@ internal val UnconfirmedSend.chain: List<String> get() = replaces + txid
 /** Whether one transaction is in both chains, so that no two of all their transactions can both be out. */
 private fun UnconfirmedSend.sharesWith(send: UnconfirmedSend): Boolean = chain.any { it in send.chain }
 
-/** Whether [txid] of this guard's chain is the cancel that ends it. */
-private fun UnconfirmedSend.cancelledBy(txid: String): Boolean = holdsCancel && txid == this.txid
+/**
+ * Whether [txid] of this guard's chain is known to be a cancel. One that an older build did not tell from a payment ([UnconfirmedSend.beforeCancel])
+ * is not, because no text says yet that nobody knows (open item 119).
+ */
+private fun UnconfirmedSend.cancelledBy(txid: String): Boolean = holdsCancel && chain.indexOf(txid) >= beforeCancel.last
+
+/** The guard of [prepared], which replaces the payment of this one as a [kind] of it and is posted at [nowSeconds]. */
+internal fun UnconfirmedSend.replacedBy(prepared: PreparedSend, kind: Replacement, nowSeconds: Long): UnconfirmedSend {
+    val next = UnconfirmedSend(prepared.txid, nowSeconds, prepared.hex, chain, holdsCancel || kind == Replacement.Cancel)
+    return when {
+        holdsCancel -> next.copy(beforeCancel = beforeCancel)
+        next.holdsCancel -> next.copy(beforeCancel = chain.size..chain.size)
+        else -> next
+    }
+}
 
 /** Whether this guard stops what [send]'s would: it is the same payment, or a later one of its chain. */
 private fun UnconfirmedSend.covers(send: UnconfirmedSend): Boolean = txid == send.txid || send.txid in replaces
@@ -618,13 +640,29 @@ private fun encode(guards: Guards): String {
     val lines = guards.lines.map { (fingerprint, guard) ->
         listOf(fingerprint) + when (guard) {
             DamagedGuard -> listOf(DAMAGED_MARK)
-            is UnconfirmedSend -> listOfNotNull(guard.txid, "${guard.sinceSeconds}", guard.hex, guard.replaces.joinToString(",").ifEmpty { null }, CANCEL_MARK.takeIf { guard.holdsCancel })
+            is UnconfirmedSend -> listOfNotNull(guard.txid, "${guard.sinceSeconds}", guard.hex, guard.replaces.joinToString(",").ifEmpty { null }) + guard.cancelFields()
         }
     }
     val unseen = guards.unseen.flatMap { (fingerprint, sends) ->
-        sends.map { listOfNotNull(fingerprint, UNSEEN_MARK, "${it.sinceSeconds}", it.chain.joinToString(","), CANCEL_MARK.takeIf { _ -> it.holdsCancel }) }
+        sends.map { listOf(fingerprint, UNSEEN_MARK, "${it.sinceSeconds}", it.chain.joinToString(",")) + it.cancelFields() }
     }
     return (damage + lines + unseen).joinToString("") { it.joinToString(" ") + "\n" }
+}
+
+/** What ends the line of a chain that holds a cancel: the mark, and how many transactions come before the first cancel unless that is what the mark alone says. */
+private fun UnconfirmedSend.cancelFields(): List<String> = when {
+    !holdsCancel -> emptyList()
+    beforeCancel == 1..replaces.size -> listOf(CANCEL_MARK)
+    else -> listOf(CANCEL_MARK, beforeCancel.run { if (first == last) "$first" else "$first-$last" })
+}
+
+/** This guard with the cancels that [fields], the end of its line, say, or null when [cancelFields] never writes them. */
+private fun UnconfirmedSend.withCancels(fields: List<String>): UnconfirmedSend? {
+    if (fields.isEmpty()) return this
+    val marked = copy(holdsCancel = true)
+    val counts = fields.getOrNull(1)?.split('-')?.map { it.toIntOrNull() ?: return null }
+    val send = if (counts == null) marked else marked.copy(beforeCancel = counts.first()..counts.last())
+    return send.takeIf { it.cancelsFit() && it.cancelFields() == fields }
 }
 
 /** The guards [text] holds, or null when it is anything [encode] never writes. */
@@ -655,9 +693,8 @@ private fun decode(text: String): Guards? {
             continue
         }
         val since = fields.getOrNull(2)?.toLongOrNull()
-        if (fields.size !in 3..6 || since == null) return null
-        if (fields.size == 6 && fields[5] != CANCEL_MARK) return null
-        val send = UnconfirmedSend(fields[1], since, fields.getOrNull(3), fields.getOrNull(4)?.split(',').orEmpty(), holdsCancel = fields.size == 6)
+        if (since == null) return null
+        val send = UnconfirmedSend(fields[1], since, fields.getOrNull(3), fields.getOrNull(4)?.split(',').orEmpty()).withCancels(fields.drop(5)) ?: return null
         // Bytes that are not the line's own transaction could be another payment, so the file is damaged rather than trusted.
         if (!send.writable()) return null
         guards[fields[0]] = send
@@ -668,10 +705,10 @@ private fun decode(text: String): Guards? {
 /** The cleared payment that the [fields] of its line name, or null when [encode] never writes them. A chain that holds a cancel holds the payment it cancels too. */
 private fun unseenIn(fields: List<String>): UnconfirmedSend? {
     val since = fields.getOrNull(2)?.toLongOrNull()
-    if (fields.size !in 4..5 || since == null || fields.size == 5 && fields[4] != CANCEL_MARK) return null
+    if (fields.size < 4 || since == null) return null
     val chain = fields[3].split(',')
-    if (!chain.all(REPLACED::matches) || chain.toSet().size != chain.size || fields.size == 5 && chain.size == 1) return null
-    return UnconfirmedSend(chain.last(), since, replaces = chain.dropLast(1), holdsCancel = fields.size == 5)
+    if (!chain.all(REPLACED::matches) || chain.toSet().size != chain.size) return null
+    return UnconfirmedSend(chain.last(), since, replaces = chain.dropLast(1)).withCancels(fields.drop(4))
 }
 
 /**

@@ -524,12 +524,11 @@ internal fun RepostedNote(repost: RepostAttempt, wallet: GuardExits, draft: Send
     draft.found?.let { return PaymentFoundNote(it, here) }
     val replaced = repost.replaced?.takeIf { it.outcome == Repost.Out }
     val posted = replaced?.txid ?: repost.outTxid
-    val left = repost.shown?.takeIf { posted == null && guard == null }
-    val last = posted ?: left?.txid ?: return
-    val cancel = left?.holdsCancel ?: if (replaced != null) replaced.kind == Replacement.Cancel else repost.done?.cancel == true
+    val last = posted ?: repost.shown?.txid?.takeIf { guard == null } ?: return
+    val cancel = if (replaced != null) replaced.kind == Replacement.Cancel else repost.done?.cancel == true
     val found = wallet.foundUntold(last)
     when {
-        found != null -> if (cancel && found == last) OutNote(CANCELLED, found, "payment_found_cancelled", here) else RepostOutNote(found, here)
+        found != null -> if (found.cancelled) OutNote(CANCELLED, found.txid, "payment_found_cancelled", here) else RepostOutNote(found.txid, here)
         posted == null -> Unit
         !cancel -> if (replaced != null) OutNote(FEE_BUMP_COPY.out, posted, "replacement_out", here) else RepostOutNote(posted, here)
         posted == guard?.txid -> OutNote(CANCEL_COPY.out, posted, "replacement_out", here)
