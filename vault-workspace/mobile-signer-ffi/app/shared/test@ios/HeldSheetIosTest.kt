@@ -304,6 +304,45 @@ class HeldSheetIosTest {
         }
     }
 
+    /** The swipe shrinks the sheet while the finger is on its way, so a letter then has to undo that too. */
+    @Test
+    fun aFirstLetterDuringTheEdgeSwipeOrRightAfterItBringsTheSheetBackWhole() = onEachPage {
+        for ((case, swipe) in listOf<Pair<String, suspend OnPage.() -> Unit>>(
+            "after the swipe" to { edgeSwipe(); keys("a") },
+            "during the swipe" to { edgeSwipe { keys("a") } },
+            "during a swipe that turns round" to { edgeSwipe(finished = false) { keys("a") } },
+        )) {
+            val before = places
+            swipe()
+            rest()
+            usable(before, "a", "a letter $case")
+            choose("seed_passphrase")
+            openSheet()
+        }
+    }
+
+    /** The hold can end before the sheet is back in its place. It then goes on to one end or the other, and never stops between them. */
+    @Test
+    fun aLetterTakenBackAtOnceWhileTheSheetIsHalfPulledLeavesItWholeOrClosed() = onEachPage {
+        for (by in listOf(90f, 850f)) for (lifted in listOf(false, true)) for (frames in listOf(0, 1, 3, 6, 10)) {
+            val case = "${kept.where}, pulled by $by, ${if (lifted) "let go" else "held"}, taken back after $frames frames"
+            val before = places
+            pullHalf(handle, by)
+            if (lifted) lift()
+            keys("a")
+            repeat(frames) { frame() }
+            backspace()
+            rest()
+            if (!lifted) lift()
+            rest()
+            if (open) {
+                assertEquals(before, places, "$case: the sheet stopped half way")
+                closesUnder(back, case)
+            }
+            openSheet()
+        }
+    }
+
     @Test
     fun theKeyboardComesAndGoesUnderAHeldSheetWhichStillClosesOnlyWithItsButtons() = onEachPage {
         val up = places
