@@ -3178,6 +3178,7 @@ pub(crate) mod tests {
     use bitcoin::sighash::EcdsaSighashType;
     use std::fs;
 
+    mod cut_short_lookahead;
     mod cut_short_receive;
     mod spent_coins;
     mod two_reads;
