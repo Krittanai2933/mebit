@@ -307,7 +307,7 @@ class ReplacementTest {
         assertEquals(Replacement.Cancel to CANCEL.second, phone.core.last(), "the cancel replaces the cancel's bytes")
         phone.answer = { throw MobileSignerException.BroadcastUnknown("unknown") }
         assertEquals(Repost.Unknown, phone.wallet.postReplacementNow())
-        val again = UnconfirmedSend(BUMP.first, LATER, BUMP.second, listOf(SIGNED_TXID, CANCEL.first), holdsCancel = true)
+        val again = UnconfirmedSend(BUMP.first, LATER, BUMP.second, listOf(SIGNED_TXID, CANCEL.first), holdsCancel = true, beforeCancel = 1..1)
         assertEquals(again, phone.wallet.unconfirmedSend)
         assertEquals(again, phone.guard())
     }

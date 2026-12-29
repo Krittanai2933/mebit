@@ -16,9 +16,12 @@ internal val KNOWS_NOTHING: (KeyNetwork, String) -> TxSeen = { _, _ -> TxSeen.NO
 /** The user's clear of [guard] over [form], run to its end before it returns. */
 internal fun GuardExits.clearNow(guard: Unsettled, form: SendDraft = SendDraft(141L)): ClearAnswer = runBlocking { clearUnconfirmedSend(guard, form) }
 
-/** The line on which the guard file remembers a payment of [guardKey] that its user cleared at [atSeconds], with every txid of its [chain], oldest first. */
-internal fun unseenLine(guardKey: String, atSeconds: Long, vararg chain: String, cancel: Boolean = false): String =
-    "$guardKey unseen $atSeconds ${chain.joinToString(",")}${if (cancel) " cancel" else ""}\n"
+/**
+ * The line on which the guard file remembers a payment of [guardKey] that its user cleared at [atSeconds], with every txid of its [chain], oldest first.
+ * Of a chain that holds a [cancel] it says how many come before the first one when [beforeCancel] does.
+ */
+internal fun unseenLine(guardKey: String, atSeconds: Long, vararg chain: String, cancel: Boolean = false, beforeCancel: Int? = null): String =
+    "$guardKey unseen $atSeconds ${chain.joinToString(",")}${if (cancel) " cancel" else ""}${beforeCancel?.let { " $it" }.orEmpty()}\n"
 
 /** The lines of this guard file that stop a payment by themselves, so all but those of payments that a user cleared. */
 internal fun FakePlainFile.guardLines(): List<String> = text.orEmpty().lines().filter { it.isNotEmpty() && " unseen " !in it }

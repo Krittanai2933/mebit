@@ -21,18 +21,22 @@ private val SILENT: (String) -> TxSeen = { error("esplora get: no connection") }
 class ClearAsksTheNodesTest {
     private val txs = (1..4).map { n -> relocked(n).let { (txid, hex) -> SignedTx(txid, hex) } }
 
-    /** A guard as the file holds it: the transactions of its chain, oldest first, and whether the last one is a cancel. */
-    private class Chain(val name: String, val txs: List<SignedTx>, val cancel: Boolean = false) {
+    /** A guard as the file holds it: the transactions of its chain, oldest first, whether the last one is a cancel, and how many come before the first cancel when the file says it. */
+    private class Chain(val name: String, val txs: List<SignedTx>, val cancel: Boolean = false, val beforeCancel: Int? = null) {
         val txids = txs.map { it.txid }
         fun line(guardKey: String) = "$guardKey ${txids.last()} 1000 ${txs.last().hex}" +
-            (if (txs.size > 1) " ${txids.dropLast(1).joinToString(",")}" else "") + (if (cancel) " cancel" else "") + "\n"
+            (if (txs.size > 1) " ${txids.dropLast(1).joinToString(",")}" else "") + (if (cancel) " cancel" else "") + beforeCancel?.let { " $it" }.orEmpty() + "\n"
+
+        /** Whether the one at [at] is known to be a cancel. */
+        fun cancels(at: Int) = cancel && at >= (beforeCancel ?: txs.lastIndex)
     }
 
     private val chains = listOf(
         Chain("a payment", txs.take(1)),
         Chain("a fee bump", txs.take(2)),
         Chain("a cancel", txs.take(2), cancel = true),
-        Chain("a second cancel of a fee bump", txs, cancel = true),
+        Chain("a second cancel of a fee bump, in the file of an older build", txs, cancel = true),
+        Chain("a second cancel of a fee bump", txs, cancel = true, beforeCancel = 2),
     )
 
     /** A wallet of each kind in the first moment of a run whose guard file holds [chain], with another payment typed. */
@@ -66,7 +70,7 @@ class ClearAsksTheNodesTest {
             assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
             assertEquals(chain.txids.sorted(), wallet.asked.sorted(), "$where: every transaction is asked about, each once")
             assertNull(wallet.guard, where)
-            assertEquals(unseenLine(wallet.guardKey, 2_000L, *chain.txids.toTypedArray(), cancel = chain.cancel), wallet.file.text, where)
+            assertEquals(unseenLine(wallet.guardKey, 2_000L, *chain.txids.toTypedArray(), cancel = chain.cancel, beforeCancel = chain.beforeCancel), wallet.file.text, where)
             assertEquals(listOf<Any>(OTHER_PAYEE, "0.0007", 70_000L, false), wallet.typed(), "$where: what is typed")
             assertEquals(emptyList(), wallet.posted, where)
         }
@@ -90,7 +94,7 @@ class ClearAsksTheNodesTest {
             assertNull(wallet.file.text, "$where: the file")
             assertEquals(listOf<Any>("", "", 0L, false), wallet.typed(), "$where: this run cannot know what that payment paid, so the user types anew")
             val found = assertNotNull(wallet.form.found, where)
-            assertEquals(out to (chain.cancel && at == chain.txids.lastIndex), found.txid to found.cancelled, where)
+            assertEquals(out to chain.cancels(at), found.txid to found.cancelled, where)
             assertTrue(found.earlier, where)
             val asked = wallet.asked
             wallet.fills(OTHER_PAYEE, 70_000L)
