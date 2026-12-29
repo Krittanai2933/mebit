@@ -52,6 +52,7 @@ import com.mebit.app.data.KeySigner
 import com.mebit.app.data.fakeDeviceAllowed
 import com.mebit.app.data.fakeScript
 import com.mebit.app.data.HardwareAdd
+import com.mebit.app.data.HardwareLink
 import com.mebit.app.data.HardwareRemoval
 import com.mebit.app.data.HardwareWallet
 import com.mebit.app.data.HardwareWallets
@@ -63,6 +64,7 @@ import com.mebit.app.data.KeyRemoval
 import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.PhoneKeyLink
 import com.mebit.app.data.PostedPayment
+import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SingleSigAdd
 import com.mebit.app.data.SingleSigRemoval
@@ -229,7 +231,8 @@ data class Stop(val route: MovieRoute, val place: Place, val hardware: String? =
 
 /**
  * [WalletGate] passes the wallets, the Stop a saved wallet opens at, Welcome's [startNotice], the book and the Safe 7 [pairings].
- * [biometrics] is the phone's owner check, which a test replaces.
+ * [biometrics] is the phone's owner check. A test replaces it and every parameter after it, and the app passes none of them.
+ * [hardwareWallets] null has the host make its own, because they need the device links it picks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -243,6 +246,13 @@ internal fun MebitNavHost(
     unitSettings: UnitSettings = remember { UnitSettings(null) },
     chooseNetwork: (KeyNetwork) -> String? = { null },
     biometrics: Biometrics = rememberBiometrics(),
+    appLock: AppLockState = remember { AppLockState() },
+    quotes: QuoteCache = remember { liveQuoteCache() },
+    singleSigs: SingleSigWallets = remember(vaults, wallets) {
+        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, unopened = { wallets.unopened })
+    },
+    hardwareWallets: HardwareWallets? = null,
+    newVaultSend: (CreatedVault, HardwareLink) -> VaultSend = { vault, link -> VaultSend(vault, wallets.vaultPayments, vaults.network, link = link) },
 ) {
     val backStack = remember { mutableStateListOf(start) }
     val current = backStack.last()
@@ -264,16 +274,12 @@ internal fun MebitNavHost(
     val keyring = remember(vaults, wallets, pairings, fake) {
         KeyringStore(scan = scan, book = vaults, ownKeys = { wallets.ownKeys() }, keyNames = { names.keyNames }, pairings = pairings, openLink = openLink)
     }
-    val singleSigs = remember(vaults, wallets) {
-        SingleSigWallets(vaults, phoneKeys = { wallets.listed }, notKept = wallets::notKept, payments = wallets.payments, unopened = { wallets.unopened })
-    }
-    val hardware = remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, openLink = openLink, scan = scan, keyGuards = wallets.keyGuards) }
+    val hardware = hardwareWallets ?: remember(vaults, wallets, pairings, fake) { HardwareWallets(vaults, pairings, wallets.payments, openLink = openLink, scan = scan, keyGuards = wallets.keyGuards) }
     val vaultDraft = remember(vaults) { VaultDraft(vaults) }
     // One draft per wizard run: it lives while Policy is on the Back stack.
     val createDraft = remember(vaults, inCreateFlow(backStack)) { CreateWalletDraft(wallets::notKept, vaults) }
     // The key or wallet the rename sheet is open for.
     var naming by remember { mutableStateOf<NameTarget?>(null) }
-    val quotes = remember { liveQuoteCache() }
     // One send from one several-key wallet, made new by every way into 5.1, so a payment and its signatures never outlive the visit.
     var vaultSend by remember { mutableStateOf<VaultSend?>(null) }
     // The device row 5.2 opened 5.3.2 or 5.3.3 for, and the debug catalog's sample state of those screens, which shows none of a send.
@@ -285,7 +291,6 @@ internal fun MebitNavHost(
     // the import goes on to the lock step or the user leaves Import Seed by its back chip. Memory only: never rememberSaveable,
     // which Android writes to disk.
     var importDraft by remember { mutableStateOf(ffiImportSeedDraft()) }
-    val appLock = remember { AppLockState() }
     val scope = rememberCoroutineScope()
     var addLine by remember { mutableStateOf<String?>(null) }
     var removeLine by remember { mutableStateOf<String?>(null) }
@@ -408,7 +413,7 @@ internal fun MebitNavHost(
 
     // A wallet the core cannot read makes no send, and 5.1 says so.
     fun startVaultSend(vault: CreatedVault?) {
-        vaultSend = vault?.let { runCatching { VaultSend(it, wallets.vaultPayments, vaults.network, link = hardware.link) }.getOrNull() }
+        vaultSend = vault?.let { runCatching { newVaultSend(it, hardware.link) }.getOrNull() }
         navigate(MovieRoute.M1SendVault)
     }
 
