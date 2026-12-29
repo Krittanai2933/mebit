@@ -323,7 +323,7 @@ class NavHostIosTest {
      * page, the page waited for the read's step ([com.mebit.app.data.inOneStep]), and the suite stood still for ever.
      */
     @OptIn(ExperimentalResourceApi::class)
-    private class Screen(test: CoroutineContext, private val height: Int, width: Int, fontScale: Float, content: @Composable () -> Unit) {
+    internal class Screen(test: CoroutineContext, private val height: Int, width: Int, fontScale: Float, content: @Composable () -> Unit) {
         private val clipboard = FakeClipboard()
 
         /** Each text that a copy button put on the clipboard, oldest first. */
