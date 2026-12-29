@@ -1,26 +1,36 @@
 package com.mebit.app.navigation
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.platform.LocalPlatformWindowInsets
+import androidx.compose.ui.platform.PlatformInsets
+import androidx.compose.ui.platform.PlatformWindowInsets
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.NativeClipboard
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -32,13 +42,35 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.mebit.app.BiometricResult
 import com.mebit.app.Biometrics
+import com.mebit.app.Marker
+import com.mebit.app.CaptureClaim
+import com.mebit.app.CaptureGuard
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
+import com.mebit.app.StoreProbe
 import com.mebit.app.WriteResult
 import com.mebit.app.plainText
 import com.mebit.app.toNSData
+import com.mebit.app.useNoNode
 import com.mebit.app.Why
+import com.mebit.app.data.AppLockState
+import com.mebit.app.data.ASKS_NO_NODE
+import com.mebit.app.formatThaiDateTime
+import com.mebit.app.data.BUMP_TX
+import com.mebit.app.data.BtcUnit
+import com.mebit.app.data.LiveFeeTiers
+import com.mebit.app.data.PAID_SATS
+import com.mebit.app.data.POST_REFUSED
+import com.mebit.app.data.PostedPayment
+import com.mebit.app.data.SendRequest
+import com.mebit.app.data.SignedTx
+import com.mebit.app.data.amountText
+import com.mebit.app.data.thousands
+import com.mebit.app.data.twoOfOneKey
+import com.mebit.app.feature.send.groupedLines
+import com.mebit.app.data.ANY_VERSION
 import com.mebit.app.data.CANCEL_TX
+import com.mebit.app.data.ClearAnswer
 import com.mebit.app.data.CreatedVault
 import com.mebit.app.data.CustodyPolicy
 import com.mebit.app.data.DescribedCore
@@ -55,7 +87,9 @@ import com.mebit.app.data.HardwareWallets
 import com.mebit.app.data.JADE_FOUND
 import com.mebit.app.data.KeySigner
 import com.mebit.app.data.KeySourceLabel
+import com.mebit.app.data.KNOWS_NOTHING
 import com.mebit.app.data.KeyringStore
+import com.mebit.app.data.NameTarget
 import com.mebit.app.data.NodeSettings
 import com.mebit.app.data.OTHER_SIGNED_HEX
 import com.mebit.app.data.OTHER_SIGNED_TXID
@@ -100,19 +134,33 @@ import com.mebit.app.data.awaitSoon
 import com.mebit.app.data.phoneWallet
 import com.mebit.app.data.postReplacementNow
 import com.mebit.app.data.prepareReplacementNow
+import com.mebit.app.data.TEST_CHECK
 import com.mebit.app.data.UNCONFIRMED_CLEAR_OFFER_SECONDS
+import com.mebit.app.data.UnconfirmedSend
+import com.mebit.app.data.VaultBusy
 import com.mebit.app.data.TxDetailLoad
 import com.mebit.app.data.VaultSend
 import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.Wallets
 import com.mebit.app.data.everyPayer
 import com.mebit.app.data.oneKeyPayers
+import com.mebit.app.data.guardKey
+import com.mebit.app.data.guardOf
 import com.mebit.app.data.keySigners
 import com.mebit.app.data.listing
+import com.mebit.app.data.nextRun
+import com.mebit.app.data.unseenLine
+import com.mebit.app.data.v1Bytes
 import com.mebit.app.data.vaultGuardKey
 import com.mebit.app.feature.keys.HardwareWalletScreen
+import com.mebit.app.feature.keys.RenameSheet
 import com.mebit.app.feature.keys.VerifyKeyScreen
 import com.mebit.app.feature.onboarding.AddressTypeScreen
+import com.mebit.app.feature.onboarding.FingerprintSheet
+import com.mebit.app.feature.onboarding.ImportPassphraseCopy
+import com.mebit.app.feature.onboarding.PassphraseSheet
+import com.mebit.app.feature.onboarding.TestnetWordsCopy
+import com.mebit.app.feature.onboarding.UnlockScreen
 import com.mebit.app.feature.send.CollectSignaturesScreen
 import com.mebit.app.feature.send.HardwareReviewScreen
 import com.mebit.app.feature.send.HardwareSendScreen
@@ -129,6 +177,8 @@ import com.mebit.app.feature.send.VaultReviewScreen
 import com.mebit.app.feature.send.VaultSendScreen
 import com.mebit.app.feature.send.VaultSentScreen
 import com.mebit.app.feature.send.groupedAddress
+import com.mebit.app.ui.components.LocalCovered
+import com.mebit.app.ui.components.coversScreen
 import com.mebit.app.ui.theme.MebitTheme
 import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.BleException
@@ -144,6 +194,7 @@ import com.mebit.ffi.signer.PreparedSend
 import com.mebit.ffi.signer.QuotedSend
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
+import com.mebit.ffi.signer.TxSeen
 import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
 import com.mebit.ffi.signer.WalletShape
@@ -153,6 +204,8 @@ import com.mebit.ffi.signer.hotAccountXpub
 import com.mebit.ffi.signer.hotQuoteSend
 import com.mebit.ffi.signer.hotReceiveAddress
 import com.mebit.ffi.signer.hotUseStateDir
+import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.update
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.convert
@@ -189,18 +242,23 @@ import platform.posix.SOCK_STREAM
 import platform.posix.bind
 import platform.posix.getsockname
 import platform.posix.listen
+import platform.posix.setenv
 import platform.posix.sockaddr_in
 import platform.posix.socket
 import platform.posix.socklen_tVar
+import platform.posix.unsetenv
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 import kotlin.time.TimeSource
 
 /**
@@ -292,6 +350,15 @@ class NavHostIosTest {
             }
         }
 
+        /** Draws frames until one of [wanted] shows, for at most twenty seconds. */
+        suspend fun untilAny(wanted: Set<String>, where: String) {
+            val began = TimeSource.Monotonic.markNow()
+            while (tags().none { it in wanted }) {
+                assertTrue(began.elapsedNow() < 20.seconds, "$where: none of $wanted showed, only ${tags()}")
+                frame()
+            }
+        }
+
         suspend fun settle() = repeat(20) { frame() }
 
         suspend fun frame() {
@@ -320,6 +387,9 @@ class NavHostIosTest {
         }
 
         fun takesATap(tag: String): Boolean = tag in tags() && SemanticsProperties.Disabled !in node(tag).config
+
+        /** Every button and link that is on, by its tag. */
+        fun buttons(): List<String> = nodes().filter { SemanticsActions.OnClick in it.config && SemanticsProperties.Disabled !in it.config }.mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
 
         fun close() = scene.close()
 
@@ -372,9 +442,53 @@ class NavHostIosTest {
         private fun said(text: String): SemanticsNode = nodes().first { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text }
 
         /** Whether [tag]'s button is on the screen in its full height. */
-        fun wholeButton(tag: String): Boolean = node(tag).run { size.height == 54 && onScreen(this) }
+        fun wholeButton(tag: String): Boolean = whole(tag, 54)
 
-        private fun onScreen(node: SemanticsNode): Boolean = node.boundsInWindow.let { it.height >= node.size.height - 1 && it.top >= 0 && it.bottom <= height }
+        /** Whether [tag]'s element is [tall] and all of it is on the screen, clear of a [keyboard]. */
+        fun whole(tag: String, tall: Int, keyboard: Int = 0): Boolean = node(tag).run { size.height == tall && onScreen(this, keyboard) }
+
+        /** Whether all of [tag]'s element is on the screen, clear of a [keyboard]. */
+        fun clear(tag: String, keyboard: Int): Boolean = node(tag).run { size.height > 0 && onScreen(this, keyboard) }
+
+        private fun onScreen(node: SemanticsNode, keyboard: Int = 0): Boolean =
+            node.boundsInWindow.let { it.height >= node.size.height - 1 && it.top >= 0 && it.bottom <= height - keyboard }
+
+        /** The part of [sheet] that scrolls. */
+        private fun scrolls(sheet: String): SemanticsNode {
+            fun inside(n: SemanticsNode): SemanticsNode? = if (SemanticsProperties.VerticalScrollAxisRange in n.config) n else n.children.firstNotNullOfOrNull(::inside)
+            return assertNotNull(inside(node(sheet)), "$sheet has a part that scrolls")
+        }
+
+        private fun way(sheet: String) = scrolls(sheet).config[SemanticsProperties.VerticalScrollAxisRange]
+
+        /** How far down [sheet] is scrolled. */
+        fun scrolledIn(sheet: String): Float = way(sheet).value()
+
+        /** Flicks [sheet] up with a finger until it is at its end. */
+        suspend fun flickToEnd(sheet: String) {
+            var flicks = 0
+            while (way(sheet).run { value() < maxValue() }) {
+                assertTrue(flicks++ < 20, "$sheet never came to its end")
+                scrolls(sheet).boundsInWindow.run { finger(center, by = -height) }
+            }
+        }
+
+        /** Leaves [sheet] scrolled [down] from its top, or at its end where that is nearer, as a screen reader scrolls it: with no finger and no lift. */
+        suspend fun scrollDown(sheet: String, down: Float) {
+            val way = way(sheet).run { minOf(down, maxValue()) - value() }
+            assertNotNull(scrolls(sheet).config[SemanticsActions.ScrollBy].action).invoke(0f, way)
+            rest()
+        }
+
+        /** A finger that lands in the middle of [sheet]'s scroll, moves down by [by] in [ms] milliseconds and lifts. */
+        suspend fun flickBack(sheet: String, by: Float, ms: Int) = finger(scrolls(sheet).boundsInWindow.center, by, ms)
+
+        /** The colours in the part of [sheet] that scrolls, as it is drawn now. */
+        fun colours(sheet: String): Set<Color> {
+            val drawn = scene.render(frames.elapsedNow().inWholeNanoseconds).toComposeImageBitmap().toPixelMap()
+            val seen = scrolls(sheet).boundsInWindow
+            return (seen.top.toInt() + 1 until seen.bottom.toInt() - 1).flatMap { y -> (seen.left.toInt() until seen.right.toInt()).map { x -> drawn[x, y] } }.toSet()
+        }
 
         /** A finger that lands on [text], flicks down by [by], or up when that is negative, and lifts. */
         suspend fun swipe(text: String, by: Float) = finger(said(text).boundsInWindow.center, by)
@@ -392,20 +506,21 @@ class NavHostIosTest {
             untilSays(tag, "คัดลอกแล้ว")
         }
 
-        /** Draws frames until [tag]'s element says [text], for at most ten seconds. */
+        /** Draws frames until [tag]'s element says [text], for at most ten seconds. It may be gone meanwhile, as an error line is while its call runs again. */
         suspend fun untilSays(tag: String, text: String) {
+            fun said() = if (tag in tags()) text(tag) else null
             val began = TimeSource.Monotonic.markNow()
-            while (text(tag) != text) {
-                assertTrue(began.elapsedNow() < 10.seconds, "$tag never said $text, only ${text(tag)}")
+            while (said() != text) {
+                assertTrue(began.elapsedNow() < 10.seconds, "$tag never said $text, only ${said()}")
                 frame()
             }
         }
 
-        /** The events are 16 ms apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
-        private suspend fun finger(from: Offset, by: Float) {
+        /** The events are [ms] / 10 apart by their own times, however long a frame takes here, because the speed at the lift decides a flick. */
+        private suspend fun finger(from: Offset, by: Float, ms: Int = 160) {
             val began = frames.elapsedNow().inWholeMilliseconds
             fun send(type: PointerEventType, step: Int) =
-                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + 16 * step, type = PointerType.Touch)
+                scene.sendPointerEvent(type, from.copy(y = from.y + by * step / 10), timeMillis = began + ms * step / 10, type = PointerType.Touch)
             send(PointerEventType.Press, 0)
             frame()
             for (step in 1..10) {
@@ -455,6 +570,9 @@ class NavHostIosTest {
         /** What the user typed in [tag]'s field, or what the app put there. */
         fun typed(tag: String): String = assertNotNull(node(tag).config.getOrNull(SemanticsProperties.EditableText), "$tag is a field").text
 
+        /** What [tag]'s field holds, without the dots that a masked one shows. */
+        fun held(tag: String): String = assertNotNull(node(tag).config.getOrNull(SemanticsProperties.InputText), "$tag is a field").text
+
         /** What a screen reader reads for [tag]'s element: its own texts and its merged children's. */
         fun spoken(tag: String): List<String> =
             scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
@@ -470,6 +588,12 @@ class NavHostIosTest {
             val tap = assertNotNull(node(tag).config.getOrNull(SemanticsActions.OnClick)?.action, "$tag takes a tap")
             tap()
             tap()
+            frame()
+        }
+
+        /** Invokes the tap of each of [tags] in order before the next frame, as fingers on two buttons land. */
+        suspend fun tapTogether(tags: List<String>) {
+            for (tap in tags.map { assertNotNull(node(it).config.getOrNull(SemanticsActions.OnClick)?.action, "$it takes a tap") }) tap()
             frame()
         }
 
@@ -592,7 +716,7 @@ class NavHostIosTest {
     }
 
     @Test
-    fun aFirstImportKilledOnAppLockThatIsThenAnsweredOffOpensTheWalletList(): Unit = runBlocking {
+    fun aFirstImportKilledOnAppLockWhoseCopyThenCannotBeReadGoesOnWithAppLockOnAndOpensTheWalletList(): Unit = runBlocking {
         val phone = Phone()
         Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST)).run {
             import()
@@ -600,23 +724,59 @@ class NavHostIosTest {
         }
         val (route, second) = phone.relaunch()
         assertEquals(MovieRoute.AppLock, route)
-        // The read-back cannot answer, so the link goes on without a lock: the off answer.
+        // The read-back cannot answer, so only the link goes on, with no owner verified and App Lock on.
         phone.shelf.places.getValue(Place.FIRST).read = ReadResult.Unavailable(Why.TryLater)
         Screen(second, Stop(route, Place.FIRST)).run {
+            tap("cta_enable_lock")
+            until("lock_unavailable")
+            assertEquals(STEP_NOT_CHECKED, text("lock_unavailable"))
+            assertTrue("screen_onboarding/app-lock" in tags(), "the first button waits on the step")
+            assertFalse(second.wallets.appLockInForce(second.book), "nothing covers the step")
             tap("cta_skip_lock")
             until("screen_keys/keyring")
             close()
         }
         phone.shelf.places.getValue(Place.FIRST).read = null
-        assertEquals(false, second.book.current.appLock)
-        val (after, third) = phone.relaunch()
-        assertEquals(MovieRoute.VaultList, after)
-        third.book.sync()
-        assertFalse(third.wallets.appLockInForce(third.book), "App Lock is off as answered")
+        assertEquals(true, second.book.current.appLock)
+        assertTrue(second.wallets.appLockInForce(second.book), "in force at once")
+        assertFalse(second.wallets.listed.single().session.appLockEnabled, "nobody verified, so the key's record holds no flag")
+        repeat(2) {
+            val (after, third) = phone.relaunch()
+            assertEquals(MovieRoute.VaultList, after, "launch ${it + 1} after the step")
+            third.book.sync()
+            assertTrue(third.wallets.appLockInForce(third.book), "launch ${it + 1} after the step")
+        }
+    }
+
+    /** The phone's lock is fine and the copy is what failed, so the first button goes on by itself, and the key stays in memory only. */
+    @Test
+    fun aFirstKeyWhoseCopyIsGivenUpAtTheStepGoesOnWithAppLockOnNowAndAtTheNextLaunch(): Unit = runBlocking {
+        val phone = Phone(FakeShelf(Marker.Absent))
+        assertEquals(Boot.Onboarding, WalletGateState(phone.wallets).boot) // the cold start that lets a book be saved with no saved key
+        Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST)).run {
+            import()
+            phone.shelf.places.getValue(Place.FIRST).read = ReadResult.Unreadable
+            tap("cta_enable_lock")
+            until("screen_keys/keyring")
+            settle()
+            close()
+        }
+        val session = phone.wallets.at(Place.FIRST).session
+        assertEquals(SaveState.NotSaved, session.saved, "the copy was given up, or this proves nothing")
+        assertEquals(1, phone.shelf.places.getValue(Place.FIRST).writes.size, "and no new copy that nobody read back was made")
+        assertFalse(session.appLockEnabled)
+        assertEquals(true, phone.book.current.appLock)
+        assertTrue(phone.wallets.appLockInForce(phone.book), "in force at once")
+        val (route, next) = phone.relaunch()
+        assertEquals(MovieRoute.VaultList, route)
+        next.book.sync()
+        assertEquals(emptyList(), next.wallets.listed, "no key opens")
+        assertEquals(true, next.book.current.appLock, "the book outlived the copy")
+        assertTrue(next.wallets.appLockInForce(next.book))
     }
 
     @Test
-    fun anOffAnswerTheBookCouldNotSaveOpensAppLockAgain(): Unit = runBlocking {
+    fun aStepPassedWithNoOwnerVerifiedThatTheBookCouldNotSaveIsInForceAtOnceAndOpensAppLockAgain(): Unit = runBlocking {
         val phone = Phone()
         Screen(phone, Stop(MovieRoute.Welcome, Place.FIRST)).run {
             import()
@@ -626,9 +786,594 @@ class NavHostIosTest {
             until("screen_keys/keyring")
             close()
         }
+        assertTrue(phone.wallets.appLockInForce(phone.book), "in force in the running app, though the book could not be saved")
         phone.shelf.places.getValue(Place.FIRST).read = null
         phone.storage.failWrite = false
-        assertEquals(MovieRoute.AppLock, phone.relaunch().first, "the off answer was lost, so App Lock asks again")
+        assertEquals(MovieRoute.AppLock, phone.relaunch().first, "the answer was lost, so App Lock asks again")
+    }
+
+    /** A phone that an earlier build left with App Lock off in its book, with a one-key wallet of its own key and one of a Jade that holds the same phrase. */
+    private suspend fun phoneLeftWithAppLockOff(): Pair<MovieRoute, Phone> {
+        val phone = phoneWithAKeyAndNoWallet()
+        phone.book.edit {
+            it.copy(
+                singleSigs = listOf(walletOf("sig_1", phone.wallets.at(Place.FIRST).session)), lastSingleSigNumber = 1,
+                hardware = listOf(PUBLIC_JADE_WALLET), lastHardwareNumber = 1, appLock = false,
+            )
+        }
+        assertFalse(phone.wallets.at(Place.FIRST).session.appLockEnabled, "the key's record holds no flag")
+        assertTrue(phone.storage.text.endsWith("1 2\n"), "the stored book says off")
+        return phone.relaunch()
+    }
+
+    /** How the owner's sheet can end without a match. */
+    private val noMatch = listOf(BiometricResult.Cancelled, BiometricResult.Failed, BiometricResult.LockedOut, BiometricResult.Unavailable("NoScreenLock"))
+
+    /**
+     * The screens of the running app over a stored off, with a payment that may be out. The node refuses every connection, so
+     * a post that was let through ends in a line of its own, and one that was not leaves none. With no balance the Send form offers no way
+     * out, so the debug catalog opens the page that does, over the wallet that its Home read.
+     */
+    @OptIn(ExperimentalForeignApi::class)
+    @Test
+    fun aRepostAndACancelAskTheOwnerEachTimeOnAPhoneLeftWithAppLockOff(): Unit = runBlocking {
+        val repostLines = setOf("unconfirmed_repost_unknown", "unconfirmed_repost_refused", "unconfirmed_repost_failed")
+        val repostReason = "ยืนยันการส่งรายการเดิมอีกครั้ง"
+        val cancelReason = "ยืนยันการยกเลิกรายการ"
+        chainUseNode(NodeChoice.Own("https://127.0.0.1:9/api"), KeyNetwork.TEST)
+        setenv("MEBIT_TEST_MODE", "1", 1) // shows the catalog's link
+        try {
+            for (answer in noMatch + BiometricResult.Success) {
+                val (route, phone) = phoneLeftWithAppLockOff()
+                assertEquals(MovieRoute.VaultList, route, "never the App Lock step again")
+                phone.book.sync()
+                val oneKey = phone.book.current.singleSigs.single()
+                assertEquals(oneKey.guardKey, PUBLIC_JADE_WALLET.guardKey, "both are the public phrase's account, so they share one guard")
+                val guard = "${oneKey.guardKey} $SIGNED_TXID 1000 $SIGNED_HEX\n"
+                phone.guards.text = guard
+                val owner = OwnerCheck(answer)
+                val passed = answer == BiometricResult.Success
+                suspend fun Screen.tapped(tag: String, reason: String, lines: Set<String>, where: String) {
+                    until(tag)
+                    settle()
+                    owner.asked.clear()
+                    tap(tag)
+                    if (passed) untilAny(lines, where) else settle()
+                    assertEquals(listOf(reason), owner.asked, "$where, $answer: asked once")
+                    if (!passed) assertEquals(emptyList(), tags().filter { it in lines }, "$where, $answer: nothing was tried")
+                }
+                suspend fun Screen.openPage(route: MovieRoute) {
+                    settle()
+                    tap("open_catalog")
+                    tap("catalog_${route.path}")
+                }
+                Screen(phone, Stop(MovieRoute.S1HomeSingleSig, Place.FIRST, singleSig = oneKey.id), owner, height = 6_000).run {
+                    openPage(MovieRoute.S5ReviewSign)
+                    tapped("unconfirmed_repost", repostReason, repostLines, "the phone key's wallet, repost")
+                    tapped("unconfirmed_cancel", cancelReason, setOf("replacement_not_signed", "replacement_card", "replacement_stopped"), "the phone key's wallet, cancel")
+                    close()
+                }
+                Screen(phone, Stop(MovieRoute.HardwareHome, Place.FIRST, hardware = PUBLIC_JADE_WALLET.id), owner, height = 6_000).run {
+                    openPage(MovieRoute.HardwareSign)
+                    tapped("unconfirmed_repost", repostReason, repostLines, "the Jade's wallet, repost")
+                    close()
+                }
+                if (!passed) assertEquals(guard, phone.guards.text, "$answer: the kept payments are as they were")
+            }
+        } finally {
+            unsetenv("MEBIT_TEST_MODE")
+            useNoNode()
+        }
+    }
+
+    /** The phone key's page of a several-key wallet asks by itself, behind the app's own owner check. No answer but a match adds a signature. */
+    @Test
+    fun aPhoneKeysSignatureOnASeveralKeyWalletAsksOnceEachTimeAndIsMadeOnlyOnAMatch(): Unit = runBlocking {
+        val wallet = PayingVault()
+        wallet.send.draft.destination = PAYEE
+        wallet.send.draft.setAmountInSats(10_000L)
+        assertTrue(wallet.review(), "the payment is prepared: ${wallet.line}")
+        val owner = OwnerCheck(noMatch.first())
+        val lock = AppLockState()
+        Screen { SignOnPhoneScreen(wallet.send, wallet.words(0), emptyList(), { lock.confirm(owner, SIGN_REASON) }, sample = null, {}, {}, {}) }.run {
+            noMatch.forEachIndexed { i, answer ->
+                owner.answer = answer
+                if (i > 0) tap("cta_m3_retry")
+                until("cta_m3_retry")
+                assertEquals(List(i + 1) { SIGN_REASON }, owner.asked, "$answer: one sheet for each try")
+                assertEquals(emptySet(), wallet.send.signedFingerprints, "$answer adds no signature")
+            }
+            owner.answer = BiometricResult.Success
+            tap("cta_m3_retry")
+            until("cta_m3_continue")
+            assertEquals(noMatch.size + 1, owner.asked.size)
+            assertEquals(1, wallet.send.signedFingerprints.size, "a match signs once")
+            close()
+        }
+    }
+
+    /** Review as it is, behind the app's own owner check. The button names it, one sheet shows for each tap, and only a match posts. */
+    @Test
+    fun reviewAsksOncePerTapPostsNothingWithoutAMatchAndOnceWithOne(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        val oneKey = walletOf("sig_1", phone.wallets.at(Place.FIRST).session)
+        phone.book.edit { it.copy(singleSigs = listOf(oneKey), lastSingleSigNumber = 1, appLock = false) }
+        val posted = mutableListOf<String>()
+        val chain = SingleSigWallets(
+            phone.book, phoneKeys = { phone.wallets.listed }, notKept = phone.wallets::notKept, payments = phone.wallets.payments, unopened = { phone.wallets.unopened },
+            core = DescribedCore(
+                snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
+                history = { _, _ -> emptyList() },
+                postHex = { _, _, txid -> posted += txid; HotSendResult(txid) },
+                findTx = ASKS_NO_NODE,
+            ),
+            quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, assertNotNull(sats), 0uL, 141uL) },
+            prepareAtRate = { _, _, _, _, _, sats, rate -> PreparedSend(SIGNED_TXID, SIGNED_HEX, rate * 141uL, sats) },
+        ).chain(oneKey).apply { refresh() }
+        val draft = SendDraft().apply {
+            destination = PAYEE
+            setAmountInSats(10_000L)
+        }
+        val owner = OwnerCheck()
+        val lock = AppLockState()
+        val confirm: suspend () -> Boolean = { lock.confirm(owner, SIGN_REASON) }
+        var opened = 0
+        Screen { S5ReviewSignScreen(chain, draft, QuoteCache({ null }, { 0L }), confirm, confirm, { confirm() }, { opened++ }, null, {}) }.run {
+            settle()
+            assertEquals(listOf("เซ็นด้วย Face ID"), spoken("cta_s5_sign"))
+            assertFalse("เซ็นและส่ง" in texts())
+            for (answer in noMatch) {
+                owner.asked.clear()
+                owner.answer = answer
+                tap("cta_s5_sign")
+                settle()
+                assertEquals(listOf(SIGN_REASON), owner.asked, "$answer")
+                assertEquals(emptyList(), posted, "$answer posts nothing")
+                assertEquals(null, chain.unconfirmedSend, "$answer leaves no payment that may be out")
+                assertTrue(takesATap("cta_s5_sign"), "$answer: the user can try again")
+            }
+            owner.asked.clear()
+            owner.answer = BiometricResult.Success
+            doubleTap("cta_s5_sign")
+            settle()
+            assertEquals(listOf(SIGN_REASON), owner.asked, "one sheet for two quick taps")
+            assertEquals(listOf(SIGNED_TXID), posted, "a match posts once")
+            assertEquals(1, opened, "and opens the slip")
+            close()
+        }
+    }
+
+    /**
+     * What a tap on [visit]'s page sets off, in its order: each sheet of the app's own owner check, which [owner] answers, each question to the
+     * nodes and each post. The owner is asked to sign, to post the same bytes again and to sign a replacement, each with its own word here.
+     */
+    private class SetOff(private val visit: SendVisit, val owner: OwnerCheck = OwnerCheck()) {
+        private val all = atomic(emptyList<String>())
+        private val lock = AppLockState()
+        private val wallet = visit.wallet
+
+        init {
+            visit.confirm = { asks("owner to sign") }
+            visit.confirmRepost = { asks("owner") }
+            visit.confirmReplacement = { asks("owner to replace") }
+            says()
+        }
+
+        private suspend fun asks(what: String): Boolean {
+            all.update { it + what }
+            return lock.confirm(owner, what)
+        }
+
+        /** From now on a node knows [seen] of a payment, and answers a post with [post]. */
+        fun says(seen: (String) -> TxSeen = { TxSeen.NOT_KNOWN }, post: (String) -> HotSendResult = POST_OUT) {
+            wallet.knows = { txid ->
+                all.update { it + "node $txid" }
+                seen(txid)
+            }
+            wallet.answer = { txid ->
+                all.update { it + "post $txid" }
+                post(txid)
+            }
+        }
+
+        /** The next sheets stay up until the test answers them here, as the phone's own does. */
+        fun sheet() = CompletableDeferred<BiometricResult>().also { owner.hold = it }
+
+        /** What was set off since the last call. */
+        fun taken(): List<String> = all.getAndSet(emptyList())
+    }
+
+    /** All that a tap which asked the owner in vain must leave: the guard, on the phone too, the form, the payment with its signatures, and the page with its line. */
+    private fun Screen.leaves(wallet: PayingVault): List<Any?> =
+        listOf(wallet.guard, wallet.file.text, wallet.typed(), wallet.send.payment, wallet.send.signedFingerprints, wallet.send.signedAt, texts(), buttons())
+
+    /** Draws frames until [wallet] posted once more than [before], and then what the page makes of the answer. */
+    private suspend fun Screen.untilPosted(wallet: PayingWallet, before: List<String>) {
+        val began = TimeSource.Monotonic.markNow()
+        while (wallet.posted.size == before.size) {
+            assertTrue(began.elapsedNow() < 10.seconds, "$wallet: nothing was posted, ${texts()}")
+            frame()
+        }
+        settle()
+    }
+
+    /** A several-key wallet's Review whose first post, of [SECOND_TX], got no answer. The wallet remembers [FIRST_TX], which its user cleared, so the nodes have a question too. */
+    private suspend fun reviewWithNoAnswer(check: suspend Screen.(SendVisit, PayingVault, SetOff) -> Unit) {
+        val wallet = PayingVault().paysUnknown(payee = PAYEE) as PayingVault
+        afterAClear(wallet) { visit ->
+            val setOff = SetOff(visit)
+            setOff.says(post = POST_UNKNOWN)
+            tap(goesToThePost(wallet, visit))
+            until("m8_error")
+            settle()
+            assertEquals(listOf("node ${FIRST_TX.txid}", "post ${SECOND_TX.txid}"), setOff.taken(), "the first post asks no owner")
+            assertEquals(SECOND_TX.txid, assertIs<UnconfirmedSend>(wallet.guard).txid)
+            check(visit, wallet, setOff)
+        }
+    }
+
+    @Test
+    fun aSeveralKeyReviewAsksTheOwnerThenTheNodesThenPostsTheSameBytesAndNothingWithoutAMatch(): Unit = runBlocking {
+        val again = listOf("owner", "node ${FIRST_TX.txid}", "post ${SECOND_TX.txid}")
+        for ((name, answer) in postAnswers) reviewWithNoAnswer { visit, wallet, setOff ->
+            repeat(2) { round ->
+                val before = leaves(wallet)
+                for (end in noMatch) {
+                    setOff.owner.answer = end
+                    tap("cta_m8_send")
+                    settle()
+                    assertEquals(listOf("owner"), setOff.taken(), "$name, round $round, $end")
+                    assertEquals(before, leaves(wallet), "$name, round $round, $end")
+                }
+                setOff.owner.answer = BiometricResult.Success
+                setOff.says(post = answer)
+                if (answer === POST_OUT && round == 0) setOff.says(post = POST_UNKNOWN)
+                val posted = wallet.posted
+                tap("cta_m8_send")
+                untilPosted(wallet, posted)
+                assertEquals(again, setOff.taken(), "$name, round $round, a match")
+            }
+            if (answer === POST_OUT) {
+                assertEquals(SendPage.Slip to 1, visit.at to visit.opened)
+                assertEquals(null, wallet.guard)
+            } else {
+                assertEquals(SendPage.Review to 0, visit.at to visit.opened, name)
+                assertTrue(takesATap("cta_m8_send"), "$name: the user can try again")
+                assertEquals(SECOND_TX.txid, assertIs<UnconfirmedSend>(wallet.guard, name).txid)
+            }
+        }
+    }
+
+    // Each key approved the payment when it signed. A tap that posted nothing leaves the next one the first.
+    @Test
+    fun aFirstPostAsksTheOwnerOnlyForThePhoneKeysOwnSignature(): Unit = runBlocking {
+        for (wallet in everyPayer()) {
+            val visit = SendVisit(wallet, SendPage.Send)
+            wallet.fills(PAYEE)
+            Screen { SendPages(visit) }.run {
+                settle()
+                val setOff = SetOff(visit)
+                val posted = wallet.posted
+                tap(goesToThePost(wallet, visit, FIRST_TX))
+                untilPosted(wallet, posted)
+                val signs = if (wallet is PayingPhoneWallet) listOf("owner to sign") else emptyList()
+                assertEquals(signs + "post ${FIRST_TX.txid}", setOff.taken(), "$wallet")
+                assertEquals(SendPage.Slip, visit.at, "$wallet")
+                close()
+            }
+        }
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) afterAClear(wallet) { visit ->
+            val post = goesToThePost(wallet, visit)
+            val setOff = SetOff(visit)
+            val signs = if (wallet is PayingPhoneWallet) listOf("owner to sign") else emptyList()
+            setOff.says(seen = { error("no connection") })
+            repeat(2) {
+                tap(post)
+                settle()
+                assertEquals(signs + "node ${FIRST_TX.txid}", setOff.taken(), "$wallet, tap $it with no answer")
+            }
+            setOff.says()
+            val posted = wallet.posted
+            tap(post)
+            untilPosted(wallet, posted)
+            assertEquals(signs + "node ${FIRST_TX.txid}" + "post ${SECOND_TX.txid}", setOff.taken(), "$wallet")
+            assertEquals(SendPage.Slip, visit.at, "$wallet")
+        }
+    }
+
+    // The high fee is asked about after the signature, so its confirm asks no owner.
+    @Test
+    fun theConfirmOfAHighFeeAsksNoOwnerAfterTheOneWhoSigned(): Unit = runBlocking {
+        val wallet = PayingPhoneWallet()
+        wallet.fills(PAYEE)
+        wallet.form.takeTiers(LiveFeeTiers(4, 8, 2_500, live = true))
+        wallet.form.chooseTier(FeeTier.Fast)
+        val visit = SendVisit(wallet, SendPage.Review)
+        val setOff = SetOff(visit)
+        Screen { SendPages(visit) }.run {
+            untilQuoted()
+            tap("cta_s5_sign")
+            until("high_fee")
+            settle()
+            assertEquals(listOf("owner to sign"), setOff.taken())
+            doubleTap("high_fee_confirm")
+            untilPosted(wallet, emptyList())
+            assertEquals(listOf("post ${FIRST_TX.txid}"), setOff.taken())
+            assertEquals(SendPage.Slip, visit.at)
+            close()
+        }
+    }
+
+    /** Each page that can post a payment's bytes again, after a post of [FIRST_TX] that got no answer, with the button that does it. */
+    private suspend fun postsAgain(within: @Composable (page: @Composable () -> Unit) -> Unit = { it() }, check: suspend Screen.(SendVisit, String, SetOff) -> Unit) {
+        for (page in pagesWithARepost + { SendVisit(PayingVault(), SendPage.Review) }) {
+            val visit = page()
+            val wallet = visit.wallet
+            wallet.fills(PAYEE)
+            // A Jade's Sign is the page that posts, so there the first post is a tap too.
+            if (visit.at == SendPage.Sign) assertTrue(wallet.signs(), "$wallet") else wallet.paysUnknown(payee = PAYEE)
+            Screen { within { SendPages(visit) } }.run {
+                if (visit.at == SendPage.Sign) {
+                    wallet.answer = POST_UNKNOWN
+                    tap("cta_hw_send")
+                }
+                val again = if (wallet is PayingVault && visit.at == SendPage.Review) "cta_m8_send" else "unconfirmed_repost"
+                until(again)
+                settle()
+                check(visit, again, SetOff(visit))
+                close()
+            }
+        }
+    }
+
+    /** The bytes went out again once: a page of a several-key wallet's Review opens the slip, and any other says so. */
+    private fun Screen.wentOutAgain(visit: SendVisit, where: String) {
+        if (visit.wallet is PayingVault && visit.at != SendPage.Send) assertEquals(SendPage.Slip to 1, visit.at to visit.opened, where)
+        else assertTrue("unconfirmed_repost_out" in tags(), "$where: ${texts()}")
+        assertEquals(null, visit.wallet.guard, where)
+    }
+
+    @Test
+    fun everyPostAgainAsksTheOwnerOnceAlsoOnTwoQuickTapsAndPostsOnceAndOnlyOnAMatch(): Unit = runBlocking {
+        for (taps in 1..2) postsAgain { visit, again, setOff ->
+            val where = "${visit.wallet}, ${visit.at}, $taps taps"
+            suspend fun taps() = if (taps == 2) doubleTap(again) else tap(again)
+            for (end in if (taps == 2) noMatch.take(1) else noMatch) {
+                val sheet = setOff.sheet()
+                taps()
+                settle()
+                assertEquals(listOf("owner"), setOff.taken(), "$where, $end")
+                sheet.complete(end)
+                settle()
+                assertEquals(emptyList(), setOff.taken(), "$where, $end")
+                assertTrue(takesATap(again), "$where, $end: the user can try again")
+                assertEquals(FIRST_TX.txid, assertIs<UnconfirmedSend>(visit.wallet.guard, "$where, $end").txid)
+            }
+            val sheet = setOff.sheet()
+            taps()
+            settle()
+            assertEquals(listOf("owner"), setOff.taken(), "$where, the sheet is up")
+            assertFalse(takesATap(again), "$where, the sheet is up: ${buttons()}")
+            val posted = visit.wallet.posted
+            sheet.complete(BiometricResult.Success)
+            untilPosted(visit.wallet, posted)
+            assertEquals(listOf("post ${FIRST_TX.txid}"), setOff.taken(), "$where, a match")
+            wentOutAgain(visit, where)
+        }
+    }
+
+    // The page may close under the sheet, for a payment that a read found or for the user's own Back, and the match can come after that.
+    @Test
+    fun aPageThatClosesWhileItsOwnerIsAskedPostsNothingAndAsksAgainWhenItIsBack(): Unit = runBlocking {
+        postsAgain { visit, again, setOff ->
+            val where = "${visit.wallet}, ${visit.at}"
+            val sheet = setOff.sheet()
+            tap(again)
+            settle()
+            visit.covered = true
+            settle()
+            sheet.complete(BiometricResult.Success)
+            settle()
+            assertEquals(listOf("owner"), setOff.taken(), "$where: the match came to nobody")
+            setOff.owner.hold = null
+            visit.covered = false
+            until(again)
+            settle()
+            val posted = visit.wallet.posted
+            tap(again)
+            untilPosted(visit.wallet, posted)
+            assertEquals(listOf("owner", "post ${FIRST_TX.txid}"), setOff.taken(), where)
+            wentOutAgain(visit, where)
+        }
+    }
+
+    // The lock lies over the page, which stays open under it. The phone may take its own sheet away as the app leaves the screen, or the owner may still answer it.
+    @Test
+    fun appLockThatCoversThePageWhileItsOwnerIsAskedAsksNothingMoreAndPostsAtMostOnce(): Unit = runBlocking {
+        for (passes in listOf(false, true)) {
+            val clock = TestTimeSource()
+            val lock = AppLockState(clock)
+            postsAgain(within = { page ->
+                Box(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(LocalCovered provides lock.locked) { page() }
+                    if (lock.locked) Box(Modifier.fillMaxSize().coversScreen().testTag("app_lock"))
+                }
+            }) { visit, again, setOff ->
+                val where = "${visit.wallet}, ${visit.at}, the owner passes: $passes"
+                val sheet = setOff.sheet()
+                tap(again)
+                settle()
+                lock.onBackground()
+                clock += 61.seconds
+                lock.onForeground(enabled = true)
+                settle()
+                assertTrue("app_lock" in tags(), where)
+                val posted = visit.wallet.posted
+                sheet.complete(if (passes) BiometricResult.Success else BiometricResult.Cancelled)
+                if (passes) untilPosted(visit.wallet, posted) else settle()
+                val posts = if (passes) listOf("post ${FIRST_TX.txid}") else emptyList()
+                assertEquals(listOf("owner") + posts, setOff.taken(), "$where, under the lock")
+                lock.unlock()
+                settle()
+                assertEquals(emptyList(), setOff.taken(), "$where, after the lock")
+                if (!passes) {
+                    setOff.owner.hold = null
+                    tap(again)
+                    untilPosted(visit.wallet, posted)
+                    assertEquals(listOf("owner", "post ${FIRST_TX.txid}"), setOff.taken(), "$where, the next tap")
+                }
+                wentOutAgain(visit, where)
+            }
+        }
+    }
+
+    @Test
+    fun aSeveralKeyReviewWhosePaymentAReadFindsWhileItsOwnerIsAskedPostsNothingAndOpensItsSlipOnce(): Unit = runBlocking {
+        for (lingers in listOf(false, true)) for (passes in listOf(true, false)) reviewWithNoAnswer { visit, wallet, setOff ->
+            val where = "the page stays: $lingers, the owner passes: $passes"
+            visit.lingers = lingers
+            val sheet = setOff.sheet()
+            val posted = wallet.posted
+            tap("cta_m8_send")
+            aReadEnds(wallet, listing(SECOND_TX)) {
+                if ("cta_m8_send" in tags()) assertFalse(takesATap("cta_m8_send"), "$where: ${buttons()}")
+            }
+            assertEquals(1, visit.opened, "$where, the sheet is up")
+            sheet.complete(if (passes) BiometricResult.Success else BiometricResult.Cancelled)
+            settle()
+            assertEquals(listOf("owner"), setOff.taken(), where)
+            assertEquals(posted, wallet.posted, where)
+            assertEquals(1, visit.opened, where)
+            assertEquals(null, wallet.guard, where)
+            if (lingers) {
+                assertFalse("m8_error" in tags(), "$where: ${texts()}")
+                assertFalse(takesATap("cta_m8_send"), where)
+            } else {
+                assertEquals(SendPage.Slip, visit.at, where)
+                assertEquals(PAYEE, text("slip_to").filterNot { it.isWhitespace() }, where)
+            }
+        }
+    }
+
+    @Test
+    fun aSeveralKeySendWhosePaymentAReadFindsWhileItsOwnerIsAskedPostsNothingAndSaysOnlyThatItIsOut(): Unit = runBlocking {
+        for (passes in listOf(true, false)) {
+            val wallet = PayingVault().paysUnknown(payee = PAYEE) as PayingVault
+            val visit = SendVisit(wallet, SendPage.Send)
+            val setOff = SetOff(visit)
+            val sheet = setOff.sheet()
+            Screen { SendPages(visit) }.run {
+                tap("unconfirmed_repost")
+                aReadEnds(wallet)
+                sheet.complete(if (passes) BiometricResult.Success else BiometricResult.Cancelled)
+                settle()
+                assertEquals(listOf("owner"), setOff.taken(), "the owner passes: $passes")
+                saysOnlyThatItIsOut("the owner passes: $passes")
+                assertEquals(listOf("", ""), form(), "the owner passes: $passes")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aSeveralKeyReviewWaitsWithBackAndCancelWhileItsOwnerIsAskedAndWhileItPosts(): Unit = runBlocking {
+        for (leave in listOf("cta_m8_cancel", "back")) for (passes in listOf(false, true)) reviewWithNoAnswer { visit, wallet, setOff ->
+            val where = "$leave, the owner passes: $passes"
+            val sheet = setOff.sheet()
+            tap("cta_m8_send")
+            settle()
+            tap(leave)
+            settle()
+            assertEquals(SendPage.Review, visit.at, "$where, the sheet is up")
+            assertTrue("กำลังส่ง…" in texts(), "$where: ${texts()}")
+            if (passes) {
+                val slow = SlowPost(wallet, POST_UNKNOWN)
+                sheet.complete(BiometricResult.Success)
+                slow.hasIt()
+                settle()
+                tap(leave)
+                settle()
+                assertEquals(SendPage.Review, visit.at, "$where, the post runs")
+                slow.answers()
+            } else sheet.complete(BiometricResult.Cancelled)
+            settle()
+            until("m8_error")
+            assertEquals(SendPage.Review, visit.at, "$where: the taps before the answer are gone")
+            tap(leave)
+            settle()
+            assertEquals(SendPage.Collect, visit.at, where)
+            assertTrue("เซ็นแล้ว 2 / 2" in texts(), "$where: ${texts()}")
+        }
+    }
+
+    @Test
+    fun theClearOfASeveralKeySendIsHiddenFromTheTapOnTheRetryUntilItsAnswer(): Unit = runBlocking {
+        for (opened in listOf(false, true)) for (passes in listOf(false, true)) {
+            val where = "its confirm is open: $opened, the owner passes: $passes"
+            val wallet = PayingVault().paysUnknown(payee = PAYEE) as PayingVault
+            wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+            val visit = SendVisit(wallet, SendPage.Send)
+            val setOff = SetOff(visit)
+            val sheet = setOff.sheet()
+            Screen { SendPages(visit) }.run {
+                until("unconfirmed_clear")
+                if (opened) tap("unconfirmed_clear")
+                val clears = { tags().filter { it.startsWith("unconfirmed_clear") } }
+                assertTrue(clears().isNotEmpty(), where)
+                tap("unconfirmed_repost")
+                settle()
+                assertEquals(emptyList(), clears(), "$where, the sheet is up")
+                assertEquals(emptyList(), waysOn(), "$where, the sheet is up")
+                if (passes) {
+                    val slow = SlowPost(wallet, POST_UNKNOWN)
+                    sheet.complete(BiometricResult.Success)
+                    slow.hasIt()
+                    settle()
+                    assertEquals(emptyList(), clears(), "$where, the retry runs")
+                    slow.answers()
+                    until("unconfirmed_repost_unknown")
+                } else sheet.complete(BiometricResult.Cancelled)
+                settle()
+                assertEquals(listOf("unconfirmed_repost", "unconfirmed_clear"), waysOn(), "$where, after it")
+                assertEquals(List(if (passes) 2 else 1) { FIRST_TX.txid }, wallet.posted, where)
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aFeeBumpAndACancelAskTheOwnerOnceAtTheirSignatureAndTheirRetryOnceMore(): Unit = runBlocking {
+        for ((link, tx) in listOf("unconfirmed_bump" to BUMP_TX, "unconfirmed_cancel" to CANCEL_TX)) for (page in listOf(SendPage.Send, SendPage.Review)) {
+            val where = "$link on $page"
+            val wallet = PayingPhoneWallet().paysUnknown(payee = PAYEE) as PayingPhoneWallet
+            val visit = SendVisit(wallet, page)
+            Screen { SendPages(visit) }.run {
+                refusesTheBytes(wallet)
+                val setOff = SetOff(visit)
+                for (end in noMatch + BiometricResult.Success) {
+                    val sheet = setOff.sheet()
+                    doubleTap(link)
+                    settle()
+                    assertEquals(listOf("owner to replace"), setOff.taken(), "$where, $end")
+                    assertEquals(null, wallet.chain.heldReplacement, "$where, $end: nothing is signed before the answer")
+                    sheet.complete(end)
+                    if (end == BiometricResult.Success) until("replacement_confirm") else settle()
+                    assertEquals(end == BiometricResult.Success, "replacement_card" in tags(), "$where, $end")
+                }
+                setOff.owner.hold = null
+                setOff.says(post = POST_UNKNOWN)
+                doubleTap("replacement_confirm")
+                until("replacement_unknown")
+                settle()
+                assertEquals(listOf("post ${tx.txid}"), setOff.taken(), "$where: the owner approved it at the signature")
+                assertFalse("replacement_confirm" in tags(), "$where: nothing there posts it a second time")
+                val posted = wallet.posted
+                tap("unconfirmed_repost")
+                untilPosted(wallet, posted)
+                assertEquals(listOf("owner", "post ${tx.txid}"), setOff.taken(), "$where: its bytes again")
+                close()
+            }
+        }
     }
 
     @Test
@@ -1274,7 +2019,7 @@ class NavHostIosTest {
                     }
                 }
             } finally {
-                chainUseNode(NodeChoice.Auto, KeyNetwork.TEST)
+                useNoNode()
             }
         }
     }
@@ -1412,6 +2157,7 @@ class NavHostIosTest {
                 snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
                 feeTiers = { error("no network") },
+                findTx = ASKS_NO_NODE,
             ),
         )
         for ((id, opened) in listOf("sig_1" to true, "sig_2" to false)) {
@@ -1460,7 +2206,7 @@ class NavHostIosTest {
         rig().run {
             if (balanceKnown) phone.refresh()
             val draft = SendDraft().apply { fill(ownOneKey) }
-            Screen { S5ReviewSignScreen(phone, false, draft, prices, { false }, { false }, { false }, {}, {}, {}) }.read("phone")
+            Screen { S5ReviewSignScreen(phone, draft, prices, { false }, { false }, { false }, {}, {}, {}) }.read("phone")
         }
         rig().run {
             if (balanceKnown) jade.refresh()
@@ -1470,7 +2216,7 @@ class NavHostIosTest {
         rig().run {
             several.draft.fill(ownSeveral)
             assertTrue(several.prepare() && several.sign(signer(0)) { true } && several.sign(signer(1)) { true })
-            Screen { VaultReviewScreen(several, 20_000L.takeIf { balanceKnown }, prices, {}, {}, {}, {}) }.read("several keys")
+            Screen { VaultReviewScreen(several, 20_000L.takeIf { balanceKnown }, prices, { false }, {}, {}, {}, {}) }.read("several keys")
         }
     }
 
@@ -1519,7 +2265,7 @@ class NavHostIosTest {
                 destination = ownOneKey
                 setAmountInSats(1_000)
             }
-            Screen { S5ReviewSignScreen(phone, false, draft, QuoteCache({ null }, { 0L }), { false }, { false }, { false }, {}, {}, {}) }.run {
+            Screen { S5ReviewSignScreen(phone, draft, QuoteCache({ null }, { 0L }), { false }, { false }, { false }, {}, {}, {}) }.run {
                 untilQuoted()
                 assertEquals("0.00000141 BTC", row("หักจากกระเป๋ารวม"))
                 assertEquals(short, "ยอดไม่พอ" in texts(), "$balance sats")
@@ -1563,6 +2309,7 @@ class NavHostIosTest {
                 snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) },
                 history = { _, _ -> emptyList() },
                 postHex = { _, _, txid -> if (online) HotSendResult(txid) else throw MobileSignerException.BroadcastUnknown(txid) },
+                findTx = ASKS_NO_NODE,
             ),
             quoteSend = { words, passphrase, n, type, to, sats, rate ->
                 // The core itself refuses an empty address, before any request. Only a payment it would ask the explorer for is faked.
@@ -1575,7 +2322,7 @@ class NavHostIosTest {
             setAmountInSats(10_000L)
         }
         var opened = 0
-        Screen { S5ReviewSignScreen(chain, false, draft, QuoteCache({ null }, { 0L }), { true }, { true }, { true }, { opened++ }, null, {}) }.run {
+        Screen { S5ReviewSignScreen(chain, draft, QuoteCache({ null }, { 0L }), { true }, { true }, { true }, { opened++ }, null, {}) }.run {
             settle()
             tap("cta_s5_sign")
             until("unconfirmed_repost")
@@ -1593,8 +2340,13 @@ class NavHostIosTest {
         }
     }
 
-    /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. [post] is the node's answer to a post, and with one the owner passes every check before it. */
-    private suspend fun sendCases(online: Boolean = true, post: ((txid: String) -> HotSendResult)? = null, guard: (guardKey: String) -> String): List<SendCase> {
+    /** Each kind of wallet, on a phone of its own whose guard file holds what [guard] writes for the wallet's line. [online] false leaves its balance unknown. [post] is the node's answer to a post, and with one the owner passes every check before it. [node] answers the question of a clear. */
+    private suspend fun sendCases(
+        online: Boolean = true,
+        post: ((txid: String) -> HotSendResult)? = null,
+        node: (KeyNetwork, String) -> TxSeen = ASKS_NO_NODE,
+        guard: (guardKey: String) -> String,
+    ): List<SendCase> {
         val core = DescribedCore(
             lastReceive = { _, _ -> RAW_KEY_ADDRESS },
             snapshot = { _, n -> if (online) HotWalletSnapshot(RAW_KEY_ADDRESS, 80_000uL, 80_000uL, n, HotScan.COMPLETE) else error("no network") },
@@ -1604,6 +2356,7 @@ class NavHostIosTest {
             draft = { _, _, to, sats, _ -> SpendReview("psbt", "d".repeat(64), listOf(SpendOutput(to, assertNotNull(sats))), 69_718uL, 282uL, emptyList(), 2u) },
             describe = { _, _ -> WalletShape(2u, VAULT.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, VAULT.address, 201uL) },
             postHex = { _, _, txid -> checkNotNull(post) { "nothing is posted here" }(txid) },
+            findTx = node,
         )
         val owner: suspend () -> Boolean = { post != null }
         val quotes = QuoteCache({ null }, { 0L })
@@ -1634,7 +2387,7 @@ class NavHostIosTest {
         return listOf(
             SendCase("a phone key's wallet", phone.guards, oneKey.guardKey, "cta_s4_review", oneKeyPanel, listOf("ยกเลิกรายการนี้"), { takesATap("cta_s5_sign") }) {
                 SendThenReview({ S4SendScreen(chain, draft, quotes, owner, { owner() }, it, {}, null, {}) }) {
-                    S5ReviewSignScreen(chain, false, draft, quotes, { false }, { false }, { false }, {}, null, {})
+                    S5ReviewSignScreen(chain, draft, quotes, { false }, { false }, { false }, {}, null, {})
                 }
             },
             SendCase("a Jade's wallet", jadeGuards, PUBLIC_JADE_WALLET.guardKey, "cta_s4_review", oneKeyPanel, reviewed = { takesATap("cta_hw_review_sign") }) {
@@ -1739,7 +2492,7 @@ class NavHostIosTest {
 
     @Test
     fun aPaymentThatMayBeOutKeepsItsOwnWordsAndItsClearLeadsToReview(): Unit = runBlocking {
-        for (case in sendCases { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }) Screen(content = case.content).run {
+        for (case in sendCases(node = KNOWS_NOTHING) { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }) Screen(content = case.content).run {
             until("unconfirmed_clear")
             settle()
             val panel = listOf("PAYMENT UNCONFIRMED", case.panel, "ส่งรายการเดิมอีกครั้ง") + case.replace
@@ -1752,14 +2505,14 @@ class NavHostIosTest {
             assertEquals(panel + txidLine("txid", SIGNED_TXID) + confirm + "ยกเลิก", saysFrom(panel[0]), case.name)
             assertEquals(txidLine("txid", SIGNED_TXID).joinToString("\n"), outLineAt("unconfirmed_clear_txid_0"), case.name)
 
-            // The last line of the file leaves with the file, so a clear the phone cannot save is a delete that fails.
-            case.guards.failDelete = true
+            // The clear writes the payment's txid in place of its guard, so one the phone cannot save is a write that fails.
+            case.guards.failWrite = true
             tap("unconfirmed_clear_confirm")
             settle()
             assertEquals("ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง", text("unconfirmed_clear_failed"), case.name)
             assertFalse(takesATap(case.review), "${case.name}: ตรวจสอบ is still off")
 
-            case.guards.failDelete = false
+            case.guards.failWrite = false
             tap("unconfirmed_clear_confirm")
             goesOnToReview(case, case.name)
             close()
@@ -1845,6 +2598,7 @@ class NavHostIosTest {
                     post(txid)
                 },
                 describe = { _, _ -> WalletShape(2u, VAULT.keyFingerprints.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, VAULT.address, 201uL) },
+                findTx = ASKS_NO_NODE,
             ),
         )
         send.draft.destination = PAYEE
@@ -1955,10 +2709,61 @@ class NavHostIosTest {
         }
     }
 
-    /** One payment of [wallet] on its screens, at the page [at], as the app moves between them. */
-    private class SendVisit(val wallet: PayingWallet, start: SendPage) {
-        var at by mutableStateOf(start)
+    /** One payment of [wallet] on its screens, at the page [at], as the app moves between them. It began on the screens [from], with Home the last. */
+    private class SendVisit(val wallet: PayingWallet, start: SendPage, val from: List<Stop> = listOf(Stop(MovieRoute.VaultList, Place.FIRST), wallet.home)) {
+        private var page by mutableStateOf(start)
+
+        /** The app's own Back stack of a one-key wallet's visit. The slip lies on it with the payment that the page gave it. */
+        var stack by mutableStateOf(stackTo(start))
+            private set
+        var at: SendPage
+            get() = page
+            set(value) {
+                stack = stackTo(value)
+                page = value
+            }
+
+        /** How often a page opened the slip, and the payments that a one-key wallet's page gave it, oldest first. */
+        var opened = 0
+            private set
+        val slips = mutableListOf<PostedPayment>()
+
+        /** Whether another page lies on top, so this one is not on the screen. */
+        var covered by mutableStateOf(false)
+
+        /** What the owner answers when the page asks to sign, to post the same bytes again and to sign a replacement. */
         var confirm: suspend () -> Boolean = { true }
+        var confirmRepost: suspend () -> Boolean = { true }
+        var confirmReplacement: suspend () -> Boolean = { true }
+
+        /** What the slip on top shows, or what the wallet's last post answered when the test opened the slip itself. */
+        val sent: PostedPayment? get() = stack.last().sent ?: wallet.handed
+
+        private fun stackTo(page: SendPage): List<Stop> = from + routesOf(wallet).filterKeys { if (page == SendPage.Slip) it == page else it <= page }.values
+
+        /** Whether the page stays on the screen after it opened its slip, so a test sees what else it would open. */
+        var lingers = false
+
+        /** A one-key page's [sent] is out, as NavGraph has it. */
+        fun opensSlip(sent: PostedPayment) {
+            slips += sent
+            opened++
+            if (lingers) return
+            stack = stackAfterSent(stack, routesOf(wallet).getValue(SendPage.Slip).route, sent)
+            page = SendPage.Slip
+        }
+
+        /** A several-key Review's payment is out. */
+        fun opensSlip() {
+            opened++
+            if (!lingers) at = SendPage.Slip
+        }
+
+        /** Every way into Send, as NavGraph has it. */
+        fun sendsAgain() {
+            wallet.opensSend()
+            at = SendPage.Send
+        }
 
         /** Whether a several-key wallet's Sign page asks a device, and not this phone. */
         var onDevice = false
@@ -1969,31 +2774,49 @@ class NavHostIosTest {
     /** Sign asks a device, or this phone for a several-key wallet, whose 5.2 is Collect. A phone wallet signs on Review. */
     private enum class SendPage { Send, Collect, Review, Sign, Slip }
 
+    companion object {
+        /** The screens of a one-key wallet's payment by their pages, in their order on the Back stack. A several-key wallet has other rules ([stackAfterVaultSend]). */
+        private fun routesOf(wallet: PayingWallet): Map<SendPage, Stop> = when (wallet) {
+            is PayingPhoneWallet -> listOf(SendPage.Send to MovieRoute.S4Send, SendPage.Review to MovieRoute.S5ReviewSign, SendPage.Slip to MovieRoute.S6SentSlip)
+            is PayingDeviceWallet ->
+                listOf(SendPage.Send to MovieRoute.HardwareSend, SendPage.Review to MovieRoute.HardwareReview, SendPage.Sign to MovieRoute.HardwareSign, SendPage.Slip to MovieRoute.HardwareSent)
+            else -> emptyList()
+        }.associate { (page, route) -> page to stopFor(wallet.home, route) }
+
+        /** The wallet's own Home. */
+        private val PayingWallet.home: Stop
+            get() = when (this) {
+                is PayingPhoneWallet -> Stop(MovieRoute.S1HomeSingleSig, Place.FIRST, singleSig = chain.wallet.id)
+                is PayingDeviceWallet -> Stop(MovieRoute.HardwareHome, Place.FIRST, hardware = chain.wallet.id)
+                else -> Stop(MovieRoute.VaultDetail, Place.FIRST)
+            }
+    }
+
     @Composable
-    private fun SendPages(visit: SendVisit) = key(visit.at) {
+    private fun SendPages(visit: SendVisit) = if (visit.covered) Unit else key(visit.at) {
         val go = { page: SendPage -> { visit.at = page } }
-        val (send, review, slip) = Triple(go(SendPage.Send), go(SendPage.Review), go(SendPage.Slip))
+        val (send, review) = go(SendPage.Send) to go(SendPage.Review)
         when (val wallet = visit.wallet) {
             is PayingPhoneWallet -> when (visit.at) {
-                SendPage.Send -> S4SendScreen(wallet.chain, wallet.form, visit.quotes, { true }, { true }, review, {}, {}, {})
-                SendPage.Slip -> S6SentScreen(wallet.chain, wallet.form, visit.quotes, "กระเป๋า", "slip", visit.node, KeyNetwork.TEST, {}, null, {})
-                else -> S5ReviewSignScreen(wallet.chain, false, wallet.form, visit.quotes, { visit.confirm() }, { true }, { true }, slip, send, {})
+                SendPage.Send -> S4SendScreen(wallet.chain, wallet.form, visit.quotes, { visit.confirmRepost() }, { visit.confirmReplacement() }, review, {}, {}, {})
+                SendPage.Slip -> S6SentScreen(visit.sent, visit.quotes, wallet.chain.wallet.name, "slip", visit.node, KeyNetwork.TEST, {}, null, {})
+                else -> S5ReviewSignScreen(wallet.chain, wallet.form, visit.quotes, { visit.confirm() }, { visit.confirmRepost() }, { visit.confirmReplacement() }, visit::opensSlip, send, {})
             }
             is PayingDeviceWallet -> when (visit.at) {
-                SendPage.Send -> HardwareSendScreen(wallet.chain, wallet.form, visit.quotes, { true }, review, {}, {}, {})
-                SendPage.Sign -> HardwareSignScreen(wallet.chain, "Jade ของฉัน", { JADE_FOUND }, false, wallet.form, { true }, slip, review, {})
-                SendPage.Slip -> wallet.chain.run { SentSlip("screen_hw/sent", lastTxid, lastSentAtSeconds, lastAmountSats, lastFeeSats, wallet.form.shown.rateSatVb, wallet.form.shown.destination, "กระเป๋า", visit.node, KeyNetwork.TEST, visit.quotes, {}, {}) }
+                SendPage.Send -> HardwareSendScreen(wallet.chain, wallet.form, visit.quotes, { visit.confirmRepost() }, review, {}, {}, {})
+                SendPage.Sign -> HardwareSignScreen(wallet.chain, "Jade ของฉัน", { JADE_FOUND }, false, wallet.form, { visit.confirmRepost() }, visit::opensSlip, review, {})
+                SendPage.Slip -> SentSlip("screen_hw/sent", visit.sent, wallet.chain.wallet.name, visit.node, KeyNetwork.TEST, visit.quotes, {}, {})
                 else -> HardwareReviewScreen(wallet.chain, wallet.form, visit.quotes, go(SendPage.Sign), send, {})
             }
             is PayingVault -> when (visit.at) {
-                SendPage.Send -> VaultSendScreen(wallet.send, visit.quotes, { true }, go(SendPage.Collect), {}, {}, {})
+                SendPage.Send -> VaultSendScreen(wallet.send, visit.quotes, { visit.confirmRepost() }, go(SendPage.Collect), {}, {}, {})
                 SendPage.Collect -> CollectSignaturesScreen(wallet.send, keySigners(wallet.vault, emptyList(), emptyList()), emptyList(), visit.quotes, {}, {}, review, {}, send, {})
                 SendPage.Slip -> VaultSentScreen(wallet.send, visit.quotes, visit.node, {}, null, {})
                 SendPage.Sign -> go(SendPage.Collect).let { back ->
                     if (visit.onDevice) SignOnDeviceScreen(wallet.send, wallet.device, emptyList(), { JADE_FOUND }, { false }, sample = null, back, back, {})
                     else SignOnPhoneScreen(wallet.send, wallet.words(0), emptyList(), { visit.confirm() }, sample = null, back, back, {})
                 }
-                else -> VaultReviewScreen(wallet.send, 1_000_000L, visit.quotes, slip, {}, go(SendPage.Collect), {})
+                else -> VaultReviewScreen(wallet.send, 1_000_000L, visit.quotes, { visit.confirmRepost() }, visit::opensSlip, {}, go(SendPage.Collect), {})
             }
         }
     }
@@ -2084,6 +2907,7 @@ class NavHostIosTest {
                 settle()
                 val fee = row("ค่าธรรมเนียม")
                 aReadEnds(wallet) {
+                    if ("slip_to" in tags()) return@aReadEnds
                     val where = "$wallet, ${tags()}"
                     assertFalse(takesATap(sign), "$where: signing it again pays twice")
                     assertEquals("0.0010", text("send_amount"), where)
@@ -2092,12 +2916,18 @@ class NavHostIosTest {
                     assertTrue(("send_unknown" in tags()) != ("payment_found_out" in tags()), "$where: unknown, then out, with nothing between")
                     if ("payment_found_out" in tags()) saysOnlyThatItIsOut(where)
                 }
+                // The phone wallet's Review posted it, so the slip takes its place. The Jade's Review only drafts it.
+                if (phone) {
+                    showsTheSlipOf(paid(FIRST_TX, at = 1_000L), visit, "$wallet")
+                    close()
+                    continue
+                }
                 saysOnlyThatItIsOut("$wallet")
                 assertEquals("1,128 sat", row("ค่าธรรมเนียม"), "$wallet: the fee that was signed")
                 assertEquals("—", row("คงเหลือ"), "$wallet: the balance may be from before or after the payment")
                 assertEquals(SendPage.Review, visit.at, "$wallet: the page stays open")
 
-                tap(if (phone) "cta_s5_cancel" else "cta_hw_review_cancel")
+                tap("cta_hw_review_cancel")
                 settle()
                 assertEquals(listOf("", ""), form(), "$wallet, Back: the form")
                 saysOnlyThatItIsOut("$wallet, Back")
@@ -2124,7 +2954,7 @@ class NavHostIosTest {
     }
 
     @Test
-    fun aJadesSignPageKeepsWhatWasSignedAndSaysOnlyThatItIsOutOnceAReadFindsIt(): Unit = runBlocking {
+    fun aJadesSignPageKeepsWhatWasSignedUntilTheSlipOnceAReadFindsItAndItsReviewThenSaysOnlyThatItIsOut(): Unit = runBlocking {
         val wallet = PayingDeviceWallet().apply { fills(PAYEE) }
         assertTrue(wallet.signs())
         val visit = SendVisit(wallet, SendPage.Sign)
@@ -2135,12 +2965,12 @@ class NavHostIosTest {
             settle()
             val details = "hw_sign_details"
             aReadEnds(wallet) {
+                if ("slip_to" in tags()) return@aReadEnds
                 assertFalse(takesATap("cta_hw_send"), tags().toString())
                 assertTrue(("send_unknown" in tags()) != ("payment_found_out" in tags()), "${tags()}")
+                if ("payment_found_out" in tags()) assertTrue(details in tags(), "what was signed comes back: ${texts()}")
             }
-            saysOnlyThatItIsOut("Sign")
-            assertTrue(details in tags(), "what was signed stays: ${texts()}")
-            assertEquals(SendPage.Sign, visit.at)
+            showsTheSlipOf(paid(FIRST_TX, at = 1_000L), visit, "Sign")
 
             visit.at = SendPage.Review
             settle()
@@ -2171,8 +3001,8 @@ class NavHostIosTest {
         }
     }
 
-    /** What the slip on the screen says of its payment. */
-    private fun Screen.slipSays(): List<String> = listOf("slip_to", "send_amount", "slip_fee").map { text(it) }
+    /** What the slip on the screen says of its payment: from, to, the amount, the fee with its rate, and the time. */
+    private fun Screen.slipSays(): List<String> = listOf("slip_from", "slip_to", "send_amount", "slip_fee", "slip_date").map { text(it) }
 
     @Test
     fun aSeveralKeyReviewOpensTheSlipOnceAReadFindsItsPayment(): Unit = runBlocking {
@@ -2213,7 +3043,7 @@ class NavHostIosTest {
                 }
             }
             assertEquals(slips[0], slips[1], "$wallet")
-            assertTrue(slips[1].all { it.isNotEmpty() } && "15 sat/vB" in slips[1].last(), "$wallet: ${slips[1]}")
+            assertTrue(slips[1].all { it.isNotEmpty() } && "15 sat/vB" in slips[1][3], "$wallet: ${slips[1]}")
         }
     }
 
@@ -2249,11 +3079,1059 @@ class NavHostIosTest {
                 until("slip_to")
                 settle()
                 assertEquals(listOf(SIGNED_TXID, OTHER_SIGNED_TXID), wallet.posted, "$wallet")
-                assertEquals(listOf<Any>(OTHER_SIGNED_TXID, 50_000L, 1_128L, ADDRESS, 8L), wallet.slip(), "$wallet")
+                assertEquals(listOf<Any?>(OTHER_SIGNED_TXID, 50_000L, 1_128L, ADDRESS, 8L, wallet.clock), wallet.slip(), "$wallet")
                 assertTrue(text("send_amount").startsWith("0.0005 "), "$wallet: ${text("send_amount")}")
                 assertEquals(ADDRESS, text("slip_to").filterNot { it.isWhitespace() }, "$wallet")
                 close()
             }
+        }
+    }
+
+    // GitHub issue #172. A read of the chain, or the user's clear, finds a payment whose post got no answer. The page of a one-key wallet that
+    // posted it goes to the slip then, as a several-key wallet's Review does.
+
+    /** Each wallet of one key: a phone's, a Jade's and a Safe 7's. */
+    private fun oneKeyWallets(): List<PayingWallet> =
+        listOf(PayingPhoneWallet(), PayingDeviceWallet(), PayingDeviceWallet(wallet = PUBLIC_JADE_WALLET.copy(name = "Safe 7 ของฉัน", kind = WalletKind.TREZOR_SAFE7)))
+
+    /** The payment [tx] of [sats] to [payee] as its slip shows it, sent at [at] with the rate [rateSatVb], which nobody knows of a fee bump. */
+    private fun paid(tx: SignedTx, payee: String = PAYEE, sats: Long = PAID_SATS, feeSats: Long = 1_128, rateSatVb: Long? = 8, at: Long = PRESSED) =
+        PostedPayment(tx.txid, SendRequest(payee, PAID_SATS.takeIf { tx === BUMP_TX } ?: sats, rateSatVb ?: 8, sendAll = false), sats, feeSats, rateSatVb = rateSatVb, sinceSeconds = at)
+
+    /** The words of [slipSays] for [sent]. */
+    private fun PayingWallet.slipOf(sent: PostedPayment): List<String> = listOf(
+        if (this is PayingPhoneWallet) chain.wallet.name else (this as PayingDeviceWallet).chain.wallet.name,
+        groupedLines(sent.request.destination, 6),
+        amountText(sent.amountSats, BtcUnit.Btc),
+        listOfNotNull("${thousands(sent.feeSats)} sat", sent.rateSatVb?.let { "$it sat/vB" }).joinToString(" · "),
+        formatThaiDateTime(sent.sinceSeconds),
+    )
+
+    /** What a one-key wallet still holds signed, a payment or a replacement of one. */
+    private fun PayingWallet.holds(): List<Any> = when (this) {
+        is PayingPhoneWallet -> listOfNotNull(chain.heldSend, chain.heldReplacement)
+        is PayingDeviceWallet -> listOfNotNull(chain.payment)
+        else -> error("a wallet of one key")
+    }
+
+    /** The slip of [sent] is open, the last of [slips] that this visit opened, over the screen where the payment began and no other. Nothing signed waits behind it. */
+    private suspend fun Screen.showsTheSlipOf(sent: PostedPayment, visit: SendVisit, where: String, slips: Int = 1) {
+        until("slip_to")
+        settle()
+        val wallet = visit.wallet
+        assertEquals(sent, visit.slips.last(), "$where: what the page gave the slip")
+        assertEquals(slips to slips, visit.slips.size to visit.opened, "$where: how often a slip opened, ${visit.slips}")
+        assertEquals(SendPage.Slip, visit.at, where)
+        assertEquals(visit.from + stopFor(wallet.home, visit.stack.last().route).copy(sent = sent), visit.stack, "$where: the Back stack")
+        assertEquals(wallet.slipOf(sent), slipSays(), "$where: the slip")
+        assertEquals(null, wallet.guard, "$where: a guard is left")
+        assertEquals(emptyList(), wallet.holds(), "$where: something signed is left")
+    }
+
+    /** No slip opened, and the page still names where the payment went, or its cancel, in the line [tag]. */
+    private suspend fun Screen.staysWithItsLine(visit: SendVisit, page: SendPage, where: String, tag: String = "payment_found_out", slips: Int = 0) {
+        settle()
+        assertEquals(slips to page, visit.opened to visit.at, "$where: ${visit.slips}")
+        assertTrue(tag in tags(), "$where: the page names it: ${texts()}")
+        assertFalse(listOf("cta_s5_sign", "cta_hw_send", "cta_s4_review", "cta_hw_review_sign").any { takesATap(it) }, "$where: ${buttons()}")
+    }
+
+    /** No slip opened while a post runs on the page. The guard stays until its answer, so the page still says that nobody knows. */
+    private suspend fun Screen.waitsForItsPost(visit: SendVisit, page: SendPage, where: String) {
+        settle()
+        assertEquals(0 to page, visit.opened to visit.at, "$where: ${visit.slips}")
+        assertNotNull(visit.wallet.guard, "$where: a running post keeps its guard")
+        assertFalse("payment_found_out" in tags(), "$where: ${texts()}")
+        assertFalse(listOf("cta_s5_sign", "cta_hw_send", "unconfirmed_repost", "unconfirmed_bump", "unconfirmed_cancel", "unconfirmed_clear").any { takesATap(it) }, "$where: ${buttons()}")
+    }
+
+    /** Send of [visit] typed for [sats] to [payee], then its pages up to the post of [tx]. */
+    private suspend fun Screen.pays(visit: SendVisit, tx: SignedTx, payee: String = PAYEE, sats: Long = PAID_SATS, tier: FeeTier = FeeTier.Normal) {
+        visit.wallet.fills(payee, sats)
+        visit.wallet.form.chooseTier(tier)
+        settle()
+        tap(goesToThePost(visit.wallet, visit, tx))
+    }
+
+    /** The page of each of [wallets] that posted [FIRST_TX] at [PRESSED]. The answer was lost 90 seconds later, and now it is ten minutes after that. */
+    private suspend fun postedHere(wallets: List<PayingWallet> = oneKeyWallets(), check: suspend Screen.(SendVisit) -> Unit) {
+        for (wallet in wallets) {
+            val phone = wallet is PayingPhoneWallet
+            wallet.clock = PRESSED
+            wallet.answer = { txid ->
+                wallet.clock += 90
+                POST_UNKNOWN(txid)
+            }
+            wallet.fills(PAYEE)
+            if (!phone) assertTrue(wallet.signs(), "$wallet")
+            val visit = SendVisit(wallet, if (phone) SendPage.Review else SendPage.Sign)
+            Screen { SendPages(visit) }.run {
+                if (phone) untilQuoted()
+                tap(if (phone) "cta_s5_sign" else "cta_hw_send")
+                until("unconfirmed_repost")
+                settle()
+                assertEquals(PRESSED + 90, wallet.clock, "$wallet: the clock went on during the post")
+                wallet.clock += 600
+                wallet.answer = POST_OUT
+                assertEquals(0, visit.opened, "$wallet: no slip of a payment that nobody knows is out")
+                check(visit)
+                close()
+            }
+        }
+    }
+
+    /** A node that keeps the next post until the test lets it answer. */
+    private class SlowPost(wallet: PayingWallet, answers: (String) -> HotSendResult) {
+        private val came = CompletableDeferred<Unit>()
+        private val answer = CompletableDeferred<Unit>()
+
+        init {
+            wallet.answer = { txid ->
+                came.complete(Unit)
+                runBlocking { answer.awaitSoon() }
+                answers(txid)
+            }
+        }
+
+        suspend fun hasIt() = came.awaitSoon()
+
+        fun answers() = answer.complete(Unit)
+    }
+
+    private val postAnswers = listOf("out" to POST_OUT, "unknown" to POST_UNKNOWN, "refused" to POST_REFUSED)
+
+    @Test
+    fun aFoundPaymentOpensItsOwnSlipOnceAndTheNextSendStartsEmpty(): Unit = runBlocking {
+        for (wallet in oneKeyWallets()) {
+            val list = Stop(MovieRoute.VaultList, Place.FIRST)
+            for (began in listOf(listOf(list, wallet.home), listOf(list, Stop(MovieRoute.ChooseWalletReceive, Place.FIRST)))) {
+                val where = "$wallet from ${began.map { it.route }}"
+                val visit = SendVisit(wallet, SendPage.Send, began)
+                Screen { SendPages(visit) }.run {
+                    // Another payment, with no figure in common, went out the day before, so anything left of it shows.
+                    wallet.opensSend()
+                    settle()
+                    wallet.clock = PRESSED - 86_400
+                    pays(visit, SECOND_TX, ADDRESS, 50_000L, FeeTier.Fast)
+                    val other = paid(SECOND_TX, ADDRESS, 50_000L, 2_115, 15, PRESSED - 86_400)
+                    showsTheSlipOf(other, visit, "$where, the one before")
+                    assertEquals(listOf("0.0005 BTC", "2,115 sat · 15 sat/vB", formatThaiDateTime(PRESSED - 86_400)), slipSays().drop(2), where)
+
+                    visit.sendsAgain()
+                    settle()
+                    wallet.clock = PRESSED
+                    wallet.answer = { txid ->
+                        wallet.clock += 90
+                        POST_UNKNOWN(txid)
+                    }
+                    pays(visit, FIRST_TX)
+                    until("unconfirmed_repost")
+                    settle()
+                    assertEquals(other, wallet.sent, "$where: nothing says that the second one is out")
+                    wallet.clock += 600
+                    aReadEnds(wallet) {
+                        assertFalse(takesATap("cta_s5_sign") || takesATap("cta_hw_send"), "$where: ${tags()}")
+                        if ("slip_to" in tags()) assertEquals(PAYEE, text("slip_to").filterNot { it.isWhitespace() }, "$where: no frame shows the one before")
+                    }
+                    showsTheSlipOf(paid(FIRST_TX), visit, where, slips = 2)
+                    assertEquals(listOf("0.0010 BTC", "1,128 sat · 8 sat/vB", formatThaiDateTime(PRESSED)), slipSays().drop(2), where)
+                    assertEquals(paid(FIRST_TX), wallet.sent, where)
+                    assertEquals(began, visit.stack.dropLast(1), "$where: Back")
+                    val home = stackAfterSlipHome(visit.stack, wallet.home.route)
+                    assertEquals(if (began.last() == wallet.home) began else visit.stack + wallet.home, home, "$where: กลับหน้าหลัก")
+
+                    // A read that lists it again tells nobody.
+                    aReadEnds(wallet)
+                    showsTheSlipOf(paid(FIRST_TX), visit, "$where, read again", slips = 2)
+
+                    visit.sendsAgain()
+                    settle()
+                    assertEquals(listOf("", ""), form(), "$where: the next ส่ง")
+                    speaksOfNoEarlierPayment("$where, the next ส่ง")
+                    assertEquals(listOf(SECOND_TX.txid, FIRST_TX.txid), wallet.posted.takeLast(2), where)
+                    wallet.listed = emptyList()
+                    wallet.answer = POST_OUT
+                    close()
+                }
+            }
+        }
+    }
+
+    // The slip of a normal send showed when the answer came, and a several-key wallet's when the phone learned of it.
+    @Test
+    fun everySlipShowsWhenTheUserPressedSend(): Unit = runBlocking {
+        for (wallet in oneKeyWallets() + PayingVault()) for (found in listOf(false, true)) {
+            val where = "$wallet, found by a read: $found"
+            wallet.opensSend()
+            wallet.listed = emptyList()
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED
+                wallet.answer = { txid ->
+                    wallet.clock += 300
+                    if (found) POST_UNKNOWN(txid) else POST_OUT(txid)
+                }
+                pays(visit, if (found) SECOND_TX else FIRST_TX)
+                if (found) {
+                    until(if (wallet is PayingVault) "m8_error" else "unconfirmed_repost")
+                    settle()
+                    wallet.clock += 3_600
+                    aReadEnds(wallet, listing(SECOND_TX))
+                }
+                until("slip_date")
+                settle()
+                assertEquals(formatThaiDateTime(PRESSED), text("slip_date"), where)
+                assertEquals(1, visit.opened, where)
+                close()
+            }
+        }
+    }
+
+    // The same transaction keeps its first time, however often its bytes go out again.
+    @Test
+    fun aRetryOfTheSameBytesKeepsTheTimeOfTheFirstPost(): Unit = runBlocking {
+        postedHere { visit ->
+            visit.wallet.answer = POST_UNKNOWN
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_unknown")
+            visit.wallet.clock += 600
+            aReadEnds(visit.wallet)
+            showsTheSlipOf(paid(FIRST_TX), visit, "${visit.wallet}")
+        }
+        for (answer in listOf(POST_OUT, POST_UNKNOWN)) {
+            val wallet = PayingVault()
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED
+                wallet.answer = POST_UNKNOWN
+                pays(visit, FIRST_TX)
+                until("m8_error")
+                settle()
+                wallet.clock += 600
+                wallet.answer = answer
+                tap("cta_m8_send")
+                settle()
+                assertEquals(listOf(FIRST_TX.txid, FIRST_TX.txid), wallet.posted, "the same bytes")
+                wallet.clock += 600
+                if (answer === POST_UNKNOWN) aReadEnds(wallet)
+                until("slip_date")
+                settle()
+                assertEquals(formatThaiDateTime(PRESSED), text("slip_date"))
+                assertEquals(1, visit.opened)
+                close()
+            }
+        }
+    }
+
+    /** The page that posted the first payment, whose retry the node refused, so a higher fee is offered beside the cancel. */
+    private suspend fun refusedHere(check: suspend Screen.(SendVisit, PayingPhoneWallet) -> Unit) = postedHere(listOf(PayingPhoneWallet())) { visit ->
+        val wallet = visit.wallet as PayingPhoneWallet
+        wallet.answer = POST_REFUSED
+        tap("unconfirmed_repost")
+        until("unconfirmed_bump")
+        settle()
+        check(visit, wallet)
+    }
+
+    @Test
+    fun aFoundFeeBumpShowsItsOwnFiguresWithNoRateAndTheFirstPaymentItsOwnWithItsRate(): Unit = runBlocking {
+        for (found in listOf(BUMP_TX, FIRST_TX)) refusedHere { visit, wallet ->
+            wallet.bumpSats = 99_000L
+            wallet.answer = { txid ->
+                wallet.clock += 90
+                POST_UNKNOWN(txid)
+            }
+            tap("unconfirmed_bump")
+            until("replacement_confirm")
+            val bumpedAt = wallet.clock
+            assertTrue(bumpedAt > PRESSED + 600)
+            tap("replacement_confirm")
+            until("replacement_unknown")
+            settle()
+            assertEquals(listOf(FIRST_TX.txid, FIRST_TX.txid, BUMP_TX.txid), wallet.posted)
+            wallet.clock += 600
+            aReadEnds(wallet, listing(found))
+            if (found === FIRST_TX) return@refusedHere showsTheSlipOf(paid(FIRST_TX), visit, "the first payment")
+            showsTheSlipOf(paid(BUMP_TX, sats = 99_000L, feeSats = 2_115, rateSatVb = null, at = bumpedAt), visit, "the bump")
+            assertEquals("2,115 sat", text("slip_fee"), "no rate, not the first payment's")
+            assertEquals(formatThaiDateTime(PRESSED + 690), text("slip_date"), "when the bump's own post began")
+        }
+    }
+
+    // The races of the read with what the page does, each on its own. The page ends that first, and then goes to the slip once.
+
+    @Test
+    fun aReadThatEndsWhileTheOwnerIsAskedForTheRetryPostsNothingAndOpensTheSlipAfterTheAnswer(): Unit = runBlocking {
+        for (passes in listOf(true, false)) postedHere { visit ->
+            val where = "${visit.wallet}, the owner passes: $passes"
+            val owner = CompletableDeferred<Boolean>()
+            visit.confirmRepost = { owner.await() }
+            tap("unconfirmed_repost")
+            aReadEnds(visit.wallet)
+            staysWithItsLine(visit, if (visit.wallet is PayingPhoneWallet) SendPage.Review else SendPage.Sign, "$where, the sheet is up")
+            if (visit.wallet is PayingDeviceWallet) assertTrue("hw_sign_details" in tags(), "$where: what was signed is over the line, ${tags()}")
+            owner.complete(passes)
+            showsTheSlipOf(paid(FIRST_TX), visit, where)
+            assertEquals(listOf(FIRST_TX.txid), visit.wallet.posted, "$where: nothing goes out after the find")
+        }
+    }
+
+    @Test
+    fun aReadThatEndsWhileARetryRunsOpensTheSlipOnceItsAnswerCameWhateverThatSays(): Unit = runBlocking {
+        for ((name, answers) in postAnswers) postedHere { visit ->
+            val where = "${visit.wallet}, the retry answered $name"
+            val slow = SlowPost(visit.wallet, answers)
+            tap("unconfirmed_repost")
+            slow.hasIt()
+            aReadEnds(visit.wallet)
+            waitsForItsPost(visit, if (visit.wallet is PayingPhoneWallet) SendPage.Review else SendPage.Sign, "$where, still running")
+            slow.answers()
+            showsTheSlipOf(paid(FIRST_TX), visit, where)
+            assertEquals(List(2) { FIRST_TX.txid }, visit.wallet.posted, where)
+        }
+    }
+
+    @Test
+    fun aReadThatEndsWhileAReplacementIsSignedLeavesNoneOfItAndThenOpensTheSlip(): Unit = runBlocking {
+        for (link in listOf("unconfirmed_bump", "unconfirmed_cancel")) for (atTheOwner in listOf(true, false)) refusedHere { visit, wallet ->
+            val where = "$link, while the ${if (atTheOwner) "owner is asked" else "core signs"}"
+            val here = CompletableDeferred<Unit>()
+            val go = CompletableDeferred<Unit>()
+            if (atTheOwner) visit.confirmReplacement = {
+                here.complete(Unit)
+                go.await()
+                true
+            } else wallet.onReplace = {
+                here.complete(Unit)
+                runBlocking { go.awaitSoon() }
+            }
+            tap(link)
+            here.awaitSoon()
+            aReadEnds(wallet)
+            staysWithItsLine(visit, SendPage.Review, where)
+            go.complete(Unit)
+            showsTheSlipOf(paid(FIRST_TX), visit, where)
+            assertEquals(List(2) { FIRST_TX.txid }, wallet.posted, "$where: the replacement stays on the phone")
+        }
+    }
+
+    @Test
+    fun aReadThatEndsUnderTheCardOfAReplacementOpensTheSlipAndLeavesNoneOfIt(): Unit = runBlocking {
+        for (link in listOf("unconfirmed_bump", "unconfirmed_cancel")) for (atTheTap in listOf(false, true)) refusedHere { visit, wallet ->
+            val where = "$link, at the tap on its confirm: $atTheTap"
+            tap(link)
+            until("replacement_confirm")
+            if (atTheTap) {
+                wallet.onClock = {
+                    wallet.listed = listing(FIRST_TX)
+                    wallet.reads()
+                }
+                tap("replacement_confirm")
+            } else aReadEnds(wallet)
+            showsTheSlipOf(paid(FIRST_TX), visit, where)
+            assertEquals(List(2) { FIRST_TX.txid }, wallet.posted, "$where: the replacement stays on the phone")
+        }
+    }
+
+    @Test
+    fun aReadThatEndsWhileAReplacementIsPostedOpensTheSlipOfTheOneThatIsOut(): Unit = runBlocking {
+        for ((name, answers) in postAnswers) for ((link, found) in listOf("unconfirmed_bump" to FIRST_TX, "unconfirmed_bump" to BUMP_TX, "unconfirmed_cancel" to FIRST_TX)) refusedHere { visit, wallet ->
+            val where = "$link answered $name, ${if (found === FIRST_TX) "the first payment" else "the bump"} found"
+            tap(link)
+            until("replacement_confirm")
+            val slow = SlowPost(wallet, answers)
+            val at = wallet.clock
+            tap("replacement_confirm")
+            slow.hasIt()
+            wallet.clock += 60
+            // Only a block settles a chain that holds a cancel.
+            aReadEnds(wallet, listing(found, confirmations = 1u))
+            waitsForItsPost(visit, SendPage.Review, "$where, still running")
+            slow.answers()
+            showsTheSlipOf(if (found === FIRST_TX) paid(FIRST_TX) else paid(BUMP_TX, feeSats = 2_115, rateSatVb = null, at = at), visit, where)
+            assertEquals(listOf(FIRST_TX.txid, FIRST_TX.txid, if (link == "unconfirmed_bump") BUMP_TX.txid else CANCEL_TX.txid), wallet.posted, where)
+        }
+    }
+
+    // The user cleared the first payment and signs it again at a rate that Review asks about.
+    @Test
+    fun aReadThatEndsUnderTheFeeQuestionOpensTheSlipAndPostsNothingMore(): Unit = runBlocking {
+        for (again in listOf(SECOND_TX, FIRST_TX)) postedHere(listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet as PayingPhoneWallet
+            clears()
+            wallet.form.takeTiers(LiveFeeTiers(4, 8, 2_500, live = true))
+            wallet.form.chooseTier(FeeTier.Fast)
+            wallet.signsNext(again)
+            untilQuoted()
+            tap("cta_s5_sign")
+            until("high_fee")
+            assertEquals(again.txid, assertNotNull(wallet.chain.heldSend).prepared.txid)
+            assertEquals(0, visit.opened, "a held payment opens nothing")
+            aReadEnds(wallet)
+            showsTheSlipOf(paid(FIRST_TX), visit, "signed again as ${again.txid.take(6)}")
+            assertEquals(listOf(FIRST_TX.txid), wallet.posted, "paid once")
+        }
+    }
+
+    // The user cleared the first payment and signs it again. The owner is asked, or the core signs, as the read ends.
+    @Test
+    fun aReadThatEndsWhileAClearedPaymentIsSignedAgainLeavesNoneOfItAndOpensTheSlip(): Unit = runBlocking {
+        for (again in listOf(SECOND_TX, FIRST_TX)) for (atTheOwner in listOf(true, false)) postedHere(listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet as PayingPhoneWallet
+            val where = "signed again as ${again.txid.take(6)}, while the ${if (atTheOwner) "owner is asked" else "core signs"}"
+            clears()
+            wallet.signsNext(again)
+            untilQuoted()
+            val here = CompletableDeferred<Unit>()
+            val go = CompletableDeferred<Unit>()
+            if (atTheOwner) visit.confirm = {
+                here.complete(Unit)
+                go.await()
+                true
+            } else wallet.onBuild = {
+                here.complete(Unit)
+                runBlocking { go.awaitSoon() }
+            }
+            tap("cta_s5_sign")
+            here.awaitSoon()
+            aReadEnds(wallet)
+            staysWithItsLine(visit, SendPage.Review, where)
+            go.complete(Unit)
+            showsTheSlipOf(paid(FIRST_TX), visit, where)
+            assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$where: paid once")
+        }
+    }
+
+    /** The user clears the guard on this page, while no node knows its payment. */
+    private suspend fun Screen.clears() {
+        tap("unconfirmed_clear")
+        tap("unconfirmed_clear_confirm")
+        settle()
+        assertFalse("unconfirmed_repost" in tags(), "cleared: ${texts()}")
+    }
+
+    @Test
+    fun aClearThatFindsThePaymentOpensItsSlipOnceAlsoWhenAReadFindsItMeanwhile(): Unit = runBlocking {
+        for (seen in listOf(TxSeen.UNCONFIRMED, TxSeen.IN_BLOCK)) postedHere { visit ->
+            visit.wallet.knows = { seen }
+            tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            showsTheSlipOf(paid(FIRST_TX), visit, "${visit.wallet}, $seen")
+            assertEquals(listOf(FIRST_TX.txid) to listOf(FIRST_TX.txid), visit.wallet.asked to visit.wallet.posted)
+        }
+        for (seen in listOf(TxSeen.UNCONFIRMED, TxSeen.NOT_KNOWN)) postedHere { visit ->
+            val nodes = SlowNodes(visit.wallet)
+            tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            nodes.areAsked()
+            aReadEnds(visit.wallet)
+            nodes.says(seen)
+            showsTheSlipOf(paid(FIRST_TX), visit, "${visit.wallet}, a read and then $seen")
+        }
+    }
+
+    // The read ends inside the post, so the post's own answer and the find come to the page together. A lost answer to the guard's first post too.
+    @Test
+    fun aReadThatEndsInTheSameMomentAsThePostOpensOneSlip(): Unit = runBlocking {
+        for ((name, answers) in postAnswers) for (wallet in oneKeyWallets()) {
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED
+                wallet.answer = { txid ->
+                    wallet.clock += 90
+                    wallet.listed = listing(FIRST_TX)
+                    wallet.reads()
+                    answers(txid)
+                }
+                pays(visit, FIRST_TX)
+                showsTheSlipOf(paid(FIRST_TX), visit, "$wallet, answered $name")
+                aReadEnds(wallet)
+                showsTheSlipOf(paid(FIRST_TX), visit, "$wallet, answered $name, read again")
+                assertEquals(listOf(FIRST_TX.txid), wallet.posted)
+                close()
+            }
+        }
+    }
+
+    // The post's own answer opens the slip, and the find may not open it again, however long the page is still there.
+    @Test
+    fun aPageOpensNoSecondSlipWhileItIsStillThere(): Unit = runBlocking {
+        for (duringThePost in listOf(true, false)) for (wallet in oneKeyWallets()) {
+            val where = "$wallet, found ${if (duringThePost) "in the post" else "after it"}"
+            val visit = SendVisit(wallet, SendPage.Send)
+            visit.lingers = true
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED
+                wallet.answer = { txid ->
+                    if (duringThePost) {
+                        wallet.listed = listing(FIRST_TX)
+                        wallet.reads()
+                    }
+                    POST_UNKNOWN(txid)
+                }
+                pays(visit, FIRST_TX)
+                val began = TimeSource.Monotonic.markNow()
+                while (wallet.posted.isEmpty()) {
+                    assertTrue(began.elapsedNow() < 10.seconds, "$where: nothing was posted")
+                    frame()
+                }
+                settle()
+                repeat(3) {
+                    aReadEnds(wallet)
+                    settle()
+                }
+                assertEquals(listOf(paid(FIRST_TX)), visit.slips, where)
+                close()
+            }
+        }
+    }
+
+    // The first payment was cleared and the second one posted. A read finds the first inside the second's post, or in the read of the coins after it.
+    @Test
+    fun aPostThatIsAnsweredOpensItsOwnSlipThoughAReadFindsAnOlderPaymentMeanwhile(): Unit = runBlocking {
+        for (inThePost in listOf(true, false)) for (wallet in oneKeyWallets()) {
+            val where = "$wallet, found ${if (inThePost) "in the post" else "after it"}"
+            wallet.paysUnknown(payee = PAYEE)
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED
+                val finds = {
+                    wallet.listed = listing(FIRST_TX)
+                    wallet.reads()
+                }
+                wallet.answer = { txid ->
+                    if (inThePost) finds() else wallet.onCoins = finds
+                    POST_OUT(txid)
+                }
+                pays(visit, SECOND_TX)
+                showsTheSlipOf(paid(SECOND_TX), visit, where)
+                assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, where)
+                close()
+            }
+        }
+    }
+
+    // The pages that stay, each with its line.
+
+    @Test
+    fun aFoundCancelOpensNoSlipAndTheFirstPaymentThatABlockTookBeforeItDoes(): Unit = runBlocking {
+        for (answer in listOf(POST_OUT, POST_UNKNOWN)) for (found in listOf(CANCEL_TX, FIRST_TX)) postedHere(listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet
+            wallet.answer = answer
+            tap("unconfirmed_cancel")
+            tap("replacement_confirm")
+            until(if (answer === POST_OUT) "replacement_out" else "replacement_unknown")
+            settle()
+            aReadEnds(wallet, listing(found))
+            assertEquals(0, visit.opened, "in no block")
+            assertNotNull(wallet.guard, "in no block")
+            aReadEnds(wallet, listing(found, confirmations = 1u))
+            if (found === FIRST_TX) return@postedHere showsTheSlipOf(paid(FIRST_TX), visit, "the cancel came too late")
+            staysWithItsLine(visit, SendPage.Review, "the cancel", "payment_found_cancelled")
+            assertEquals(null, wallet.sent, "a cancel pays nobody")
+        }
+    }
+
+    @Test
+    fun aReadThatFindsThePaymentUnderAnotherOneTypedMeanwhileOpensNoSlip(): Unit = runBlocking {
+        postedHere { visit ->
+            val wallet = visit.wallet
+            val page = visit.at
+            wallet.form.destination = ADDRESS
+            aReadEnds(wallet)
+            settle()
+            assertEquals(0 to page, visit.opened to visit.at, "$wallet")
+            assertEquals(ADDRESS to PAID_SATS, wallet.form.destination to wallet.form.amountSats, "$wallet: the form is kept")
+            assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", SIGNED_TXID)), saysWhereItWent(), "$wallet")
+            assertEquals(null, wallet.sent, "$wallet")
+        }
+    }
+
+    // The question before a new post finds the first payment. The new one never went, with a txid of its own or with the same one.
+    @Test
+    fun aPaymentThatTheQuestionBeforeANewPostFoundOpensNoSlip(): Unit = runBlocking {
+        for (again in listOf(SECOND_TX, FIRST_TX)) postedHere { visit ->
+            val wallet = visit.wallet
+            val where = "$wallet, signed again as ${again.txid.take(6)}"
+            clears()
+            // A device's page is through with its payment, so the user goes back and signs anew.
+            if (wallet is PayingPhoneWallet) {
+                wallet.signsNext(again)
+                untilQuoted()
+                wallet.knows = { TxSeen.UNCONFIRMED }
+                tap("cta_s5_sign")
+            } else {
+                visit.at = SendPage.Send
+                settle()
+                val post = goesToThePost(wallet, visit, again)
+                wallet.knows = { TxSeen.UNCONFIRMED }
+                tap(post)
+            }
+            until("payment_found_out")
+            staysWithItsLine(visit, if (wallet is PayingPhoneWallet) SendPage.Review else SendPage.Sign, where)
+            aReadEnds(wallet)
+            staysWithItsLine(visit, if (wallet is PayingPhoneWallet) SendPage.Review else SendPage.Sign, "$where, read again")
+            assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$where: paid once")
+        }
+    }
+
+    // An earlier run posted the first payment, and its user cleared it. This run signs one, the same or another, and is told of the first.
+    @Test
+    fun aPaymentOfAnEarlierRunOpensNoSlipWhoeverFindsIt(): Unit = runBlocking {
+        for (kind in oneKeyWallets().indices) for (again in listOf(SECOND_TX, FIRST_TX)) {
+            val before = oneKeyWallets()[kind].paysUnknown(payee = PAYEE)
+            assertEquals(ClearAnswer.Cleared, before.clearGuard())
+            val wallet = before.nextRun()
+            val where = "$wallet, signed as ${again.txid.take(6)}"
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.knows = { TxSeen.UNCONFIRMED }
+                pays(visit, again)
+                until("unconfirmed_repost_out")
+                staysWithItsLine(visit, if (wallet is PayingPhoneWallet) SendPage.Review else SendPage.Sign, where, "unconfirmed_repost_out")
+                assertEquals(true to null, wallet.form.found?.earlier to wallet.sent, where)
+                assertEquals(emptyList(), wallet.posted, "$where: nothing went")
+                close()
+            }
+        }
+        for (kind in oneKeyWallets().indices) {
+            val wallet = oneKeyWallets()[kind].paysUnknown(payee = PAYEE).nextRun().apply {
+                reads()
+                fills(PAYEE)
+            }
+            for (page in listOf(SendPage.Review, SendPage.Sign)) if (page == SendPage.Review || wallet is PayingDeviceWallet) {
+                val visit = SendVisit(wallet, page)
+                Screen { SendPages(visit) }.run {
+                    settle()
+                    aReadEnds(wallet)
+                    settle()
+                    assertEquals(0 to page, visit.opened to visit.at, "$wallet, after a restart")
+                    assertEquals(null, wallet.sent, "$wallet, after a restart")
+                    close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aPageThatSignedNothingInThisVisitOpensNoSlip(): Unit = runBlocking {
+        // Every other page of a send, and a page that posts opened again after its post.
+        for (wallet in oneKeyWallets() + PayingVault()) for (page in SendPage.entries) {
+            val exists = if (wallet is PayingVault) page in listOf(SendPage.Send, SendPage.Collect) else page != SendPage.Collect && page != SendPage.Slip && (page != SendPage.Sign || wallet is PayingDeviceWallet)
+            if (!exists) continue
+            wallet.opensSend()
+            wallet.listed = emptyList()
+            wallet.paysUnknown(payee = PAYEE)
+            val visit = SendVisit(wallet, page)
+            Screen { SendPages(visit) }.run {
+                settle()
+                aReadEnds(wallet)
+                staysWithItsLine(visit, page, "$wallet, $page")
+                assertEquals(FIRST_TX.txid, if (wallet is PayingVault) FIRST_TX.txid else wallet.sent?.txid, "$wallet, $page: the wallet knows it all the same")
+                close()
+            }
+        }
+        // The device's page holds the same payment signed again and never posted it, so only an earlier page's post is out.
+        for (again in listOf(SECOND_TX, FIRST_TX)) for (wallet in oneKeyWallets().drop(1)) {
+            wallet.paysUnknown(payee = PAYEE)
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                val post = goesToThePost(wallet, visit, again)
+                assertTrue(takesATap(post))
+                aReadEnds(wallet)
+                staysWithItsLine(visit, SendPage.Sign, "$wallet, ${again.txid.take(6)} not posted")
+                assertFalse(post in tags(), "$wallet: ${tags()}")
+                assertEquals(listOf(FIRST_TX.txid), wallet.posted)
+                close()
+            }
+        }
+    }
+
+    // A phone wallet and a Jade's wallet of one key share the form and the guard. Both signed the same transaction, and the other one posted it last.
+    @Test
+    fun aPaymentOfTheOtherWalletOfTheSameKeyOpensNoSlipOnThisOnesPage(): Unit = runBlocking {
+        for (jadeOnTheScreen in listOf(false, true)) {
+            val (here, other) = twoOfOneKey().let { if (jadeOnTheScreen) it.reversed() else it }
+            val where = "$here on the screen"
+            postedHere(listOf(here)) { visit ->
+                val page = visit.at
+                clears()
+                other.reads()
+                other.clock = here.clock
+                other.paysUnknown(payee = PAYEE)
+                other.listed = listing(FIRST_TX)
+                other.reads()
+                staysWithItsLine(visit, page, where)
+                assertEquals(null to FIRST_TX.txid, here.sent?.txid to other.sent?.txid, "$where: who posted the one that was found")
+                aReadEnds(here)
+                assertEquals(0 to page, visit.opened to visit.at, "$where, read again")
+            }
+        }
+    }
+
+    // The first payment was cleared and the second one waits too. The slip of one may not hide that nobody knows of the other.
+    @Test
+    fun aPageThatStillHasAGuardOfAnotherPaymentOpensTheSlipOnlyOnceThatOneLeft(): Unit = runBlocking {
+        for (endsBy in listOf("a read", "a clear")) postedHere(listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet
+            clears()
+            wallet.signsNext(SECOND_TX)
+            wallet.answer = POST_UNKNOWN
+            untilQuoted()
+            tap("cta_s5_sign")
+            until("unconfirmed_repost")
+            settle()
+            val second = assertIs<UnconfirmedSend>(wallet.guard)
+            assertEquals(SECOND_TX.txid, second.txid)
+            aReadEnds(wallet, listing(FIRST_TX))
+            staysWithItsLine(visit, SendPage.Review, "the second one still waits")
+            assertEquals(second, wallet.guard)
+            assertTrue("unconfirmed_repost" in tags(), "its ways out stay: ${texts()}")
+            if (endsBy == "a read") aReadEnds(wallet, listing(SECOND_TX) + listing(FIRST_TX)) else {
+                wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+                tap("unconfirmed_clear")
+                tap("unconfirmed_clear_confirm")
+            }
+            showsTheSlipOf(paid(FIRST_TX), visit, "once $endsBy settled the second one")
+        }
+    }
+
+    // A read that ends right after the nodes answered that they do not know the cleared payment, and before the new one goes. So the new one does not.
+
+    @Test
+    fun theSamePaymentAgainOpensTheSlipOfTheFirstOneOnceWhenAReadFindsThatRightAfterTheQuestion(): Unit = runBlocking {
+        for (again in listOf(SECOND_TX, FIRST_TX)) for (samePage in listOf(true, false)) postedHere(if (samePage) listOf(PayingPhoneWallet()) else oneKeyPayers()) { visit ->
+            val wallet = visit.wallet
+            val where = "$wallet, signed again as ${again.txid.take(6)} on ${if (samePage) "the same" else "a new"} page"
+            clears()
+            val post = if (samePage) {
+                wallet.signsNext(again)
+                untilQuoted()
+                "cta_s5_sign"
+            } else {
+                visit.at = SendPage.Send
+                settle()
+                goesToThePost(wallet, visit, again)
+            }
+            val page = visit.at
+            wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+            tap(post)
+            // Another page signed the first one unless both are the same transaction, and a slip says that this page sent what it shows.
+            val opens = samePage || again === FIRST_TX
+            until(if (opens) "slip_to" else "payment_found_out")
+            for (read in listOf("", ", read again")) {
+                if (opens) showsTheSlipOf(paid(FIRST_TX), visit, where + read) else {
+                    staysWithItsLine(visit, page, where + read)
+                    saysOnlyThatItIsOut(where + read)
+                }
+                assertEquals(paid(FIRST_TX) to listOf(FIRST_TX.txid), wallet.sent to wallet.posted, where + read)
+                aReadEnds(wallet)
+            }
+        }
+    }
+
+    @Test
+    fun anotherPaymentThatAReadStopsRightAfterTheQuestionOpensNoSlipAndTheNextTryOpensItsOwn(): Unit = runBlocking {
+        for ((payee, sats) in listOf(ADDRESS to PAID_SATS, PAYEE to PAID_SATS + 1)) for (wallet in everyPayer()) {
+            val where = "$wallet, $sats to ${payee.takeLast(4)}"
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED - 86_400
+                pays(visit, CANCEL_TX, ADDRESS, 50_000L)
+                until("slip_to")
+                settle()
+                val before = wallet.sent
+                visit.sendsAgain()
+                settle()
+                wallet.clock = PRESSED
+                wallet.answer = POST_UNKNOWN
+                pays(visit, FIRST_TX)
+                until(if (wallet is PayingVault) "m8_error" else "unconfirmed_repost")
+                settle()
+                wallet.answer = POST_OUT
+                wallet.clock += 600
+                assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
+
+                visit.sendsAgain()
+                wallet.fills(payee, sats)
+                settle()
+                val post = goesToThePost(wallet, visit)
+                val page = visit.at
+                wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+                tap(post)
+                until("payment_found_typed")
+                for (read in listOf("", ", read again")) {
+                    settle()
+                    assertEquals(1 to page, visit.opened to visit.at, where + read)
+                    assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", FIRST_TX.txid)), saysWhereItWent(), "$where$read: ${texts()}")
+                    assertEquals(typedNotSent, text("payment_found_typed"), where + read)
+                    assertEquals(before.takeUnless { wallet is PayingVault }, wallet.sent, "$where$read: the last one out")
+                    assertEquals(listOf(CANCEL_TX.txid, FIRST_TX.txid), wallet.posted, where + read)
+                    aReadEnds(wallet)
+                }
+
+                visit.sendsAgain()
+                settle()
+                wallet.clock += 60
+                pays(visit, SECOND_TX, payee, sats)
+                until("slip_to")
+                settle()
+                assertEquals(listOf(groupedLines(payee, 6), amountText(sats, BtcUnit.Btc)), slipSays().subList(1, 3), "$where: the next try")
+                assertEquals(formatThaiDateTime(PRESSED + 660), text("slip_date"), "$where: the next try")
+                assertEquals(2 to SECOND_TX.txid, visit.opened to wallet.sent?.txid, "$where: the next try")
+                close()
+            }
+        }
+    }
+
+    // The review keeps the signatures over the clear, so its button posts the very bytes that a read then finds.
+    @Test
+    fun aSeveralKeyReviewOpensOneSlipWithTheFirstTimeWhenAReadFindsTheClearedBytesAsTheyWouldGoAgain(): Unit = runBlocking {
+        val wallet = PayingVault()
+        val visit = SendVisit(wallet, SendPage.Send)
+        Screen { SendPages(visit) }.run {
+            settle()
+            wallet.clock = PRESSED
+            wallet.answer = POST_UNKNOWN
+            pays(visit, FIRST_TX)
+            until("m8_error")
+            settle()
+            wallet.clock += 600
+            wallet.answer = POST_OUT
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
+            settle()
+            assertTrue(takesATap("cta_m8_send"), "the signatures are kept: ${texts()}")
+            wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+            tap("cta_m8_send")
+            until("slip_date")
+            for (read in listOf("found", "read again")) {
+                settle()
+                assertEquals(1 to SendPage.Slip, visit.opened to visit.at, read)
+                assertEquals(listOf(wallet.vault.name, groupedLines(PAYEE, 6), "0.0010 BTC", "1,608 sat · 8 sat/vB", formatThaiDateTime(PRESSED)), slipSays(), read)
+                assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$read: posted once")
+                aReadEnds(wallet)
+            }
+            close()
+        }
+    }
+
+    // The bytes that were held back still wait, so only a read of their own payment opens a slip here.
+    @Test
+    fun aRepostOrAFeeBumpThatAFoundPaymentHoldsBackOpensNoSlipUntilItsOwnPaymentIsFound(): Unit = runBlocking {
+        for (bump in listOf(false, true)) for (wallet in if (bump) listOf(PayingPhoneWallet()) else oneKeyPayers()) {
+            val where = "$wallet, ${if (bump) "a fee bump" else "a repost"}"
+            wallet.clock = PRESSED - 86_400
+            wallet.paysUnknown(payee = ADDRESS)
+            wallet.clock = PRESSED
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.answer = POST_UNKNOWN
+                pays(visit, SECOND_TX)
+                until("unconfirmed_repost")
+                settle()
+                if (bump) refusesTheBytes(wallet) else wallet.answer = POST_OUT
+                val page = visit.at
+                val posted = wallet.posted
+                if (bump) {
+                    tap("unconfirmed_bump")
+                    until("replacement_confirm")
+                }
+                wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+                tap(if (bump) "replacement_confirm" else "unconfirmed_repost")
+                val stopped = if (bump) "replacement_cleared" else "unconfirmed_repost_stopped"
+                until(stopped)
+                settle()
+                assertEquals(clearedIsOut to txidLine("txid", FIRST_TX.txid).joinToString("\n"), text(stopped) to outLineAt("${stopped}_txid"), where)
+                assertEquals(0 to page, visit.opened to visit.at, where)
+                assertEquals(null to posted, wallet.sent to wallet.posted, where)
+
+                aReadEnds(wallet, listing(SECOND_TX) + listing(FIRST_TX))
+                showsTheSlipOf(paid(SECOND_TX), visit, "$where, found")
+
+                // The next payment is told of the first one once, and then goes.
+                visit.sendsAgain()
+                settle()
+                pays(visit, CANCEL_TX, ADDRESS, 55_000L)
+                until("payment_found_typed")
+                settle()
+                assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", FIRST_TX.txid)), saysWhereItWent(), "$where, the next payment")
+                assertEquals(1 to paid(SECOND_TX), visit.opened to wallet.sent, "$where, the next payment")
+                visit.sendsAgain()
+                settle()
+                pays(visit, CANCEL_TX, ADDRESS, 55_000L)
+                showsTheSlipOf(paid(CANCEL_TX, ADDRESS, 55_000L), visit, "$where, the one after it", slips = 2)
+                close()
+            }
+        }
+    }
+
+    // One visit of Review signed the payment twice. The page has the slip of the first at hand while the second one waits.
+    @Test
+    fun theFirstOfTwoPaymentsOfOneVisitOpensItsSlipOnceTheSecondIsClearedAndStopsNoLaterPayment(): Unit = runBlocking {
+        for (heldBy in listOf("the nodes", "a read after the question")) postedHere(listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet
+            val where = "held back by $heldBy"
+            clears()
+            wallet.signsNext(SECOND_TX)
+            wallet.answer = POST_UNKNOWN
+            untilQuoted()
+            tap("cta_s5_sign")
+            until("unconfirmed_repost")
+            settle()
+            if (heldBy == "the nodes") wallet.knows = { if (it == FIRST_TX.txid) TxSeen.UNCONFIRMED else TxSeen.NOT_KNOWN } else wallet.afterTheQuestion { wallet.readEnds(FIRST_TX) }
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_stopped")
+            settle()
+            assertEquals(0, visit.opened, where)
+            aReadEnds(wallet)
+            staysWithItsLine(visit, SendPage.Review, "$where, and the second one waits")
+            assertEquals(SECOND_TX.txid, assertIs<UnconfirmedSend>(wallet.guard).txid, where)
+
+            wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+            clears()
+            showsTheSlipOf(paid(FIRST_TX), visit, where)
+
+            // Told of the first one, the user pays again, and the nodes are asked about the second alone.
+            wallet.answer = POST_OUT
+            val asked = wallet.asked.size
+            visit.sendsAgain()
+            settle()
+            pays(visit, CANCEL_TX, ADDRESS, 55_000L)
+            showsTheSlipOf(paid(CANCEL_TX, ADDRESS, 55_000L, at = wallet.clock), visit, "$where, the next payment", slips = 2)
+            assertEquals(listOf(SECOND_TX.txid), wallet.asked.drop(asked), where)
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid, CANCEL_TX.txid), wallet.posted, where)
+        }
+    }
+
+    // The app's own navigation. No wallet of it sent anything in this run, so a slip that asked its wallet as it draws would show none of this.
+    @Test
+    fun everySlipOfTheAppDrawsThePaymentOnItsStop(): Unit = runBlocking {
+        val phone = Phone()
+        phone.wallets.at(Place.FIRST).session.restoreFromWords(PUBLIC_WORDS_24)
+        phone.wallets.at(Place.FIRST).session.endFirstSetup()
+        phone.book.sync()
+        val wallet = phoneWallet()
+        phone.book.edit { it.copy(singleSigs = listOf(wallet), lastSingleSigNumber = 1, hardware = listOf(PUBLIC_JADE_WALLET), lastHardwareNumber = 1) }
+        val sent = paid(FIRST_TX)
+        val ofPhone = { route: MovieRoute -> Stop(route, Place.FIRST, singleSig = wallet.id, sent = sent) }
+        for ((stop, name) in listOf(ofPhone(MovieRoute.S6SentSlip) to wallet.name, Stop(MovieRoute.HardwareSent, Place.FIRST, hardware = PUBLIC_JADE_WALLET.id, sent = sent) to PUBLIC_JADE_WALLET.name)) {
+            Screen(phone, stop).run {
+                until("slip_to")
+                settle()
+                val words = slipSays()
+                // The app asks for a price, so the baht may stand beside the amount and in place of the fee's sats.
+                assertEquals(listOf(name, groupedLines(PAYEE, 6), formatThaiDateTime(PRESSED)), listOf(words[0], words[1], words[4]), "${stop.route}")
+                assertTrue(words[2].startsWith("0.0010 BTC") && words[3].endsWith(" · 8 sat/vB"), "${stop.route}: $words")
+                close()
+            }
+        }
+        for (route in listOf(MovieRoute.S6Sent, MovieRoute.S6SentBlock, MovieRoute.S6SentPoster)) Screen(phone, ofPhone(route)).run {
+            until("s6_txid")
+            assertEquals("txid · $SIGNED_TXID", text("s6_txid"), "$route")
+            close()
+        }
+    }
+
+    // Each of these leaves the page with its own line, and a read that lists the payment afterwards moves nothing.
+    @Test
+    fun anAnsweredRetryBumpOrCancelKeepsThePageAlsoWhenAReadListsItLater(): Unit = runBlocking {
+        postedHere { visit ->
+            val page = visit.at
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_out")
+            aReadEnds(visit.wallet)
+            staysWithItsLine(visit, page, "${visit.wallet}, the retry", "unconfirmed_repost_out")
+        }
+        refusedHere { visit, wallet ->
+            wallet.answer = POST_OUT
+            tap("unconfirmed_bump")
+            val at = wallet.clock
+            tap("replacement_confirm")
+            until("replacement_out")
+            wallet.clock += 600
+            for (tx in listOf(BUMP_TX, FIRST_TX)) aReadEnds(wallet, listing(tx))
+            staysWithItsLine(visit, SendPage.Review, "the bump", "replacement_out")
+            assertEquals(paid(BUMP_TX, feeSats = 2_115, rateSatVb = null, at = at), wallet.sent)
+        }
+    }
+
+    // The user cleared the first payment and paid it again, so both are out. The slip on the screen is of the second one.
+    @Test
+    fun anOpenSlipNeverChangesWhenAReadFindsAnOlderPayment(): Unit = runBlocking {
+        for (wallet in oneKeyWallets()) for (underAnotherPage in listOf(false, true)) {
+            val where = "$wallet, under another page: $underAnotherPage"
+            wallet.opensSend()
+            wallet.listed = emptyList()
+            wallet.clock = PRESSED - 86_400
+            wallet.paysUnknown(payee = PAYEE)
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), where)
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                wallet.clock = PRESSED
+                pays(visit, SECOND_TX, tier = FeeTier.Fast)
+                val second = paid(SECOND_TX, feeSats = 2_115, rateSatVb = 15)
+                showsTheSlipOf(second, visit, where)
+                if (underAnotherPage) visit.covered = true
+                aReadEnds(wallet) { if ("slip_to" in tags()) assertEquals(wallet.slipOf(second), slipSays(), where) }
+                visit.covered = false
+                assertEquals(FIRST_TX.txid, wallet.sent?.txid, "$where: the wallet's last one is the older now")
+                showsTheSlipOf(second, visit, "$where, after the read")
+                close()
+            }
+        }
+    }
+
+    // The same as [anOpenSlipNeverChangesWhenAReadFindsAnOlderPayment] of a several-key wallet, whose form asks for what the older one asked for.
+    @Test
+    fun anOpenSlipOfASeveralKeyWalletNeverChangesWhenAReadFindsAnOlderPayment(): Unit = runBlocking {
+        val wallet = PayingVault().paysUnknown(payee = PAYEE)
+        assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
+        wallet.fills(PAYEE)
+        wallet.form.chooseTier(FeeTier.Fast)
+        assertTrue(wallet.signs(SECOND_TX) && wallet.posts())
+        Screen { SendPages(SendVisit(wallet, SendPage.Slip)) }.run {
+            until("slip_to")
+            settle()
+            val before = slipSays()
+            assertTrue("15 sat/vB" in before[3], "$before")
+            aReadEnds(wallet) { if ("slip_to" in tags()) assertEquals(before, slipSays()) }
+            settle()
+            assertEquals(FIRST_TX.txid, wallet.form.found?.txid, "the form lost the older one")
+            assertEquals(before, slipSays(), "after the read")
+            close()
+        }
+    }
+
+    // Only the debug catalog opens a slip with nothing sent.
+    @Test
+    fun everySlipOpensWithNothingSent(): Unit = runBlocking {
+        val quotes = QuoteCache({ null }, { 0L })
+        val node = NodeSettings(null, KeyNetwork.TEST, use = {}).current
+        for (variant in listOf("slip", "default", "block", "poster")) Screen { S6SentScreen(null, quotes, "กระเป๋า", variant, node, KeyNetwork.TEST, {}, {}, {}) }.run {
+            settle()
+            assertTrue("screen_send/s6_$variant" in tags(), "$variant: ${tags()}")
+            assertTrue("cta_s6_home" in tags() || variant != "slip", "$variant: ${tags()}")
+            close()
+        }
+        Screen { SentSlip("screen_hw/sent", null, "กระเป๋า", node, KeyNetwork.TEST, quotes, {}, {}) }.run {
+            settle()
+            assertTrue("screen_hw/sent" in tags())
+            assertFalse("slip_date" in tags(), "no time of a payment that was never sent")
+            assertEquals("0 บาท", text("slip_fee"), "the fee alone, with no rate")
+            close()
         }
     }
 
@@ -2358,7 +4236,7 @@ class NavHostIosTest {
             val wallet = visit.wallet
             val owner = CompletableDeferred<Boolean>()
             aReadEnds(wallet, read = read, meanwhile = {
-                assertTrue(wallet.clearGuard())
+                assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
                 visit.confirm = { owner.await() }
                 wallet.signsNext(SECOND_TX)
                 tap("cta_s5_requote")
@@ -2391,7 +4269,7 @@ class NavHostIosTest {
                 pressed.await()
             }
             aReadEnds(wallet, read = read, meanwhile = {
-                assertTrue(wallet.clearGuard())
+                assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
                 wallet.signsNext(SECOND_TX)
                 assertTrue(wallet.review())
                 settle()
@@ -2425,7 +4303,7 @@ class NavHostIosTest {
                 wallet.onDevice = key
                 val asks = { tags().filter { it.startsWith("hw_sign") || it.startsWith("cta_m3") } }
                 aReadEnds(wallet, read = read, meanwhile = {
-                    assertTrue(wallet.clearGuard())
+                    assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
                     wallet.signsNext(SECOND_TX)
                     assertTrue(wallet.review())
                     visit.at = SendPage.Sign
@@ -2450,7 +4328,7 @@ class NavHostIosTest {
         for ((page, signed) in listOf(SendPage.Collect to 1, SendPage.Review to 2)) unknownAt(SendPage.Send, listOf(PayingVault())) { visit ->
             val wallet = visit.wallet as PayingVault
             aReadEnds(wallet, meanwhile = {
-                assertTrue(wallet.clearGuard())
+                assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
                 wallet.signsNext(SECOND_TX)
                 assertTrue(wallet.review())
                 for (key in 0 until signed) assertTrue(wallet.send.sign(wallet.words(key)) { true }, "$page, key $key")
@@ -2578,7 +4456,7 @@ class NavHostIosTest {
     fun aSeveralKeySendSaysThatAClearedPaymentIsOutOnceAReadFindsItAndKeepsAnotherOneTypedMeanwhile(): Unit = runBlocking {
         unknownAt(SendPage.Send, listOf(PayingVault())) { visit ->
             val wallet = visit.wallet
-            assertTrue(wallet.clearGuard())
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
             settle()
             assertFalse("send_issue" in tags(), "the panel")
             type("s4_amount", "0.002")
@@ -2698,6 +4576,664 @@ class NavHostIosTest {
         }
     }
 
+    /** Nodes that hold every question of [wallet] until the test [says] what they answer, or [silent] for no answer. */
+    private class SlowNodes(wallet: PayingWallet) {
+        private val asked = CompletableDeferred<Unit>()
+        private val answered = CompletableDeferred<Unit>()
+        private var answer: TxSeen? = null
+
+        init {
+            wallet.knows = {
+                asked.complete(Unit)
+                runBlocking { answered.awaitSoon() }
+                checkNotNull(answer) { "no connection" }
+            }
+        }
+
+        suspend fun areAsked() = asked.awaitSoon()
+
+        fun says(seen: TxSeen) {
+            answer = seen
+            answered.complete(Unit)
+        }
+
+        fun silent() {
+            answered.complete(Unit)
+        }
+    }
+
+    private val notAsked = "ยังถามโหนดไม่ได้ว่ารายการเดิมออกไปแล้วหรือยัง จึงยังส่งใหม่ไม่ได้ ลองอีกครั้ง หรือเปลี่ยนโหนดในหน้าตั้งค่า"
+    private val waitsForABlock = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้ ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า"
+    private val typedNotSent = "รายการที่กรอกไว้ยังไม่ได้ส่ง ถ้าเป็นคนละรายการกับรายการเดิม ให้กรอกแล้วส่งใหม่ได้"
+
+    /** [wallet]'s payment and the cancel of it, both posted with no answer. */
+    private fun PayingPhoneWallet.cancelsUnknown() = apply {
+        paysUnknown(payee = PAYEE)
+        answer = POST_UNKNOWN
+        assertTrue(chain.prepareReplacementNow(Replacement.Cancel, 20))
+        assertEquals(Repost.Unknown, chain.postReplacementNow())
+        answer = POST_OUT
+    }
+
+    /** Every guard that only a block settles, with the wallet that shows it: a chain that holds a cancel, and a payment kept for the whole key. */
+    private fun waitingForABlock(): List<PayingWallet> {
+        val ofTheKey = { fingerprint: String -> FakePlainFile().apply { text = "$fingerprint $SIGNED_TXID 1000 $SIGNED_HEX\n" } }
+        return listOf(PayingPhoneWallet().cancelsUnknown()) +
+            listOf(PayingPhoneWallet(ofTheKey(TEST_CHECK)), PayingDeviceWallet(ofTheKey(PUBLIC_JADE_WALLET.fingerprint))).onEach {
+                it.fills(PAYEE)
+                it.reads()
+            }
+    }
+
+    /** Opens Send of [wallet], which holds a guard, and taps the clear's confirm. [check] runs while the nodes are asked. */
+    private suspend fun clearsOnSend(wallet: PayingWallet, check: suspend Screen.(SlowNodes, SendVisit) -> Unit) {
+        wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+        val nodes = SlowNodes(wallet)
+        val visit = SendVisit(wallet, SendPage.Send)
+        Screen { SendPages(visit) }.run {
+            tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            nodes.areAsked()
+            settle()
+            check(nodes, visit)
+            close()
+        }
+    }
+
+    /** The buttons and links of the guard's panel that take a tap now. */
+    private fun Screen.waysOn(): List<String> = buttons().filter { it.startsWith("unconfirmed_") || it.startsWith("cta_") && it.endsWith("_review") }
+
+    private val holdingGuards: List<() -> List<PayingWallet>> = listOf({ everyPayer().onEach { it.paysUnknown(payee = PAYEE) } }, ::waitingForABlock)
+
+    @Test
+    fun whileTheNodesAreAskedTheClearSaysSoAndOnlyItsCancelTakesATap(): Unit = runBlocking {
+        for (guards in holdingGuards) for (wallet in guards()) clearsOnSend(wallet) { nodes, _ ->
+            val file = wallet.file.text
+            assertTrue("กำลังถามโหนด…" in texts(), "$wallet: ${texts()}")
+            assertFalse("ยืนยันส่งใหม่" in texts(), "$wallet: ${texts()}")
+            assertEquals(listOf("unconfirmed_clear_cancel"), waysOn(), "$wallet")
+            val questions = wallet.asked.size
+            for (tag in listOf("unconfirmed_clear_confirm", "unconfirmed_repost") + listOf("unconfirmed_cancel").filter { it in tags() }) press(tag)
+            settle()
+            assertEquals(questions to file, wallet.asked.size to wallet.file.text, "$wallet: a tap on a button that is off")
+            nodes.silent()
+            settle()
+        }
+    }
+
+    @Test
+    fun aClearThatNoNodeCouldAnswerSaysSoAndLeavesEveryWayOn(): Unit = runBlocking {
+        for (guards in holdingGuards) for (wallet in guards()) clearsOnSend(wallet) { nodes, _ ->
+            val (file, posted) = wallet.file.text to wallet.posted
+            nodes.silent()
+            until("unconfirmed_clear_not_asked")
+            settle()
+            assertEquals(notAsked, text("unconfirmed_clear_not_asked"), "$wallet")
+            assertTrue("ยืนยันส่งใหม่" in texts() && "กำลังถามโหนด…" !in texts(), "$wallet: ${texts()}")
+            assertEquals(emptyList(), texts().filter { "ไม่ออก" in it && "ตรวจ" !in it }, "$wallet: it never says that the payment is not out")
+            assertTrue(waysOn().containsAll(listOf("unconfirmed_repost", "unconfirmed_clear_confirm", "unconfirmed_clear_cancel")), "$wallet: ${waysOn()}")
+            assertFalse(waysOn().any { it.endsWith("_review") }, "$wallet: no new payment")
+            assertEquals(file to listOf(PAYEE, "0.001"), wallet.file.text to form(), "$wallet")
+
+            tap("unconfirmed_repost")
+            settle()
+            assertEquals(1, wallet.posted.size - posted.size, "$wallet: the same payment still goes again: ${texts()}")
+        }
+    }
+
+    @Test
+    fun aClearOfAPaymentThatWaitsForItsBlockSaysToWaitWithItsTxid(): Unit = runBlocking {
+        for (wallet in waitingForABlock()) clearsOnSend(wallet) { nodes, _ ->
+            val file = wallet.file.text
+            val known = assertIs<UnconfirmedSend>(wallet.guard).txid
+            nodes.says(TxSeen.UNCONFIRMED)
+            until("unconfirmed_clear_waits")
+            settle()
+            assertEquals(waitsForABlock, text("unconfirmed_clear_waits"), "$wallet")
+            assertEquals(txidLine("txid", known).joinToString("\n"), outLineAt("unconfirmed_clear_waits_txid"), "$wallet")
+            copy("cta_copy_unconfirmed_clear_waits_txid")
+            assertEquals(listOf<String?>(known), copied, "$wallet")
+            assertEquals(file to listOf(PAYEE, "0.001"), wallet.file.text to form(), "$wallet")
+            assertFalse(waysOn().any { it.endsWith("_review") }, "$wallet: no new payment")
+            assertTrue(waysOn().containsAll(listOf("unconfirmed_repost", "unconfirmed_clear_confirm")), "$wallet: ${waysOn()}")
+
+            // The next try finds it in a block. This run did not see the form that paid it when it is the whole key's.
+            wallet.knows = { if (it == known) TxSeen.IN_BLOCK else TxSeen.NOT_KNOWN }
+            tap("unconfirmed_clear_confirm")
+            settle()
+            val cancelled = (wallet as? PayingPhoneWallet)?.posted.orEmpty().contains(CANCEL_TX.txid)
+            val says = if (cancelled) listOf(outLine("ยกเลิกรายการนี้แล้ว", known)) else listOf(outLine("ส่งรายการเดิมออกไปแล้ว", known))
+            assertEquals(says, saysWhereItWent(), "$wallet: ${texts()}")
+            assertEquals(if (cancelled) null else typedNotSent, texts().find { it == typedNotSent }, "$wallet")
+            assertEquals(listOf("", "") to null, form() to wallet.file.text, "$wallet")
+        }
+    }
+
+    @Test
+    fun aClearOfAPaymentThatANodeKnowsEmptiesSendAndSaysWhereItWent(): Unit = runBlocking {
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) clearsOnSend(wallet) { nodes, _ ->
+            nodes.says(TxSeen.UNCONFIRMED)
+            until("payment_found_out")
+            settle()
+            saysOnlyThatItIsOut("$wallet")
+            assertFalse(typedNotSent in texts(), "$wallet: it is what was typed")
+            assertEquals(listOf("", "") to null, form() to wallet.file.text, "$wallet")
+        }
+        // Another payment typed under the panel is known not to be the one that is out, so it stays.
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) clearsOnSend(wallet) { nodes, _ ->
+            type("s4_amount", "0.002")
+            nodes.says(TxSeen.UNCONFIRMED)
+            until("unconfirmed_repost_out")
+            settle()
+            assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", SIGNED_TXID)), saysWhereItWent(), "$wallet")
+            assertEquals(listOf(PAYEE, "0.002") to null, form() to wallet.file.text, "$wallet")
+            assertTrue(waysOn().any { it.endsWith("_review") }, "$wallet: it can go on")
+        }
+        // An earlier run's payment may be what was typed or not, so the user is told both.
+        for (before in everyPayer()) clearsOnSend(before.paysUnknown(payee = PAYEE).nextRun().apply { opensSend(); reads(); fills(PAYEE) }) { nodes, visit ->
+            nodes.says(TxSeen.UNCONFIRMED)
+            until("payment_found_typed")
+            settle()
+            assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", SIGNED_TXID)), saysWhereItWent(), "$before")
+            assertEquals(typedNotSent, text("payment_found_typed"), "$before")
+            assertEquals(listOf("", "") to null, form() to visit.wallet.file.text, "$before")
+        }
+    }
+
+    /** Whatever a node says once the user gave the question up, the page and the phone stay as they were. */
+    private suspend fun Screen.nothingChanges(wallet: PayingWallet, nodes: SlowNodes, file: String?) {
+        nodes.says(TxSeen.NOT_KNOWN)
+        settle()
+        assertEquals(file, wallet.file.text, "$wallet")
+        assertEquals(FIRST_TX.txid, assertIs<UnconfirmedSend>(wallet.guard, "$wallet").txid)
+        if (wallet is PayingVault) assertNull(wallet.send.busy, "the send is free")
+        assertEquals(emptyList(), tags().filter { it.startsWith("unconfirmed_clear_") || it.startsWith("payment_found") }, "$wallet: ${texts()}")
+        assertTrue(waysOn().containsAll(listOf("unconfirmed_repost", "unconfirmed_clear")), "$wallet: ${waysOn()}")
+        assertEquals(listOf(PAYEE, "0.001"), form(), "$wallet")
+        tap("unconfirmed_repost")
+        settle()
+        assertEquals(listOf(FIRST_TX.txid, FIRST_TX.txid), wallet.posted, "$wallet: the retry works again")
+        assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", SIGNED_TXID)), saysWhereItWent(), "$wallet")
+    }
+
+    @Test
+    fun closingTheConfirmWhileTheNodesAreAskedClearsNothing(): Unit = runBlocking {
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) clearsOnSend(wallet) { nodes, _ ->
+            val file = wallet.file.text
+            tap("unconfirmed_clear_cancel")
+            settle()
+            nothingChanges(wallet, nodes, file)
+        }
+    }
+
+    @Test
+    fun leavingSendWhileTheNodesAreAskedClearsNothing(): Unit = runBlocking {
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) clearsOnSend(wallet) { nodes, visit ->
+            val file = wallet.file.text
+            visit.at = if (wallet is PayingVault) SendPage.Collect else SendPage.Review
+            settle()
+            visit.at = SendPage.Send
+            settle()
+            nothingChanges(wallet, nodes, file)
+        }
+    }
+
+    // 5.1 holds Back and รับ while a call runs. A clear that asks the nodes is no such call.
+    @Test
+    fun backAndReceiveOfASeveralKeySendWorkWhileItsClearAsks(): Unit = runBlocking {
+        val wallet = PayingVault().paysUnknown(payee = PAYEE) as PayingVault
+        wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+        val nodes = SlowNodes(wallet)
+        val left = mutableListOf<String>()
+        Screen { VaultSendScreen(wallet.send, QuoteCache({ null }, { 0L }), { true }, {}, { left += "รับ" }, { left += "back" }, {}) }.run {
+            tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            nodes.areAsked()
+            settle()
+            assertEquals(VaultBusy.Asking, wallet.send.busy)
+            tap("switch_receive")
+            tap("back")
+            assertEquals(listOf("รับ", "back"), left)
+            close()
+        }
+        nodes.says(TxSeen.NOT_KNOWN)
+        assertEquals(FIRST_TX.txid, assertIs<UnconfirmedSend>(wallet.guard).txid, "leaving gave the clear up")
+        assertTrue(FIRST_TX.hex in wallet.file.text.orEmpty())
+    }
+
+    /** Two taps before the next frame, on the clear's confirm and on the retry of the same payment, in both orders. */
+    @Test
+    fun tapsOnTheClearAndTheRetryInOneFrameNeverDropTheGuardOfAPostThatRuns(): Unit = runBlocking {
+        for (clearFirst in listOf(true, false)) for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) {
+            val where = "$wallet, the clear first: $clearFirst"
+            wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+            wallet.knows = { TxSeen.NOT_KNOWN }
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                tap("unconfirmed_clear")
+                settle()
+                wallet.answer = { txid ->
+                    assertEquals(FIRST_TX.txid, txid, where)
+                    assertEquals(txid, assertIs<UnconfirmedSend>(wallet.file.guardOf(wallet.guardKey), "$where: the guard of a post that runs").txid)
+                    POST_UNKNOWN(txid)
+                }
+                val both = listOf("unconfirmed_clear_confirm", "unconfirmed_repost")
+                tapTogether(if (clearFirst) both else both.reversed())
+                settle()
+                settle()
+                val cleared = wallet.guard == null
+                assertEquals(if (cleared) unseenLine(wallet.guardKey, wallet.clock, FIRST_TX.txid) else text(wallet), wallet.file.text, where)
+                assertTrue(wallet.posted.all { it == FIRST_TX.txid }, "$where: only the same payment")
+                assertFalse("กำลังถามโหนด…" in texts() || "กำลังส่งรายการเดิม…" in texts(), "$where: nothing hangs: ${texts()}")
+                if (!cleared) assertTrue("unconfirmed_repost" in waysOn(), "$where: ${waysOn()}")
+                close()
+            }
+        }
+    }
+
+    /** The guard file of [wallet] while it holds the first payment. */
+    private fun text(wallet: PayingWallet) = "${wallet.guardKey} ${FIRST_TX.txid} 1000 ${FIRST_TX.hex}\n"
+
+    /** From Send with a payment typed to the page that posts it, signed as [tx], up to its last tap, which this gives. */
+    private suspend fun Screen.goesToThePost(wallet: PayingWallet, visit: SendVisit, tx: SignedTx = SECOND_TX): String {
+        wallet.signsNext(tx)
+        if (wallet is PayingVault) {
+            tap("cta_m1_review")
+            settle()
+            for (key in 0..1) assertTrue(wallet.send.sign(wallet.words(key)) { true })
+            visit.at = SendPage.Review
+            settle()
+            return "cta_m8_send"
+        }
+        tap("cta_s4_review")
+        untilQuoted()
+        if (wallet is PayingPhoneWallet) return "cta_s5_sign"
+        tap("cta_hw_review_sign")
+        settle()
+        return "cta_hw_send"
+    }
+
+    /** Send of [wallet], whose first payment the user cleared while no node knew it, with another one typed. */
+    private suspend fun afterAClear(wallet: PayingWallet, check: suspend Screen.(SendVisit) -> Unit) {
+        assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$wallet")
+        wallet.opensSend()
+        wallet.fills(PAYEE, 200_000L)
+        val visit = SendVisit(wallet, SendPage.Send)
+        Screen { SendPages(visit) }.run {
+            settle()
+            check(visit)
+            close()
+        }
+    }
+
+    /** What the page that posts says of a payment that [line] stopped. */
+    private fun Screen.saysNotSent(wallet: PayingWallet, line: String, where: String) {
+        if (wallet is PayingVault) assertEquals(line, text("m8_error"), where) else {
+            assertTrue("earlier_payment" in tags(), "$where: ${tags()}")
+            assertEquals(listOf("ยังไม่ได้ส่ง", line), texts().filter { it == "ยังไม่ได้ส่ง" || it == line }, "$where: ${texts()}")
+        }
+        assertEquals(emptyList(), texts().filter { "ไม่สำเร็จ" in it }, "$where: it did not fail")
+        assertEquals(emptyList(), saysWhereItWent(), where)
+    }
+
+    @Test
+    fun aPaymentAfterAClearStopsWithItsReasonAndTheSameTapPostsItOnceTheNodesAnswer(): Unit = runBlocking {
+        val waiting = waitingForABlock()
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) } + waiting) afterAClear(wallet) { visit ->
+            val before = wallet.posted
+            val post = goesToThePost(wallet, visit)
+            wallet.knows = { error("no connection") }
+            tap(post)
+            settle()
+            saysNotSent(wallet, notAsked, "$wallet, no answer")
+            assertTrue(takesATap(post), "$wallet: the same button tries again")
+            if (wallet in waiting) {
+                wallet.knows = { TxSeen.UNCONFIRMED }
+                tap(post)
+                settle()
+                saysNotSent(wallet, waitsForABlock, "$wallet, in no block")
+                assertTrue(takesATap(post), "$wallet: the same button tries again")
+            }
+            assertEquals(before, wallet.posted, "$wallet: nothing went")
+            wallet.knows = { TxSeen.NOT_KNOWN }
+            tap(post)
+            settle()
+            assertEquals(before + SECOND_TX.txid, wallet.posted, "$wallet: ${texts()}")
+            assertEquals(SendPage.Slip, visit.at, "$wallet")
+        }
+    }
+
+    @Test
+    fun aPaymentAfterAClearThatANodeKnowsByNowStopsAndThePageSaysWhereTheFirstOneWent(): Unit = runBlocking {
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) afterAClear(wallet) { visit ->
+            val post = goesToThePost(wallet, visit)
+            wallet.knows = { TxSeen.UNCONFIRMED }
+            tap(post)
+            until("payment_found_typed")
+            settle()
+            for (page in listOf(visit.at, SendPage.Send)) {
+                visit.at = page
+                settle()
+                assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", SIGNED_TXID)), saysWhereItWent(), "$wallet, $page: ${texts()}")
+                assertEquals(typedNotSent, text("payment_found_typed"), "$wallet, $page")
+                assertEquals(emptyList(), tags().filter { it in saidOfAnUnknownPayment + "earlier_payment" }, "$wallet, $page: ${texts()}")
+                assertFalse(post in tags() && takesATap(post), "$wallet, $page")
+            }
+            assertEquals(listOf("", "") to null, form() to wallet.file.text, "$wallet")
+            assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$wallet: paid once")
+
+            // The user read it, and types the payment anew.
+            type("s4_address", PAYEE)
+            type("s4_amount", "0.002")
+            settle()
+            tap(goesToThePost(wallet, visit))
+            settle()
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, "$wallet: ${texts()}")
+        }
+    }
+
+    @Test
+    fun theSamePaymentAfterAClearThatANodeKnowsByNowReadsAsSent(): Unit = runBlocking {
+        for (wallet in everyPayer().onEach { it.paysUnknown(payee = PAYEE) }) {
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard(), "$wallet")
+            val visit = SendVisit(wallet, SendPage.Send)
+            Screen { SendPages(visit) }.run {
+                settle()
+                val post = goesToThePost(wallet, visit)
+                wallet.knows = { TxSeen.UNCONFIRMED }
+                tap(post)
+                until("payment_found_out")
+                settle()
+                saysOnlyThatItIsOut("$wallet, ${visit.at}")
+                assertFalse(typedNotSent in texts(), "$wallet: it is what was typed")
+                assertEquals(listOf(FIRST_TX.txid), wallet.posted, "$wallet: paid once")
+                close()
+            }
+        }
+    }
+
+    private val clearedIsOut = "รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ กด \"ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้\" แล้วส่งใหม่"
+    private val clearedNotAsked = "ยังถามโหนดไม่ได้ว่ารายการที่ล้างสถานะไปก่อนหน้านี้ออกไปแล้วหรือยัง จึงยังส่งรายการนี้อีกครั้งไม่ได้ ลองใหม่ หรือเปลี่ยนโหนดในหน้าตั้งค่า"
+    private val clearedWaits =
+        "โหนดเห็นรายการที่ล้างสถานะไปก่อนหน้านี้แล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการนี้อีกครั้งไม่ได้ ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า"
+
+    /** This wallet's first payment cleared while no node knew it, and a second one, signed as [SECOND_TX], whose post got no answer either. */
+    private fun PayingWallet.holdsASecond() = apply {
+        paysUnknown(payee = PAYEE)
+        assertEquals(ClearAnswer.Cleared, clearGuard(), "$this")
+        paysUnknown(SECOND_TX, PAYEE)
+        assertEquals(SECOND_TX.txid, assertIs<UnconfirmedSend>(guard, "$this").txid)
+    }
+
+    /** The texts that came to the page since [before], in order. */
+    private fun Screen.newSince(before: List<String>): List<String> = before.toMutableList().let { old -> texts().filterNot { old.remove(it) } }
+
+    /** What a page shows for a payment held back by the cleared one: its [line] and, when a node knows that one, the whole [txid]. */
+    private fun heldBack(line: String, txid: String?) = listOf(line) + if (txid == null) emptyList() else txidLine("txid", txid)
+
+    private val pagesWithARepost: List<() -> SendVisit> = listOf(
+        { SendVisit(PayingPhoneWallet(), SendPage.Send) }, { SendVisit(PayingPhoneWallet(), SendPage.Review) },
+        { SendVisit(PayingDeviceWallet(), SendPage.Send) }, { SendVisit(PayingDeviceWallet(), SendPage.Sign) },
+        { SendVisit(PayingVault(), SendPage.Send) },
+    )
+
+    /** Each page that offers the bytes again, under a second payment of unknown outcome beside a first one the user cleared. */
+    private suspend fun besideACleared(check: suspend Screen.(SendVisit, String) -> Unit) {
+        for (page in pagesWithARepost) {
+            val visit = page()
+            val wallet = visit.wallet
+            val posts = visit.at == SendPage.Sign
+            if (!posts) wallet.holdsASecond() else {
+                wallet.paysUnknown(payee = PAYEE)
+                assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
+                wallet.fills(PAYEE)
+                assertTrue(wallet.signs(SECOND_TX))
+            }
+            Screen { SendPages(visit) }.run {
+                if (posts) {
+                    wallet.answer = POST_UNKNOWN
+                    tap("cta_hw_send")
+                }
+                until("unconfirmed_repost")
+                settle()
+                wallet.answer = POST_OUT
+                assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, "$wallet, ${visit.at}")
+                check(visit, "$wallet, ${visit.at}")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aRepostThatAClearedPaymentHoldsBackSaysWhyOnEveryPageAndCopiesItsWholeTxid(): Unit = runBlocking {
+        besideACleared { visit, where ->
+            val wallet = visit.wallet
+            val (before, posted, file) = Triple(texts(), wallet.posted, wallet.file.text)
+            val stops = listOf<Triple<(String) -> TxSeen, String, String?>>(
+                Triple({ error("no connection") }, clearedNotAsked, null),
+                Triple({ TxSeen.UNCONFIRMED }, clearedIsOut, FIRST_TX.txid),
+                Triple({ TxSeen.NOT_KNOWN }, clearedIsOut, FIRST_TX.txid), // a node that shows it no more takes nothing back
+            )
+            for ((says, line, txid) in stops) {
+                wallet.knows = says
+                tap("unconfirmed_repost")
+                settle()
+                assertEquals(heldBack(line, txid), newSince(before), "$where: that line and nothing else came")
+                assertEquals(line, text("unconfirmed_repost_stopped"), where)
+                assertEquals(posted to file, wallet.posted to wallet.file.text, where)
+                assertTrue(takesATap("unconfirmed_repost"), "$where: the same button tries again")
+            }
+            assertEquals(outLineAt("unconfirmed_repost_stopped_txid"), txidLine("txid", FIRST_TX.txid).joinToString("\n"), where)
+            copy("cta_copy_unconfirmed_repost_stopped_txid")
+            assertEquals(listOf<String?>(FIRST_TX.txid), copied, where)
+        }
+    }
+
+    // Once the nodes answer, the same tap posts it, and the line that held it back goes with the guard.
+    @Test
+    fun aRepostHeldBackByAnUnansweredQuestionGoesWithTheSameTapOnceNoNodeKnowsTheClearedPayment(): Unit = runBlocking {
+        besideACleared { visit, where ->
+            val wallet = visit.wallet
+            wallet.knows = { error("no connection") }
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_stopped")
+            wallet.knows = { TxSeen.NOT_KNOWN }
+            tap("unconfirmed_repost")
+            settle()
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid, SECOND_TX.txid), wallet.posted, "$where: ${texts()}")
+            assertEquals(null, wallet.guard, where)
+            assertFalse(texts().any { "ล้างสถานะ" in it }, "$where: ${texts()}")
+            assertTrue(visit.at == SendPage.Slip || saysWhereItWent().isNotEmpty(), "$where: ${texts()}")
+        }
+    }
+
+    // The line tells the user to press a link by its name, so the pages that say it under the repost have that link, once the guard is old enough for it.
+    @Test
+    fun theLinkThatTheHeldBackLineNamesIsOnThePageByThatName(): Unit = runBlocking {
+        besideACleared { visit, where ->
+            visit.wallet.knows = { if (it == FIRST_TX.txid) TxSeen.UNCONFIRMED else TxSeen.NOT_KNOWN }
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_stopped")
+            visit.wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+            until("unconfirmed_clear")
+            assertEquals(clearedIsOut.split('"')[1], spoken("unconfirmed_clear").single(), where)
+            assertTrue(takesATap("unconfirmed_clear"), where)
+            assertEquals(clearedIsOut, text("unconfirmed_repost_stopped"), "$where: the line is still there beside it")
+        }
+    }
+
+    // The way on that the line names has to work from the page that says it.
+    @Test
+    fun theWayOnThatTheHeldBackLineNamesWorksFromTheSamePage(): Unit = runBlocking {
+        for (wallet in everyPayer()) clearsOnSend(wallet.holdsASecond()) { nodes, visit ->
+            nodes.silent()
+            until("unconfirmed_clear_not_asked")
+            wallet.knows = { if (it == FIRST_TX.txid) TxSeen.UNCONFIRMED else TxSeen.NOT_KNOWN }
+            tap("unconfirmed_repost")
+            until("unconfirmed_repost_stopped")
+            settle()
+            assertEquals(clearedIsOut, text("unconfirmed_repost_stopped"), "$wallet")
+            // The repost closes the clear's confirm, unless it ends before a frame.
+            if ("unconfirmed_clear_confirm" !in tags()) tap("unconfirmed_clear")
+            tap("unconfirmed_clear_confirm")
+            settle()
+            assertEquals(null, wallet.guard, "$wallet: ${texts()}")
+            assertFalse("unconfirmed_repost_stopped" in tags(), "$wallet: ${texts()}")
+
+            // The next payment is told of the first one once, and then goes.
+            type("s4_address", PAYEE)
+            type("s4_amount", "0.002")
+            settle()
+            val post = goesToThePost(wallet, visit)
+            wallet.signsNext(CANCEL_TX)
+            tap(post)
+            until("payment_found_typed")
+            settle()
+            assertEquals(listOf(outLine("ส่งรายการเดิมออกไปแล้ว", FIRST_TX.txid)), saysWhereItWent(), "$wallet: ${texts()}")
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, "$wallet")
+        }
+    }
+
+    /** The node refuses the bytes of [wallet]'s guard, after which a page offers the fee bump. */
+    private suspend fun Screen.refusesTheBytes(wallet: PayingWallet) {
+        wallet.knows = { TxSeen.NOT_KNOWN }
+        wallet.answer = POST_REFUSED
+        tap("unconfirmed_repost")
+        until("unconfirmed_bump")
+        wallet.answer = POST_OUT
+        settle()
+    }
+
+    @Test
+    fun aFeeBumpThatAClearedPaymentHoldsBackSaysWhyOnSendAndReviewAndACancelStillGoes(): Unit = runBlocking {
+        for (page in listOf(SendPage.Send, SendPage.Review)) {
+            val wallet = PayingPhoneWallet().holdsASecond() as PayingPhoneWallet
+            val visit = SendVisit(wallet, page)
+            Screen { SendPages(visit) }.run {
+                refusesTheBytes(wallet)
+                val before = texts()
+                for ((says, line, txid) in listOf<Triple<(String) -> TxSeen, String, String?>>(
+                    Triple({ error("no connection") }, clearedNotAsked, null),
+                    Triple({ TxSeen.IN_BLOCK }, clearedIsOut, FIRST_TX.txid),
+                )) {
+                    wallet.knows = says
+                    tap("unconfirmed_bump")
+                    tap("replacement_confirm")
+                    until("replacement_cleared")
+                    settle()
+                    assertEquals(heldBack(line, txid), newSince(before), "$page: that line and nothing else came")
+                    assertEquals(line, text("replacement_cleared"), "$page")
+                    assertEquals(SECOND_TX.txid, assertIs<UnconfirmedSend>(wallet.guard).txid, "$page")
+                }
+                copy("cta_copy_replacement_cleared_txid")
+                assertEquals(listOf<String?>(FIRST_TX.txid), copied, "$page")
+                assertEquals(List(1) { FIRST_TX.txid } + List(2) { SECOND_TX.txid }, wallet.posted, "$page")
+
+                tap("unconfirmed_cancel")
+                tap("replacement_confirm")
+                until("replacement_out")
+                settle()
+                assertEquals(CANCEL_TX.txid, wallet.posted.last(), "$page")
+                assertFalse(texts().any { it in listOf(clearedIsOut, clearedNotAsked) }, "$page: ${texts()}")
+                close()
+            }
+        }
+    }
+
+    // The payment it waits for is one that a block alone settles, so the page says to wait and which one it is.
+    @Test
+    fun aRepostBesideAClearedCancelChainSaysToWaitWithTheTxidThatTheNodesKnow(): Unit = runBlocking {
+        // Cleared at a time still to come, which counts whatever the clock of a page says.
+        val unseen = { guardKey: String -> unseenLine(guardKey, 4_000_000_000L, FIRST_TX.txid, CANCEL_TX.txid, cancel = true) }
+        val cancelOnly: (KeyNetwork, String) -> TxSeen = { _, txid -> if (txid == CANCEL_TX.txid) TxSeen.UNCONFIRMED else TxSeen.NOT_KNOWN }
+        for (case in sendCases(post = { error("$it leaves the phone") }, node = cancelOnly) { "$it ${SECOND_TX.txid} 1000 ${SECOND_TX.hex}\n" + unseen(it) }) {
+            Screen(content = case.content).run {
+                until("unconfirmed_repost")
+                settle()
+                val before = texts()
+                tap("unconfirmed_repost")
+                until("unconfirmed_repost_stopped")
+                settle()
+                assertEquals(heldBack(clearedWaits, CANCEL_TX.txid), newSince(before), case.name)
+                copy("cta_copy_unconfirmed_repost_stopped_txid")
+                assertEquals(listOf<String?>(CANCEL_TX.txid), copied, case.name)
+                close()
+            }
+        }
+    }
+
+    // 5.2 and the review of a several-key wallet have a line of their own for the last call, and the same bytes go by ส่งธุรกรรม there.
+    @Test
+    fun theReviewAndCollectOfASeveralKeyWalletSayWhyTheSameBytesAreHeldBackAndKeepTheSignatures(): Unit = runBlocking {
+        val wallet = PayingVault().holdsASecond() as PayingVault
+        val visit = SendVisit(wallet, SendPage.Review)
+        Screen { SendPages(visit) }.run {
+            settle()
+            for ((says, line, txid) in listOf<Triple<(String) -> TxSeen, String, String?>>(
+                Triple({ error("no connection") }, clearedNotAsked, null),
+                Triple({ TxSeen.UNCONFIRMED }, clearedIsOut, FIRST_TX.txid),
+            )) {
+                wallet.knows = says
+                tap("cta_m8_send")
+                untilSays("m8_error", line)
+                settle()
+                assertEquals(txid?.let { txidLine("txid", it).joinToString("\n") }, if ("m8_error_txid" in tags()) outLineAt("m8_error_txid") else null, line)
+                assertEquals(SendPage.Review to true, visit.at to takesATap("cta_m8_send"), line)
+                assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, line)
+            }
+            copy("cta_copy_m8_error_txid")
+            assertEquals(listOf<String?>(FIRST_TX.txid), copied)
+
+            for ((page, tag) in listOf(SendPage.Collect to "m2_error", SendPage.Send to "m1_error")) {
+                visit.at = page
+                settle()
+                assertEquals(clearedIsOut, text(tag), "$page")
+                assertEquals(txidLine("txid", FIRST_TX.txid).joinToString("\n"), outLineAt("${tag}_txid"), "$page")
+                if (page == SendPage.Collect) assertTrue("เซ็นแล้ว 2 / 2" in texts(), texts().toString())
+                copy("cta_copy_${tag}_txid")
+            }
+            assertEquals(List<String?>(3) { FIRST_TX.txid }, copied)
+
+            // A node that shows the first one no more takes nothing back.
+            visit.at = SendPage.Review
+            wallet.knows = { TxSeen.NOT_KNOWN }
+            settle()
+            tap("cta_m8_send")
+            settle()
+            assertEquals(listOf(FIRST_TX.txid, SECOND_TX.txid), wallet.posted, "it was seen out in this run")
+            close()
+        }
+    }
+
+    // The guard file keeps one cancel mark for a whole chain, so of two cancels of an earlier run only the last is known to be one. A read and a clear
+    // say the same of the older one.
+    @Test
+    fun aReadAndAClearNameTheOlderOfTwoCancelsOfAnEarlierRunInTheSameWords(): Unit = runBlocking {
+        fun twoCancels() = PayingPhoneWallet().apply {
+            paysUnknown(payee = PAYEE)
+            answer = POST_UNKNOWN
+            for (tx in listOf(CANCEL_TX, SECOND_TX)) {
+                cancel = tx
+                assertTrue(chain.prepareReplacementNow(Replacement.Cancel, 20))
+                assertEquals(Repost.Unknown, chain.postReplacementNow())
+            }
+        }
+        for ((out, line) in listOf(SECOND_TX to "ยกเลิกรายการนี้แล้ว", CANCEL_TX to "ส่งรายการเดิมออกไปแล้ว", FIRST_TX to "ส่งรายการเดิมออกไปแล้ว")) {
+            inTheNextRun(twoCancels()) { visit ->
+                aReadEnds(visit.wallet, listing(out, confirmations = 1u))
+                assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "a read of ${out.txid}")
+            }
+            clearsOnSend(twoCancels().nextRun().apply { reads() }) { nodes, visit ->
+                nodes.silent()
+                until("unconfirmed_clear_not_asked")
+                visit.wallet.knows = { if (it == out.txid) TxSeen.IN_BLOCK else TxSeen.NOT_KNOWN }
+                tap("unconfirmed_clear_confirm")
+                settle()
+                assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "a clear of ${out.txid}: ${texts()}")
+            }
+        }
+    }
+
     // The read listed the first payment while another one was typed, so this form was never told. Typed again and signed, it stops at the post.
     @Test
     fun aPaymentThatAReadListedUnderAnotherOneIsNotPostedAgainAndTheSignPageSaysThatItIsOut(): Unit = runBlocking {
@@ -2785,22 +5321,25 @@ class NavHostIosTest {
             PayingPhoneWallet().paysUnknown(payee = PAYEE).found().foundAt(SendPage.Send, SendPage.Review) +
             PayingVault().paysUnknown(payee = PAYEE).found().foundAt(SendPage.Send, SendPage.Collect)
 
-        // The page that posted the payment keeps what was signed over the line.
+        // The page that posted the payment keeps what was signed over the line, until it may go to the slip: here its owner has not answered.
         val posted = listOf(jade(), safe7()).map { wallet ->
             wallet.fills(PAYEE)
             assertTrue(wallet.signs(), "$wallet")
             wallet.answer = POST_UNKNOWN
-            SendVisit(wallet, SendPage.Sign).says("payment_found_out", "รายการนี้ส่งออกไปแล้ว") {
+            SendVisit(wallet, SendPage.Sign).apply { confirmRepost = { awaitCancellation() } }.says("payment_found_out", "รายการนี้ส่งออกไปแล้ว") {
                 tap("cta_hw_send")
                 until("unconfirmed_repost")
+                settle()
+                tap("unconfirmed_repost")
                 wallet.found()
+                until("hw_sign_details")
             }
         }
 
         // The read takes a second payment off a several-key wallet's pages, each of which then has nothing but the line.
         val taken = listOf(SendPage.Collect to false, SendPage.Review to false, SendPage.Sign to false, SendPage.Sign to true).map { (page, onDevice) ->
             val wallet = PayingVault().paysUnknown(payee = PAYEE) as PayingVault
-            assertTrue(wallet.clearGuard())
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
             wallet.signsNext(SECOND_TX)
             assertTrue(wallet.review())
             for (key in 0..1) if (page == SendPage.Review) assertTrue(wallet.send.sign(wallet.words(key)) { true })
@@ -2843,6 +5382,43 @@ class NavHostIosTest {
         }
     }
 
+    // The payment that held another one back is looked up in the explorer too.
+    @Test
+    fun theTxidUnderAHeldBackPaymentShowsWholeOnANarrowPhoneToo(): Unit = runBlocking {
+        val cases = listOf<Triple<PayingWallet, SendPage, Pair<String, suspend Screen.() -> Unit>>>(
+            Triple(PayingPhoneWallet(), SendPage.Review, "unconfirmed_repost_stopped_txid" to { tap("unconfirmed_repost") }),
+            Triple(PayingDeviceWallet(), SendPage.Send, "unconfirmed_repost_stopped_txid" to { tap("unconfirmed_repost") }),
+            Triple(PayingVault(), SendPage.Send, "unconfirmed_repost_stopped_txid" to { tap("unconfirmed_repost") }),
+            Triple(PayingVault(), SendPage.Review, "m8_error_txid" to { tap("cta_m8_send") }),
+        )
+        val bumped = PayingPhoneWallet()
+        val bump: suspend Screen.() -> Unit = {
+            refusesTheBytes(bumped)
+            bumped.knows = { TxSeen.UNCONFIRMED }
+            tap("unconfirmed_bump")
+            tap("replacement_confirm")
+        }
+        for ((wallet, page, line) in cases + Triple(bumped, SendPage.Send, "replacement_cleared_txid" to bump)) {
+            wallet.holdsASecond().knows = { TxSeen.UNCONFIRMED }
+            val visit = SendVisit(wallet, page)
+            val (tag, comes) = line
+            var phone by mutableStateOf(narrow[0])
+            Screen(narrow[0].height) { Shown(phone) { SendPages(visit) } }.run {
+                settle()
+                comes()
+                until(tag)
+                for (next in narrow) {
+                    phone = next
+                    repeat(3) { frame() }
+                    val where = "$wallet, $page, $next"
+                    assertEquals(txidLine("txid", FIRST_TX.txid).joinToString("\n"), outLineAt(tag), where)
+                    assertEquals(emptyList(), wrongIn(tag, next.width - 20f), where)
+                }
+                close()
+            }
+        }
+    }
+
     /** A phone with a page of [width] by [height] dp whose text is [fontScale] as large. */
     private data class Handset(val width: Int, val fontScale: Float, val height: Int = 3_000)
 
@@ -2881,7 +5457,7 @@ class NavHostIosTest {
     fun theConfirmOfAChainCopiesEachTxidWithItsOwnButtonAndKeepsItsWaysOnInReachOnANarrowPhone(): Unit = runBlocking {
         val chain = listOf(CANCEL_TX.txid, SIGNED_TXID, OTHER_SIGNED_TXID)
         val lines = chain.indices.map { "unconfirmed_clear_txid_$it" }
-        for (case in sendCases { "$it $OTHER_SIGNED_TXID 1000 $OTHER_SIGNED_HEX ${CANCEL_TX.txid},$SIGNED_TXID\n" }) {
+        for (case in sendCases(node = KNOWS_NOTHING) { "$it $OTHER_SIGNED_TXID 1000 $OTHER_SIGNED_HEX ${CANCEL_TX.txid},$SIGNED_TXID\n" }) {
             var phone by mutableStateOf(narrow[0])
             Screen(narrow[0].height) { Shown(phone, case.content) }.run {
                 for (next in narrow) {
@@ -3091,7 +5667,7 @@ class NavHostIosTest {
             "ยืนยันส่งใหม่",
             "ยกเลิก",
         )
-        for (height in listOf(IPHONE_15_PAGE, SMALL_PAGE)) for (case in sendCases { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }) Screen(height, content = case.content).run {
+        for (height in listOf(IPHONE_15_PAGE, SMALL_PAGE)) for (case in sendCases(node = KNOWS_NOTHING) { "$it $SIGNED_TXID 1000 $SIGNED_HEX\n" }) Screen(height, content = case.content).run {
             val where = "${case.name}, a page $height high"
             until("unconfirmed_clear")
             rest()
@@ -3107,7 +5683,7 @@ class NavHostIosTest {
             assertEquals(confirm, textsInView().filter { it in confirm }, "$where: in view, not only ${textsInView()}")
 
             // The line that says the clear failed makes the card taller, and it must not push the last button off the page.
-            case.guards.failDelete = true
+            case.guards.failWrite = true
             tap("unconfirmed_clear_confirm")
             rest()
             for (tag in listOf("unconfirmed_clear_failed", "unconfirmed_clear_cancel")) assertTrue(inView(tag), "$where: $tag is in view")
@@ -3134,6 +5710,7 @@ class NavHostIosTest {
                     detail = { _, _, _ -> null },
                     postHex = { _, _, _ -> error("nothing is posted") },
                     feeTiers = { error("no network") },
+                    findTx = KNOWS_NOTHING,
                 ),
             )
             val chain = singleSigs.chain(wallet).apply { refresh() }
@@ -3175,6 +5752,7 @@ class NavHostIosTest {
         assertEquals(SaveState.Saved, phone.wallets.at(Place.FIRST).session.saved, "the key is on the phone already")
         assertFalse("eyebrow" in screen.tags(), "an import counts no steps")
         assertFalse("back" in screen.tags(), "Back would leave a saved key behind and every later create or import refused, but App Lock shows ${screen.tags()}")
+        screen.close()
     }
 
     @Test
@@ -3412,6 +5990,7 @@ class NavHostIosTest {
             snapshot = { _, n -> HotWalletSnapshot(RAW_KEY_ADDRESS, 50_000uL, 50_000uL, n, HotScan.COMPLETE) },
             history = { _, _ -> emptyList() },
             draft = { _, _, _, _, _ -> reviewed },
+            findTx = ASKS_NO_NODE,
         )
         val chain = DescribedWallet(PUBLIC_JADE_WALLET, PendingPayments(null), search.link, core, { 1_000L })
         chain.refresh()
@@ -3432,6 +6011,7 @@ class NavHostIosTest {
             core = DescribedCore(
                 describe = { _, _ -> WalletShape(2u, keys.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, vault.address, 201uL) },
                 draft = { _, _, _, _, _ -> reviewed.copy(needed = 2u) },
+                findTx = ASKS_NO_NODE,
             ),
             link = search.link,
         )
@@ -3472,6 +6052,7 @@ class NavHostIosTest {
             feeTiers = { error("no network") },
             draft = { _, _, to, _, _ -> reviewed.copy(payments = listOf(SpendOutput(to, 10_000uL)), needed = needed) },
             describe = { _, _ -> WalletShape(2u, keys.map { WalletKey(it.lowercase(), "m/48'/1'/0'/2'", "tpub") }, saved.address, 201uL) },
+            findTx = ASKS_NO_NODE,
         )
         val quotes = QuoteCache({ null }, { 0L })
         fun SendDraft.typed() = apply {
@@ -3933,6 +6514,248 @@ class NavHostIosTest {
 
     private data class Flick(val case: String, val width: Int, val height: Int, val fontScale: Float, val by: Float)
 
+    /** The keyboard as the system reports it to every window. It covers the lowest [height] of the screen. */
+    @OptIn(InternalComposeUiApi::class)
+    private class Keyboard : PlatformWindowInsets {
+        var height by mutableStateOf(0)
+        override val ime: PlatformInsets = PlatformInsets(getBottom = { height })
+    }
+
+    /**
+     * A sheet whose [buttons], each with the height it is drawn at, come after its text. [press] is the one that answers and [answer] what the
+     * page then hears, [closed] what it hears when the sheet is swiped away, and [opener] the page's button that opens it.
+     */
+    private class LongSheet(
+        val tag: String,
+        val title: String,
+        val buttons: Map<String, Int>,
+        val press: String,
+        val answer: String,
+        val closed: String?,
+        val heard: List<String>,
+        val field: String? = null,
+        val opener: String? = null,
+        val content: @Composable () -> Unit,
+    )
+
+    /** The page of an unlock that found a newer mebit's wallet, whose Forget has the longest words. */
+    private fun forgetSheet(): LongSheet {
+        val shelf = FakeShelf().apply {
+            places.getValue(Place.FIRST).run {
+                probe = StoreProbe.Present
+                read = ReadResult.Bytes(v1Bytes(version = 2), ANY_VERSION)
+            }
+        }
+        val gate = WalletGateState(Phone(shelf).wallets)
+        val heard = mutableListOf<String>()
+        val buttons = mapOf("cta_forget_confirm" to 54, "cta_forget_cancel" to 40)
+        return LongSheet("dialog_forget", "ลบกระเป๋าทั้งหมดออกจากเครื่องนี้ไหม", buttons, "cta_forget_confirm", "erased", closed = null, heard, opener = "cta_unlock_forget") {
+            UnlockScreen(gate)
+            LaunchedEffect(gate.boot) { if (gate.boot == Boot.Onboarding) heard += "erased" }
+        }
+    }
+
+    /** [sheet] over an empty page, which takes it away at its first answer. */
+    private fun sheetAlone(
+        tag: String,
+        title: String,
+        buttons: Map<String, Int>,
+        press: String,
+        answer: String,
+        closed: String,
+        field: String? = null,
+        sheet: @Composable (hears: (String) -> Unit) -> Unit,
+    ): LongSheet {
+        val heard = mutableStateListOf<String>()
+        return LongSheet(tag, title, buttons, press, answer, closed, heard, field) { if (heard.isEmpty()) sheet { heard += it } }
+    }
+
+    private fun fingerprintSheet(): LongSheet {
+        val session = OnboardingSession()
+        val buttons = mapOf("cta_fingerprint_ok" to 54, "cta_fingerprint_reject" to 40)
+        return sheetAlone("sheet_fingerprint", TestnetWordsCopy.title, buttons, "cta_fingerprint_ok", "ok", closed = "reject") { hears ->
+            FingerprintSheet(session, TestnetWordsCopy, onConfirm = { hears("ok") }, onReject = { hears("reject") })
+        }
+    }
+
+    private fun passphraseSheet(guard: () -> CaptureGuard = { SHOWN }): LongSheet {
+        val buttons = mapOf("cta_passphrase_use" to 54, "cta_passphrase_none" to 40)
+        return sheetAlone("sheet_passphrase", "Passphrase", buttons, "cta_passphrase_use", "use $TYPED", closed = "closed", field = "seed_passphrase_field") { hears ->
+            PassphraseSheet("", ImportPassphraseCopy, guard(), onUse = { hears("use $it") }, onNone = { hears("none") }, onDismiss = { hears("closed") })
+        }
+    }
+
+    private fun renameSheet(): LongSheet {
+        val buttons = mapOf("cta_rename_cancel" to 54, "cta_rename_save" to 54)
+        return sheetAlone("sheet_rename", "เปลี่ยนชื่อ Wallet", buttons, "cta_rename_save", "save $TYPED", closed = "closed", field = "rename_field") { hears ->
+            RenameSheet(NameTarget.SingleSig("sig_1"), "Wallet 1", onSave = { hears("save $it").run { null } }, onDismiss = { hears("closed") })
+        }
+    }
+
+    private fun longSheets(): List<LongSheet> = listOf(forgetSheet(), fingerprintSheet(), passphraseSheet(), renameSheet())
+
+    /** [sheet] open and at rest on a page of [width] x [height] at [fontScale], in the app's own font, over a [keyboard] that is down until a test raises it. */
+    @OptIn(InternalComposeUiApi::class)
+    private suspend fun open(sheet: LongSheet, width: Int, height: Int, fontScale: Float, keyboard: Keyboard = Keyboard()): Screen =
+        Screen(height = height, width = width, fontScale = fontScale) {
+            CompositionLocalProvider(LocalPlatformWindowInsets provides keyboard) { MebitTheme { sheet.content() } }
+        }.apply {
+            sheet.opener?.let { tap(it) }
+            until(sheet.press)
+            rest()
+        }
+
+    /** The user taps [sheet]'s field, the [keyboard] comes up by [height], and they type. */
+    private suspend fun Screen.typeIn(sheet: LongSheet, keyboard: Keyboard, height: Int) {
+        val field = sheet.field ?: return
+        focus(field)
+        keyboard.height = height
+        rest()
+        type(field, TYPED)
+        rest()
+    }
+
+    // The largest text on the largest display size, with the keyboard up where the sheet has a field. The buttons come after the text, so a sheet that cannot scroll has none.
+    @Test
+    fun aSheetTallerThanItsRoomScrollsToItsButtonsAndItsAnswerWorks(): Unit = runBlocking {
+        for (sheet in longSheets()) {
+            val keyboard = Keyboard()
+            open(sheet, width = 320, height = 497, fontScale = 2f, keyboard).run {
+                typeIn(sheet, keyboard, height = 260)
+                assertFalse(sheet.buttons.all { (tag, tall) -> whole(tag, tall, keyboard.height) }, "${sheet.tag} is taller than its room")
+                flickToEnd(sheet.tag)
+                for ((tag, tall) in sheet.buttons) assertTrue(whole(tag, tall, keyboard.height), tag)
+                press(sheet.press)
+                settle()
+                assertFalse(sheet.tag in tags(), "${sheet.press} closed the sheet")
+                close()
+            }
+            assertEquals(sheet.answer, sheet.heard.firstOrNull(), sheet.press)
+        }
+    }
+
+    // The sheet's room ends at the keyboard, not under it, or a field below that line stays hidden while the user types.
+    @Test
+    fun theKeyboardLeavesASheetsFieldInViewAndTypingMovesNothing(): Unit = runBlocking {
+        for (sheet in longSheets()) {
+            val field = sheet.field ?: continue
+            val keyboard = Keyboard()
+            open(sheet, width = 360, height = 568, fontScale = 2f, keyboard).run {
+                focus(field)
+                keyboard.height = 260
+                rest()
+                assertTrue(clear(field, keyboard.height), "$field is above the keyboard")
+                val before = top(sheet.tag) to scrolledIn(sheet.tag)
+                for (text in listOf("a", TYPED)) {
+                    type(field, text)
+                    rest()
+                    assertEquals(before, top(sheet.tag) to scrolledIn(sheet.tag), "${sheet.tag} after $text")
+                }
+                close()
+            }
+        }
+    }
+
+    // A sheet that fits closes on a gentle flick. One that is taller than the page scrolls, and closes on a quick one.
+    @Test
+    fun aSwipeDownOnALongSheetsTitleClosesItAndAnswersNothingElse(): Unit = runBlocking {
+        for (flick in listOf(
+            Flick("the sheet fits, 30 dp", 360, 568, 1f, by = 30f),
+            Flick("the sheet is taller than the page, at its top", 320, 497, 2f, by = 200f),
+        )) for (sheet in longSheets()) {
+            open(sheet, flick.width, flick.height, flick.fontScale).run {
+                // As for a confirm sheet, this host now and then sees no speed at the lift.
+                repeat(5) { if (sheet.tag in tags()) swipe(sheet.title, flick.by) }
+                assertFalse(sheet.tag in tags(), "${sheet.tag}: ${flick.case}")
+                close()
+            }
+            assertEquals(listOfNotNull(sheet.closed), sheet.heard.toList(), "${sheet.tag}: ${flick.case}")
+        }
+    }
+
+    // A finger that scrolls back up goes on past the top. It means to scroll, so it closes nothing. A pull that closes a sheet starts at the top.
+    @Test
+    fun aFlickBackUpALongSheetKeepsItOpenWithWhatWasTypedAndAPullFromItsTopClosesIt(): Unit = runBlocking {
+        val closed = mutableListOf<String>()
+        for (sheet in longSheets()) {
+            val keyboard = Keyboard()
+            open(sheet, width = 320, height = 497, fontScale = 2f, keyboard).run {
+                typeIn(sheet, keyboard, height = 260)
+                for ((by, ms) in BACK_UP) {
+                    scrollDown(sheet.tag, 100f)
+                    assertTrue(scrolledIn(sheet.tag) >= 50f, "${sheet.tag} is scrolled down")
+                    flickBack(sheet.tag, by, ms)
+                    if (sheet.tag !in tags()) {
+                        closed += "${sheet.tag} by $by dp in $ms ms"
+                        break
+                    }
+                    sheet.field?.let { assertEquals(TYPED, held(it), "${sheet.tag} by $by dp in $ms ms") }
+                }
+                if (sheet.tag in tags()) {
+                    scrollDown(sheet.tag, 0f)
+                    // As for a confirm sheet, this host now and then sees no speed at the lift.
+                    repeat(5) { if (sheet.tag in tags()) swipe(sheet.title, by = 200f) }
+                    assertFalse(sheet.tag in tags(), "a pull from the top closes ${sheet.tag}")
+                }
+                close()
+            }
+            assertEquals(listOfNotNull(sheet.closed), sheet.heard.toList(), "${sheet.tag} answers nothing but its close")
+        }
+        assertEquals(emptyList(), closed, "a flick back up closed the sheet")
+    }
+
+    // A new or an imported key whose passphrase went with the sheet is another key, and only the row's empty circle says so.
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun aPassphraseTypedOnASmallPhoneOutlivesAFlickBackUpItsSheetInCreateAndInImport(): Unit = runBlocking {
+        for (way in listOf(listOf("cta_create", "cta_phone", "cta_backup", "seed_passphrase"), listOf("cta_import", "seed_passphrase"))) {
+            val phone = Phone()
+            val keyboard = Keyboard()
+            Screen(height = 640, width = 360) {
+                CompositionLocalProvider(LocalPlatformWindowInsets provides keyboard) {
+                    MebitTheme { MebitNavHost(phone.wallets, Stop(MovieRoute.Welcome, Place.FIRST), vaults = phone.book, nodeSettings = NodeSettings(null, KeyNetwork.TEST, use = {}), biometrics = OwnerCheck()) }
+                }
+            }.run {
+                for (tag in way) tap(tag)
+                focus("seed_passphrase_field")
+                keyboard.height = 300
+                rest()
+                type("seed_passphrase_field", TYPED)
+                flickToEnd("sheet_passphrase")
+                assertTrue(scrolledIn("sheet_passphrase") >= 50f, "the buttons are a scroll away, ${way.first()}")
+                flickBack("sheet_passphrase", by = 150f, ms = 100)
+                assertTrue("sheet_passphrase" in tags(), "the flick back closed the sheet and what was typed went with it, ${way.first()}")
+                assertEquals(TYPED, held("seed_passphrase_field"))
+                flickToEnd("sheet_passphrase")
+                press("cta_passphrase_use")
+                until("seed_passphrase_edit")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aPassphraseSheetDrawsNothingWhileTheScreenIsCapturedScrolledOrNot(): Unit = runBlocking {
+        var guard by mutableStateOf(SHOWN)
+        val sheet = passphraseSheet { guard }
+        val keyboard = Keyboard()
+        open(sheet, width = 360, height = 568, fontScale = 2f, keyboard).run {
+            typeIn(sheet, keyboard, height = 260)
+            assertTrue(colours(sheet.tag).size > 1, "the words show")
+            guard = CaptureGuard(CaptureClaim.HidesWhileRecording, hidden = true, screenshotTaken = false)
+            settle()
+            assertEquals(1, colours(sheet.tag).size, "captured")
+            flickToEnd(sheet.tag)
+            assertEquals(1, colours(sheet.tag).size, "captured, at the end of the scroll")
+            guard = SHOWN
+            settle()
+            assertTrue(colours(sheet.tag).size > 1, "the buttons show after the capture")
+            press(sheet.press)
+            close()
+        }
+        assertEquals(listOf(sheet.answer), sheet.heard.toList(), "what was typed is kept")
+    }
+
     /** Two keys of other phones, real ones, because this host reads them with the real core. */
     private fun otherPhones(): List<SavedKey> = (1..2).map { n ->
         val key = generateSoftwareMultisigKey("", KeyNetwork.TEST, n.toUInt())
@@ -4039,6 +6862,13 @@ private val KEPT_WALLETS = listOf(
     ),
 )
 
+/** Flicks back up a sheet that is scrolled down by 100, in dp and ms: two that go on past the top, and one that lifts before it and leaves the rest to its speed. */
+private val BACK_UP = listOf(200f to 80, 200f to 160, 60f to 40)
+
+/** What a test types in a sheet's field, and a screen that nothing captures. */
+private const val TYPED = "abcd"
+private val SHOWN = CaptureGuard(CaptureClaim.HidesWhileRecording, hidden = false, screenshotTaken = false)
+
 private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
 
 /** What an iPhone 15 leaves a page between its status bar and its home indicator, in dp, and the smaller page of the other small-screen tests. */
@@ -4055,6 +6885,9 @@ private const val ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
 private val PAYEE = PUBLIC_ACCOUNTS.getValue(AddressType.TAPROOT).receive0
 
 private val NODE_REFUSED = MobileSignerException.InvalidPsbtJson("invalid PSBT json: esplora post: bad-txns-inputs-missingorspent")
+
+/** The phone clock as the user sends a payment on a page: 23 ต.ค. 2569 · 14:32 น. in Bangkok, the time on board 4.6. */
+private const val PRESSED = 1_792_740_720L
 
 /** The phone clock of a device's or a several-key wallet's send. */
 private const val NOW = 1_790_000_000L
@@ -4078,6 +6911,13 @@ private const val START_LIST_BODY =
 
 /** What everything that cannot be saved or deleted says until the user starts a new list. */
 private const val START_LIST_FIRST = "เปิดรายการ Wallet เดิมไม่ได้อีกแล้ว · กด “เริ่มรายการใหม่” ในหน้า Wallet ของคุณ ก่อน"
+
+/** The App Lock step's line for a check that did not succeed. */
+private const val STEP_NOT_CHECKED =
+    "ยังตรวจสอบไม่สำเร็จในตอนนี้ · ลองอีกครั้ง หรือใช้ปุ่มด้านล่างเพื่อไปต่อได้ แอปจะขอยืนยันตัวตนก่อนส่งเงินด้วยกุญแจในเครื่องนี้ทุกครั้ง"
+
+/** The reason line of the owner sheet in front of a signature. */
+private const val SIGN_REASON = "ยืนยันการเซ็นส่งเงิน"
 
 /** The reason line of the owner sheet in front of the 24 words, which the system sheet shows. */
 private const val WORDS_REASON = "ยืนยันตัวตนเพื่อดู 24 คำ"

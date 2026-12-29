@@ -23,11 +23,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.mebit.app.data.FiatQuote
 import com.mebit.app.data.GUARD_NOT_SAVED
-import com.mebit.app.data.HomeSource
 import com.mebit.app.feature.onboarding.LockWords
 import com.mebit.app.getPlatform
 import com.mebit.app.data.NodeSetting
 import com.mebit.app.data.PhoneSingleSigChain
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.QuoteCache
 import com.mebit.app.data.QuoteLoad
 import com.mebit.app.data.Replacement
@@ -65,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
+import com.mebit.app.data.EARLIER_NOT_ASKED
+import com.mebit.app.data.EARLIER_WAITS
 import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.components.IssueBanner
 import com.mebit.app.ui.theme.MbBody
@@ -73,16 +75,20 @@ import com.mebit.app.ui.theme.MbNavy
 import com.mebit.app.ui.theme.MbNavyInk
 import com.mebit.app.ui.theme.MbWhite
 
+/**
+ * Penpot 4.5 Review & Sign of a phone wallet: signs and posts what it quoted, and hands [onSigned] the payment once it is out, for its slip. After
+ * a post of unknown outcome come the ways out of its guard ([UnconfirmedClearControl]), and the slip opens too once that payment is found
+ * ([SlipOnceFound]). A retry, a fee bump or a cancel that a node took keeps the page, with a line of where it went.
+ */
 @Composable
 fun S5ReviewSignScreen(
     wallet: PhoneSingleSigChain,
-    appLockEnabled: Boolean,
     draft: SendDraft,
     quotes: QuoteCache,
     confirm: suspend () -> Boolean,
     confirmRepost: suspend () -> Boolean,
     confirmReplacement: suspend (Replacement) -> Boolean,
-    onSigned: () -> Unit,
+    onSigned: (PostedPayment) -> Unit,
     onBack: (() -> Unit)?,
     onOpenCatalog: () -> Unit,
 ) {
@@ -120,19 +126,23 @@ fun S5ReviewSignScreen(
     val shown = (load as? QuoteLoad.Quoted)?.quote
     val question = shown?.let { wallet.heldQuestion(it) }
     val signed = repost.figures(wallet.unconfirmedSend)
-    val amountSats = found?.amountSats ?: signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
-    val feeSats = found?.feeSats ?: signed?.feeSats?.toLong() ?: shown?.feeSats
+    // An earlier payment's own figures are not known, so the page keeps those of the payment that did not go because of it.
+    val paid = found?.takeUnless { it.earlier }
+    val amountSats = paid?.amountSats ?: signed?.amountSats?.toLong() ?: shown?.amountSats ?: request.amountSats
+    val feeSats = paid?.feeSats ?: signed?.feeSats?.toLong() ?: shown?.feeSats ?: found?.feeSats
 
-    fun attemptTo(step: suspend () -> Boolean) {
+    // Answers the payment once it is out. The attempt of one that is out never ends, so its slip opens here and not from [SlipOnceFound] too.
+    fun attemptTo(step: suspend () -> PostedPayment?) {
         if (!attempt.begin()) return
         scope.launch {
             failed = false
             notSigned = false
             val out = step()
-            if (out) onSigned()
-            attempt.end(paid = out)
+            out?.let(onSigned)
+            attempt.end(paid = out != null)
         }
     }
+    SlipOnceFound(wallet, draft, running = attempt.running || repost.running, signedHere = repost::signed, open = onSigned)
     ReviewPage(
         tag = "screen_send/s5",
         onBack = leave,
@@ -149,25 +159,20 @@ fun S5ReviewSignScreen(
         quote = quote,
         bottom = {
             BottomActions(
-                primaryLabel = when {
-                    attempt.running && found == null -> "กำลังส่ง…"
-                    appLockEnabled -> LockWords(getPlatform().biometricName).signCta
-                    else -> "เซ็นและส่ง"
-                },
+                primaryLabel = if (attempt.running && found == null) "กำลังส่ง…" else LockWords(getPlatform().biometricName).signCta,
                 primaryTag = "cta_s5_sign",
                 onPrimary = {
                     shown?.let { quoted ->
                         attemptTo {
                             refused = !confirm()
                             // A read can find the payment while the owner is asked, and what was quoted for it then is never signed.
-                            if (refused || !draft.holds(quoted.request)) return@attemptTo false
+                            if (refused || !draft.holds(quoted.request)) return@attemptTo null
                             val r = quoted.request
                             notSigned = !wallet.prepare(r.amountSats, r.rateSatVb, r.destination, sendAll = r.sendAll)
-                            if (notSigned) return@attemptTo false
+                            if (notSigned) return@attemptTo null
                             wallet.heldSend?.let { repost.keep(it.prepared) }
-                            if (wallet.heldQuestion(quoted) != null) return@attemptTo false
-                            failed = !wallet.post(draft)
-                            !failed
+                            if (wallet.heldQuestion(quoted) != null) return@attemptTo null
+                            wallet.post(draft).also { failed = it == null }
                         }
                     }
                 },
@@ -185,10 +190,7 @@ fun S5ReviewSignScreen(
                 why,
                 quote = quote,
                 onConfirm = {
-                    attemptTo {
-                        failed = !wallet.post(draft)
-                        !failed
-                    }
+                    attemptTo { wallet.post(draft).also { failed = it == null } }
                 },
                 onCancel = {
                     wallet.dropHeldSend()
@@ -274,6 +276,9 @@ internal data class ReviewIssue(val title: String, val message: String, val tag:
         // Not "failed", because the payment may be out.
         val BroadcastUnknown = ReviewIssue("ยังไม่ทราบผลการส่ง", "ไม่ทราบว่าการส่งล่าสุดออกไปแล้วหรือยัง อย่าส่งซ้ำ · เปิดหน้าแรกเพื่อตรวจยอดคงเหลือและรายการ", "send_unknown")
 
+        /** Nothing was posted, because an earlier payment that the user cleared may be out. [line] says what is missing ([EARLIER_WAITS], [EARLIER_NOT_ASKED]). */
+        fun earlierPayment(line: String) = ReviewIssue("ยังไม่ได้ส่ง", line, "earlier_payment")
+
         /** A sign the core or the wallet refused, nothing signed or posted, with the wallet's [line] for why, a limit of the network included. */
         fun notSigned(line: String) = ReviewIssue("ยังไม่ได้ส่ง", line, "not_signed")
 
@@ -283,8 +288,9 @@ internal data class ReviewIssue(val title: String, val message: String, val tag:
 }
 
 /**
- * One signing attempt at a time on Review. A tap while one runs, or after one paid, starts nothing, so a double tap
- * cannot pay twice. A refusal or a failed broadcast frees the button for another try.
+ * One attempt at a time on Review, to sign and post, or on a several-key wallet's review to post. It runs through the owner's question too. A
+ * tap while one runs, or after one paid, starts nothing, so a double tap asks once and cannot pay twice. A refusal or a failed broadcast frees
+ * the button for another try.
  */
 internal class SignAttempt {
     var running by mutableStateOf(false)
@@ -339,8 +345,8 @@ private fun HighFeeConfirm(held: PreparedSend, question: FeeQuestion, quote: Fia
 /**
  * A payment that may be out ([unconfirmedSend]) wins over everything, because sending again could pay twice. A refusal wins over a
  * failed broadcast, because nothing was signed. [failure] is the wallet's line for the failed attempt, so a guard the phone could not
- * keep ([GUARD_NOT_SAVED]) names its own reason, and so does a sign that [notSigned] refused. That one has no line when the user left
- * while it ran, and then there is nothing to say. A quote that failed ([notQuoted], its line) comes last, because nothing was signed.
+ * keep ([GUARD_NOT_SAVED]) names its own reason, and so do an earlier payment that may be out ([ReviewIssue.earlierPayment]) and a sign that
+ * [notSigned] refused. That one has no line when the user left while it ran, and then there is nothing to say. A quote that failed ([notQuoted], its line) comes last, because nothing was signed.
  * Once a repost, a replacement or a read that found it settled the payment ([reposted]), only a guard that is still set has anything to say.
  */
 internal fun reviewIssue(refused: Boolean, failed: Boolean, unconfirmedSend: Boolean = false, failure: String? = null, notSigned: Boolean = false, notQuoted: String? = null, reposted: Boolean = false): ReviewIssue? = when {
@@ -349,6 +355,7 @@ internal fun reviewIssue(refused: Boolean, failed: Boolean, unconfirmedSend: Boo
     refused -> ReviewIssue.SignRefused
     notSigned && failure != null -> ReviewIssue.notSigned(failure)
     failed && failure == GUARD_NOT_SAVED -> ReviewIssue.GuardNotSaved
+    failed && (failure == EARLIER_WAITS || failure == EARLIER_NOT_ASKED) -> ReviewIssue.earlierPayment(failure)
     failed -> ReviewIssue.BroadcastFailed
     notQuoted != null -> ReviewIssue.notQuoted(notQuoted)
     else -> null
@@ -441,10 +448,10 @@ internal fun ReviewDivider() {
     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(MbBorder))
 }
 
+/** The slip of a phone wallet's payment [sent], or the [variant] of it that only the debug catalog opens. The catalog can open each with nothing sent. */
 @Composable
 fun S6SentScreen(
-    wallet: HomeSource,
-    draft: SendDraft,
+    sent: PostedPayment?,
     quotes: QuoteCache,
     walletName: String,
     variant: String,
@@ -457,12 +464,7 @@ fun S6SentScreen(
     if (variant == "slip") {
         SentSlip(
             tag = "screen_send/s6_slip",
-            txid = wallet.lastTxid,
-            sentAtSeconds = wallet.lastSentAtSeconds,
-            amountSats = wallet.lastAmountSats,
-            feeSats = wallet.lastFeeSats,
-            rateSatVb = draft.shown.rateSatVb,
-            destination = draft.shown.destination,
+            sent = sent,
             walletName = walletName,
             node = node,
             network = network,
@@ -486,8 +488,8 @@ fun S6SentScreen(
         subtitle = "เหรียญออกจากกระเป๋าของคุณแล้ว",
         tag = "screen_send/s6_$variant",
     ) {
-        Text("txid · ${wallet.lastTxid}", modifier = Modifier.testTag("s6_txid"))
-        Text("${draft.amountSats} sats → ${draft.destination.take(20)}…")
+        Text("txid · ${sent?.txid.orEmpty()}", modifier = Modifier.testTag("s6_txid"))
+        Text("${sent?.amountSats ?: 0} sats → ${sent?.request?.destination.orEmpty().take(20)}…")
         Spacer(modifier = Modifier.height(12.dp))
         Text("รูปแบบแชร์ · $variant", style = MaterialTheme.typography.labelLarge)
         Spacer(modifier = Modifier.height(20.dp))

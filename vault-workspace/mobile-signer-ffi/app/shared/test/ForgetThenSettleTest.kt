@@ -106,7 +106,7 @@ class ForgetThenSettleTest {
 
     private fun GuardExits.clears(guard: Unsettled, story: String) {
         assertEquals(guard, unconfirmedSend, story)
-        assertTrue(clearUnconfirmedSend(guard), story)
+        assertEquals(ClearAnswer.Cleared, clearNow(guard), story)
     }
 
     /** A phone one step before [way] erases the record that names the older payment, over a guard file that [damage] damaged. */

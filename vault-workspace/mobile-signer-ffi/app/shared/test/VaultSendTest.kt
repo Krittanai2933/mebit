@@ -155,6 +155,7 @@ class VaultSendTest {
                     posts += txid
                     post(txid)
                 },
+                findTx = ASKS_NO_NODE,
             ),
             link = HardwareLink(pairings = null, network = network) { inRange(it) },
         )
@@ -697,7 +698,7 @@ class VaultSendTest {
         send.load()
         assertEquals(DamagedGuard, send.guard)
         assertTrue(send.clearOffered())
-        assertTrue(send.clearGuard())
+        assertEquals(ClearAnswer.Cleared, runBlocking { send.clearGuard() })
         assertNull(send.guard)
         assertTrue(send.prepare(), "this wallet pays again")
         assertEquals(DamagedGuard, file.guardOf("0badc0de"), "a several-key wallet deleted before the clear, once it is back")

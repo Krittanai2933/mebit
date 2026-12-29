@@ -40,21 +40,24 @@ enum class Replacement {
 }
 
 /** How a [PhoneSingleSigChain.repost] or a [PhoneSingleSigChain.postReplacement] ended. Only [Out] and [Found] drop the guard, and [Out] not one whose chain holds a cancel that no block holds yet. */
-enum class Repost {
+sealed interface Repost {
     /** The payment is out: the node took the bytes or answered that it already has them, or a read found it and no form lost it then. So whoever posted it empties the form. */
-    Out,
+    data object Out : Repost
 
     /** A read of the chain found the payment, or another of its chain, meanwhile, and took it off the form that asked for it, whatever this post was answered. [SendDraft.found] names it, and what the form holds now was typed since. */
-    Found,
+    data object Found : Repost
 
     /** The answer was lost again and the explorer does not list the txid. */
-    Unknown,
+    data object Unknown : Repost
 
     /** The node refused the bytes. The payment may have confirmed already, or another transaction may have spent its coins. */
-    Refused,
+    data object Refused : Repost
+
+    /** Nothing was posted, because a payment that the user cleared is out, or may be, and beside it this one could pay twice ([repostStops]). [line] says which, and [txid] is that payment once a node knows it. */
+    data class Stopped(val line: String, val txid: String? = null) : Repost
 
     /** Anything else, nothing posted included. */
-    Failed,
+    data object Failed : Repost
 }
 
 /** How old a guard must be, by the phone clock, before the screen offers the control that clears it. */
@@ -128,6 +131,23 @@ fun scanErrorThai(scan: HotScan): String? = ABNORMAL_HISTORY.takeIf { scan == Ho
 
 /** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.post], the same of a [DescribedWallet], and a several-key wallet's [VaultSend] while an earlier payment may be out. */
 internal const val EARLIER_UNSETTLED = "การส่งครั้งก่อนยังยืนยันไม่ได้ จึงยังส่งใหม่ไม่ได้"
+
+/** Nobody knows whether an earlier payment is out, because no node could say: at the user's clear ([ClearAnswer.NotAsked]) and before a new post, for one that was cleared. Draft copy awaiting design review (open item 119). */
+internal const val EARLIER_NOT_ASKED = "ยังถามโหนดไม่ได้ว่ารายการเดิมออกไปแล้วหรือยัง จึงยังส่งใหม่ไม่ได้ ลองอีกครั้ง หรือเปลี่ยนโหนดในหน้าตั้งค่า"
+
+/** The way out of a wait for a block, because a node that never sees that block would hold the wallet up for ever. */
+private const val TRY_ANOTHER_NODE = "ถ้ารอนานแล้วยังไม่ยืนยัน ลองเปลี่ยนโหนดในหน้าตั้งค่า"
+
+/** A node knows an earlier payment that only a block settles: at the user's clear ([ClearAnswer.Waits]) and before a new post. Draft copy awaiting design review (open item 119). */
+internal const val EARLIER_WAITS = "โหนดเห็นรายการเดิมแล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการใหม่ไม่ได้ $TRY_ANOTHER_NODE"
+
+/** The link that opens the clear of a payment that may be out. The screens draw it by this name, and [CLEARED_IS_OUT] tells the user to press it. */
+internal const val CLEAR_LINK = "ตรวจแล้วว่ายังไม่ออก ส่งใหม่ได้"
+
+/** The ways a payment that the user cleared stops the bytes of a later guard, or its fee bump ([repostStops]). Draft copy awaiting design review (open item 119). */
+internal const val CLEARED_IS_OUT = "รายการที่ล้างสถานะไปก่อนหน้านี้ส่งออกไปแล้ว จึงไม่ส่งรายการนี้ซ้ำ ถ้าเป็นคนละรายการ กด \"$CLEAR_LINK\" แล้วส่งใหม่"
+internal const val CLEARED_WAITS = "โหนดเห็นรายการที่ล้างสถานะไปก่อนหน้านี้แล้ว รอยืนยันในบล็อก ระหว่างนี้ยังส่งรายการนี้อีกครั้งไม่ได้ $TRY_ANOTHER_NODE"
+internal const val CLEARED_NOT_ASKED = "ยังถามโหนดไม่ได้ว่ารายการที่ล้างสถานะไปก่อนหน้านี้ออกไปแล้วหรือยัง จึงยังส่งรายการนี้อีกครั้งไม่ได้ ลองใหม่ หรือเปลี่ยนโหนดในหน้าตั้งค่า"
 
 /** [PhoneSingleSigChain.quote], [PhoneSingleSigChain.prepare] and [PhoneSingleSigChain.prepareReplacement], and a [DescribedWallet]'s draft, for a real key whose balance is not known. */
 internal const val BALANCE_UNKNOWN = "ยังดึงยอดคงเหลือไม่ได้ จึงยังส่งไม่ได้"
@@ -265,8 +285,22 @@ data class SendRequest(val destination: String, val amountSats: Long, val rateSa
 /**
  * A payment this run posted: what the form asked ([request]) and what was signed. A fee bump of it has its own [txid], [amountSats] and
  * [feeSats]. A cancel of it is [cancelled], with its own [txid] and the figures of the payment it takes back.
+ * One marked [earlier] is a payment whose form or figures this run does not know, or another than the form asked for. Its [txid] is out, and
+ * the rest is of the payment that the form lost because of it ([SendDraft.takeEarlier]), which did not go.
+ * [rateSatVb] is the rate it was signed at, null for a fee bump, because the core can raise the rate asked and does not say to what.
+ * [sinceSeconds] is when the user sent it: the phone clock as its post began, which its guard keeps ([UnconfirmedSend.sinceSeconds]), so a
+ * post of the same bytes again does not change it. 0 before its post began.
  */
-data class PostedPayment(val txid: String, val request: SendRequest, val amountSats: Long, val feeSats: Long, val cancelled: Boolean = false)
+data class PostedPayment(
+    val txid: String,
+    val request: SendRequest,
+    val amountSats: Long,
+    val feeSats: Long,
+    val cancelled: Boolean = false,
+    val earlier: Boolean = false,
+    val rateSatVb: Long? = request.rateSatVb,
+    val sinceSeconds: Long = 0L,
+)
 
 /** What Review shows for [request]: the fee, amount and folded change the core would sign for it on the chain as [quoted] read it, and whether it pays the wallet itself. */
 data class SendQuote(val request: SendRequest, val quoted: QuotedSend, val toSelf: Boolean = false) {
@@ -408,7 +442,7 @@ class SendDraft(val typicalVsize: Long) {
         set(value) = change { copy(destination = value) }
     val amountText: String get() = form.amountText
 
-    /** The payment this form lost to [takeFound], while nothing is typed since, so no screen speaks of it over a new one. */
+    /** The payment this form lost to [takeFound] or [takeEarlier], while nothing is typed since, so no screen speaks of it over a new one. */
     val found: PostedPayment? get() = form.run { found.takeIf { isBlank } }
 
     /** What a screen past the form shows: the [found] payment, which the form no longer holds, else [request]. */
@@ -427,6 +461,15 @@ class SendDraft(val typicalVsize: Long) {
         val ofPayment = found == null && (now.destination.isEmpty() || now.destination == payment.request.destination) && (form.amountText.isEmpty() || now.sameAmount(payment.request))
         if (ofPayment) form = Form(tiers = form.tiers, found = payment)
         ofPayment
+    }
+
+    /**
+     * Empties the form because the earlier payment [txid], or the cancel of one, is out, and nobody can say that the form asks for another one. So
+     * the user reads that before anything goes. [found] keeps what the page showed, [shown] or else what the form holds, marked [PostedPayment.earlier].
+     */
+    internal fun takeEarlier(txid: String, cancelled: Boolean, shown: PostedPayment? = null) = change {
+        val lost = shown ?: PostedPayment(txid, request, amountSats, feeSats(typicalVsize))
+        Form(tiers = tiers, found = lost.copy(txid = txid, cancelled = cancelled, earlier = true))
     }
 
     /** A new payment: nothing typed, normal fee. */

@@ -139,6 +139,7 @@ class SingleSigWalletsTest {
             onPost()
             postOutcome()
         },
+        findTx = KNOWS_NOTHING,
     )
 
     @Test
@@ -358,7 +359,7 @@ class SingleSigWalletsTest {
         assertIs<TxDetailLoad.Loaded>(chain.detail("a".repeat(64)))
 
         // post() refuses even a previously prepared heldSend, drops it, and never broadcasts!
-        assertFalse(chain.post(formOf("tb1qdest", 10_000L)), "post must refuse once phone key is deleted")
+        assertNull(chain.post(formOf("tb1qdest", 10_000L)), "post must refuse once phone key is deleted")
         assertEquals(DELETED_KEY_LINE, chain.lastError)
         assertNull(chain.heldSend, "heldSend dropped when key is missing")
         assertEquals(0, broadcasts)
@@ -384,7 +385,7 @@ class SingleSigWalletsTest {
         assertTrue(chain.keyPresent)
         assertIs<QuoteLoad.Quoted>(chain.quote(SendRequest("tb1qdest", 10_000L, 5L, sendAll = false)))
         assertTrue(chain.prepare(10_000L, 5L, "tb1qdest"))
-        assertTrue(chain.post(formOf("tb1qdest", 10_000L)))
+        assertNotNull(chain.post(formOf("tb1qdest", 10_000L)))
         assertEquals(1, broadcasts)
 
         // And multisig keySigners dynamically restores KeySigner.Phone!
@@ -427,7 +428,7 @@ class SingleSigWalletsTest {
         val chain = rig.singleSigs.chain(wallet)
         chain.refresh()
         assertTrue(chain.prepare(10_000L, 5L, "tb1qdest"))
-        assertFalse(chain.post(formOf("tb1qdest", 10_000L)), "unknown outcome keeps guard")
+        assertNull(chain.post(formOf("tb1qdest", 10_000L)), "unknown outcome keeps guard")
         assertNotNull(chain.unconfirmedSend)
 
         assertEquals(KeyRemoval.Removed, rig.wallets.removeKey(phone, rig.book, ownerCheck = { true }))
@@ -503,7 +504,7 @@ class SingleSigWalletsTest {
             for (wallet in listOf(native, taproot)) {
                 assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), rig.quoted(wallet), "${wallet.addressType}, $line")
                 val chain = rig.singleSigs.chain(wallet)
-                assertFalse(chain.prepare(10_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 10_000L)), "${wallet.addressType}, $line")
+                assertFalse(chain.prepare(10_000L, 5L, "tb1qdest") && chain.post(formOf("tb1qdest", 10_000L)) != null, "${wallet.addressType}, $line")
                 assertNotNull(chain.unconfirmedSend, "Home shows the payment, so the user can settle it")
             }
             assertEquals(0, posts, line)
@@ -520,7 +521,7 @@ class SingleSigWalletsTest {
         val chain = rig.singleSigs.chain(rig.singleSigs.all.first()).apply { refresh() }
         assertTrue(chain.prepare(10_000L, 5L, "tb1qdest"))
         guards.text = "$PUBLIC_FINGERPRINT $TEST_TXID 1000\n"
-        assertFalse(chain.post(formOf("tb1qdest", 10_000L)), "the payment before may be out")
+        assertNull(chain.post(formOf("tb1qdest", 10_000L)), "the payment before may be out")
         assertEquals(EARLIER_UNSETTLED, chain.lastError)
         assertEquals(0, posts)
         assertEquals("$PUBLIC_FINGERPRINT $TEST_TXID 1000\n", guards.text)
@@ -563,7 +564,7 @@ class SingleSigWalletsTest {
             assertIs<QuoteLoad.Failed>(rig.quoted(taproot), line)
 
             val chain = rig.singleSigs.chain(native)
-            assertTrue(chain.clearUnconfirmedSend(assertNotNull(chain.unconfirmedSend)), line)
+            assertEquals(ClearAnswer.Cleared, chain.clearNow(assertNotNull(chain.unconfirmedSend)), line)
             assertNull(guards.guardOf(PUBLIC_FINGERPRINT), line)
             assertIs<QuoteLoad.Quoted>(rig.quoted(native), line)
             assertIs<QuoteLoad.Quoted>(rig.quoted(taproot), "the other wallet of the same key, $line")
@@ -620,7 +621,7 @@ class SingleSigWalletsTest {
         val (native, _, ofAnotherKey) = rig.singleSigs.all
         assertEquals(QuoteLoad.Failed(EARLIER_UNSETTLED), rig.quoted(native))
         val chain = rig.singleSigs.chain(native)
-        assertTrue(chain.clearUnconfirmedSend(assertNotNull(chain.unconfirmedSend)))
+        assertEquals(ClearAnswer.Cleared, chain.clearNow(assertNotNull(chain.unconfirmedSend)))
         assertIs<QuoteLoad.Quoted>(rig.quoted(native), "right after the clear")
 
         val later = phoneRig(storage = rig.storage, shelf = rig.shelf, guards = guards)
@@ -642,6 +643,7 @@ class SingleSigWalletsTest {
                 HotWalletSnapshot("tb1q", 1uL, 1uL, network, scan)
             },
             history = { _, _ -> emptyList() },
+            findTx = ASKS_NO_NODE,
         ))
         rig.book.sync()
         assertNotNull(rig.wallets.beginAdd()).session.generateThisDevice()
@@ -664,6 +666,7 @@ class SingleSigWalletsTest {
                 HotWalletSnapshot("tb1q", 1uL, 1uL, network, scan)
             },
             history = { _, _ -> emptyList() },
+            findTx = ASKS_NO_NODE,
         ))
         read.clear()
         scan = HotScan.CONTINUING
@@ -847,11 +850,11 @@ class SingleSigWalletsTest {
             val shown = assertNotNull(chain.unconfirmedSend, "the key's guard shows in the payment's place")
             assertNotEquals((shown as? UnconfirmedSend)?.txid, OTHER_SIGNED_TXID, line)
 
-            assertTrue(chain.clearUnconfirmedSend(shown), line)
+            assertEquals(ClearAnswer.Cleared, chain.clearNow(shown), line)
             assertNull(guards.guardOf(PUBLIC_FINGERPRINT), line)
             val showing = assertIs<UnconfirmedSend>(chain.unconfirmedSend, "the wallet's own payment shows again: $line")
             assertEquals(OTHER_SIGNED_TXID, showing.txid, line)
-            assertEquals(ownLine, guards.text, line)
+            assertEquals(listOf(ownLine.trimEnd()), guards.guardLines(), line)
 
             assertTrue(chain.prepareReplacement(Replacement.FeeBump, 10L), "after the clear: $line")
             assertEquals(Repost.Out, chain.postReplacement(), line)

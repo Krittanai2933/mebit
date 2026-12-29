@@ -4,11 +4,12 @@ import com.mebit.app.BiometricResult
 import com.mebit.app.data.UnlockResult
 
 /**
- * Pure. After a scan on the Enable step that came back Unavailable, whether onboarding goes on without a lock now (true) or
- * shows its line and waits for the link (false). The link goes on, as on a phone that cannot scan. So does a read-back that
- * just gave the wallet's copy up ([copyGivenUp]: the session held a copy before it and holds none after). The phone's lock is
- * fine then, the copy is what failed, and a second scan would turn on a lock the next launch cannot keep. The Wallet list's
- * notice says the key is not saved. A read-back that answered try later keeps the copy, so the step stays and the user taps again.
+ * Pure. After a scan on the Enable step that came back Unavailable, whether onboarding goes on now with no owner checked (true) or
+ * shows its line and waits for the link (false). App Lock is on after the step either way, so this only keeps a phone that cannot
+ * check its owner from being stuck in first setup. The link goes on, as on a phone that cannot scan. So does a read-back that just
+ * gave the wallet's copy up ([copyGivenUp]: the session held a copy before it and holds none after). The phone's lock is fine then,
+ * the copy is what failed, and a second scan would bring no copy back. The Wallet list's notice says the key is not saved. A
+ * read-back that answered try later keeps the copy, so the step stays and the user taps again.
  */
 internal fun goesOnWithoutLock(enable: Boolean, allowPasscode: Boolean, copyGivenUp: Boolean): Boolean =
     enable && (allowPasscode || copyGivenUp)
@@ -23,8 +24,8 @@ internal fun scanOpens(result: BiometricResult, enable: Boolean, allowPasscode: 
 
 /**
  * Pure. The App Lock Enable read-back's answer ([com.mebit.app.data.OnboardingSession.proveSavedCopy]) as the scan result the
- * screen already handles. Only a Verified copy turns the lock on. A copy that can never open is Unavailable, so the screen
- * offers to go on without a lock, as on a phone that cannot scan.
+ * screen already handles. Only a Verified copy counts as the owner's scan. A copy that can never open is Unavailable, so the screen
+ * lets the user go on, as on a phone that cannot scan.
  */
 internal fun readBackScan(result: UnlockResult): BiometricResult = when (result) {
     UnlockResult.Verified -> BiometricResult.Success

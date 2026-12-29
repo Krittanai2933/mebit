@@ -60,10 +60,7 @@ class ReplacementTest {
         assertEquals(listOf(SIGNED_TXID, BUMP.first), phone.posts)
         assertNull(phone.wallet.unconfirmedSend, "the wallet")
         assertNull(phone.guards.text, "the phone")
-        assertEquals(BUMP.first, phone.wallet.lastTxid)
-        assertEquals(20L * 141, phone.wallet.lastFeeSats)
-        assertEquals(100_000L, phone.wallet.lastAmountSats)
-        assertEquals(LATER, phone.wallet.lastSentAtSeconds)
+        assertEquals(foundBump, phone.wallet.lastSent)
         assertNull(phone.wallet.heldReplacement)
     }
 
@@ -82,7 +79,7 @@ class ReplacementTest {
             assertEquals(outcome, phone.wallet.postReplacementNow(), "$outcome")
             assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet, $outcome")
             assertEquals(BUMP_GUARD, phone.guard(), "the phone, $outcome")
-            assertEquals("", phone.wallet.lastTxid, "no payment recorded, $outcome")
+            assertNull(phone.wallet.lastSent, "no payment recorded, $outcome")
             assertFalse(phone.wallet.prepareNow(50_000, 8, PAYEE), "a new payment, $outcome")
             phone.answer = { HotSendResult(it) }
             assertEquals(Repost.Out, phone.wallet.repostNow(), "a retry, $outcome")
@@ -100,9 +97,10 @@ class ReplacementTest {
 
         val cleared = Guarded().firstPostUnknown()
         assertTrue(cleared.wallet.prepareReplacementNow(Replacement.FeeBump, 20))
-        assertTrue(cleared.wallet.clearUnconfirmedSend(FIRST))
+        assertEquals(ClearAnswer.Cleared, cleared.wallet.clearNow(FIRST))
+        val left = cleared.guards.text
         assertEquals(Repost.Failed, cleared.wallet.postReplacementNow(), "a bump of a guard the wallet no longer holds")
-        assertNull(cleared.guards.text, "nothing written")
+        assertEquals(left, cleared.guards.text, "nothing written")
 
         val another = UnconfirmedSend(OTHER_SIGNED_TXID, SENT_AT + 30, OTHER_SIGNED_HEX)
         val changes: List<Triple<String, (FakePlainFile) -> Unit, Unsettled?>> = listOf(
@@ -251,10 +249,7 @@ class ReplacementTest {
         assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet after the retry")
         assertEquals(CANCEL_GUARD, phone.guard(), "the phone after the retry")
         assertEquals(listOf(SIGNED_TXID, CANCEL.first, CANCEL.first), phone.posts)
-        assertEquals("", phone.wallet.lastTxid)
-        assertEquals(0L, phone.wallet.lastFeeSats)
-        assertEquals(0L, phone.wallet.lastAmountSats)
-        assertEquals(0L, phone.wallet.lastSentAtSeconds)
+        assertNull(phone.wallet.lastSent)
         assertFalse(phone.wallet.prepareNow(50_000, 8, PAYEE), "a new payment")
     }
 
@@ -404,7 +399,7 @@ class ReplacementTest {
     fun aSettleOfAnEarlierGuardLeavesTheNewerGuardEverywhere() {
         val phone = Guarded().firstPostUnknown()
         assertEquals(Repost.Unknown, phone.bump())
-        assertTrue(phone.wallet.clearUnconfirmedSend(FIRST), "nothing of the first payment is left to drop")
+        assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(FIRST), "nothing of the first payment is left to drop")
         assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend, "the wallet")
         assertEquals(BUMP_GUARD, phone.guard(), "the phone")
     }
@@ -513,7 +508,7 @@ class ReplacementTest {
         posting.awaitSoon()
         val b = Guarded(a.guards)
         assertEquals(CANCEL_GUARD, b.wallet.unconfirmedSend, "B took the cancel's guard")
-        assertFalse(b.wallet.clearUnconfirmedSend(CANCEL_GUARD), "B's clear while the cancel posts")
+        assertEquals(ClearAnswer.NotAsked, b.wallet.clearNow(CANCEL_GUARD), "B's clear while the cancel posts")
         release.complete(Unit)
         cancel.join()
         assertEquals(CANCEL_GUARD, a.guard())
@@ -549,8 +544,13 @@ class ReplacementTest {
     }
 
     /** What the form of [Guarded.firstPostUnknown] asked, and what a read that found one transaction of its chain names. */
-    private fun foundOf(txid: String, feeSats: Long = 1_128, cancelled: Boolean = false) =
-        PostedPayment(txid, formOf(PAYEE, 100_000).request, 100_000, feeSats, cancelled)
+    private fun foundOf(txid: String, feeSats: Long = 1_128, cancelled: Boolean = false, rateSatVb: Long? = 8, at: Long = FIRST.sinceSeconds) =
+        PostedPayment(txid, formOf(PAYEE, 100_000).request, 100_000, feeSats, cancelled, rateSatVb = rateSatVb, sinceSeconds = at)
+
+    /** The first payment, its bump, whose rate nobody knows, and its cancel, each with the time of its own post. */
+    private val foundFirst = foundOf(SIGNED_TXID)
+    private val foundBump = foundOf(BUMP.first, feeSats = 20L * 141, rateSatVb = null, at = LATER)
+    private val foundCancel = foundOf(CANCEL.first, cancelled = true, at = LATER)
 
     private fun Guarded.formStays(case: String) {
         assertEquals(formOf(PAYEE, 100_000).request, form.request, "the form, $case")
@@ -566,14 +566,12 @@ class ReplacementTest {
 
     @Test
     fun aReadNamesThePaymentOfAChainThatItFoundWithThatOnesOwnFigures() {
-        val original = foundOf(SIGNED_TXID)
-        val cancel = foundOf(CANCEL.first, cancelled = true)
         val block = 1_792_741_000uL
         val cases = listOf(
-            Triple("the first payment, bumped", Guarded().firstPostUnknown().apply { bump() }, HotTx(SIGNED_TXID, -101_128L, 0u, null) to original),
-            Triple("its bump", Guarded().firstPostUnknown().apply { bump() }, HotTx(BUMP.first, -102_820L, 0u, null) to foundOf(BUMP.first, feeSats = 20L * 141)),
-            Triple("its cancel, in a block", Guarded().firstPostUnknown().apply { cancel() }, HotTx(CANCEL.first, -2_200L, 1u, block) to cancel),
-            Triple("the first payment, in a block before its cancel", Guarded().firstPostUnknown().apply { cancel() }, HotTx(SIGNED_TXID, -101_128L, 1u, block) to original),
+            Triple("the first payment, bumped", Guarded().firstPostUnknown().apply { bump() }, HotTx(SIGNED_TXID, -101_128L, 0u, null) to foundFirst),
+            Triple("its bump", Guarded().firstPostUnknown().apply { bump() }, HotTx(BUMP.first, -102_820L, 0u, null) to foundBump),
+            Triple("its cancel, in a block", Guarded().firstPostUnknown().apply { cancel() }, HotTx(CANCEL.first, -2_200L, 1u, block) to foundCancel),
+            Triple("the first payment, in a block before its cancel", Guarded().firstPostUnknown().apply { cancel() }, HotTx(SIGNED_TXID, -101_128L, 1u, block) to foundFirst),
         )
         for ((case, phone, listed) in cases) {
             phone.formStays("$case, before the read")
@@ -588,16 +586,16 @@ class ReplacementTest {
     fun aChainWhoseGuardWasClearedLeavesTheFormOnceAReadListsOneOfIt() {
         val block = 1_792_741_000uL
         val cases = listOf(
-            Triple(Replacement.FeeBump, HotTx(SIGNED_TXID, -101_128L, 0u, null), foundOf(SIGNED_TXID)),
-            Triple(Replacement.FeeBump, HotTx(BUMP.first, -102_820L, 0u, null), foundOf(BUMP.first, feeSats = 20L * 141)),
-            Triple(Replacement.Cancel, HotTx(CANCEL.first, -2_200L, 1u, block), foundOf(CANCEL.first, cancelled = true)),
-            Triple(Replacement.Cancel, HotTx(SIGNED_TXID, -101_128L, 1u, block), foundOf(SIGNED_TXID)),
+            Triple(Replacement.FeeBump, HotTx(SIGNED_TXID, -101_128L, 0u, null), foundFirst),
+            Triple(Replacement.FeeBump, HotTx(BUMP.first, -102_820L, 0u, null), foundBump),
+            Triple(Replacement.Cancel, HotTx(CANCEL.first, -2_200L, 1u, block), foundCancel),
+            Triple(Replacement.Cancel, HotTx(SIGNED_TXID, -101_128L, 1u, block), foundFirst),
         )
         for (signed in listOf(false, true)) for ((kind, listed, found) in cases) {
             val case = "a $kind, ${listed.txid.take(6)} listed, signed again $signed"
             val phone = Guarded().firstPostUnknown()
             assertEquals(Repost.Unknown, if (kind == Replacement.FeeBump) phone.bump() else phone.cancel(), case)
-            assertTrue(phone.wallet.clearUnconfirmedSend(assertNotNull(phone.wallet.unconfirmedSend)), "$case: the clear")
+            assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(assertNotNull(phone.wallet.unconfirmedSend)), "$case: the clear")
             phone.formStays("$case, after the clear")
             if (signed) assertTrue(phone.wallet.prepareNow(100_000, 8, PAYEE), "$case: signed")
             phone.history = listOf(listed)
@@ -614,13 +612,13 @@ class ReplacementTest {
     fun aClearedCancelThatOnlyWaitsInTheMempoolIsNotSaidDone() {
         val phone = Guarded().firstPostUnknown()
         assertEquals(Repost.Unknown, phone.cancel())
-        assertTrue(phone.wallet.clearUnconfirmedSend(assertNotNull(phone.wallet.unconfirmedSend)))
+        assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(assertNotNull(phone.wallet.unconfirmedSend)))
         phone.history = listOf(HotTx(CANCEL.first, -2_200L, 0u, null))
         phone.wallet.refreshNow()
         assertFalse(phone.form.found?.cancelled == true)
         phone.history = listOf(HotTx(CANCEL.first, -2_200L, 1u, 1_792_741_000uL))
         phone.wallet.refreshNow()
-        phone.lostTheFormTo(foundOf(CANCEL.first, cancelled = true), "in a block")
+        phone.lostTheFormTo(foundCancel, "in a block")
     }
 
     @Test
@@ -644,10 +642,10 @@ class ReplacementTest {
             Repost.Out to { txid -> HotSendResult(txid) },
         )
         for ((outcome, answer) in answers) for ((kind, listed) in listOf(
-            Replacement.FeeBump to foundOf(SIGNED_TXID),
-            Replacement.FeeBump to foundOf(BUMP.first, feeSats = 20L * 141),
-            Replacement.Cancel to foundOf(SIGNED_TXID),
-            Replacement.Cancel to foundOf(CANCEL.first, cancelled = true),
+            Replacement.FeeBump to foundFirst,
+            Replacement.FeeBump to foundBump,
+            Replacement.Cancel to foundFirst,
+            Replacement.Cancel to foundCancel,
         )) {
             val case = "a $kind answered $outcome, and ${listed.txid.take(6)} found"
             val phone = Guarded().firstPostUnknown()
@@ -675,7 +673,7 @@ class ReplacementTest {
         assertEquals(BUMP_GUARD, phone.wallet.unconfirmedSend)
         phone.formStays("while the bump's guard holds")
         phone.wallet.refreshNow()
-        phone.lostTheFormTo(foundOf(SIGNED_TXID), "the next read")
+        phone.lostTheFormTo(foundFirst, "the next read")
     }
 
     // The bump was cleared, and the core signed the payment again from the same coins, so into the same bytes. Their post says sent. Another node may
@@ -685,7 +683,7 @@ class ReplacementTest {
         for (listed in listOf(SIGNED_TXID, BUMP.first)) {
             val phone = Guarded().firstPostUnknown()
             assertEquals(Repost.Unknown, phone.bump(), listed)
-            assertTrue(phone.wallet.clearUnconfirmedSend(assertNotNull(phone.wallet.unconfirmedSend)), listed)
+            assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(assertNotNull(phone.wallet.unconfirmedSend)), listed)
             phone.signed = 0
             phone.answer = { HotSendResult(it) }
             assertTrue(phone.wallet.prepareNow(100_000, 8, PAYEE), listed)
@@ -726,7 +724,7 @@ class ReplacementTest {
     @Test
     fun aReplacementThatAnotherOneCameBeforeIsNotReadAsFound() {
         val payments = PendingPayments(FakePlainFile())
-        assertEquals(Claim.Written, payments.claim(OWN_LINE, FIRST, PostedSend(foundOf(SIGNED_TXID), formOf(PAYEE, 100_000)) { _, _ -> }))
+        assertEquals(Claim.Written, payments.claim(OWN_LINE, FIRST, PostedSend(foundFirst, formOf(PAYEE, 100_000)) { _, _ -> }))
         assertEquals(Swap.Written, payments.swap(OWN_LINE, FIRST, BUMP_GUARD))
         assertTrue(payments.letGo(OWN_LINE, FIRST, SIGNED_TXID))
         assertEquals(BUMP_GUARD, assertIs<Swap.Changed>(payments.swap(OWN_LINE, FIRST, CANCEL_GUARD)).now)
@@ -738,7 +736,7 @@ class ReplacementTest {
     fun aReplacementTooLateForAFoundPaymentIsLeftToSayWithThatOnesTxid() {
         val payments = PendingPayments(FakePlainFile())
         val form = formOf(PAYEE, 100_000)
-        assertEquals(Claim.Written, payments.claim(OWN_LINE, FIRST, PostedSend(foundOf(SIGNED_TXID), form) { _, _ -> }))
+        assertEquals(Claim.Written, payments.claim(OWN_LINE, FIRST, PostedSend(foundFirst, form) { _, _ -> }))
         form.destination = OTHER_PAYEE
         assertTrue(payments.letGo(OWN_LINE, FIRST, SIGNED_TXID))
         assertNull(assertIs<Swap.Changed>(payments.swap(OWN_LINE, FIRST, BUMP_GUARD)).now)
@@ -776,7 +774,7 @@ class ReplacementTest {
             other.history = listOf(HotTx(SIGNED_TXID, -101_128L, 0u, null))
             other.wallet.refreshNow()
             assertEquals(Repost.Found, phone.wallet.postReplacementNow(), "$kind")
-            phone.lostTheFormTo(foundOf(SIGNED_TXID), "$kind")
+            phone.lostTheFormTo(foundFirst, "$kind")
             assertEquals(listOf(SIGNED_TXID), phone.posts, "$kind")
         }
     }
@@ -873,6 +871,7 @@ private class Guarded(val guards: FakePlainFile = FakePlainFile(), kept: Pending
                 answer(txid)
             },
             lastReceive = { _, _ -> "tb1qoffline" },
+            findTx = KNOWS_NOTHING,
         ),
         nowSeconds = { clock },
         prepareAtRate = { _, _, _, _, _, amount, _ ->

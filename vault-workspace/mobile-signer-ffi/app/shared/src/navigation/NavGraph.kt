@@ -62,6 +62,7 @@ import com.mebit.app.data.nameSaveLine
 import com.mebit.app.data.KeyRemoval
 import com.mebit.app.data.KeyringStore
 import com.mebit.app.data.PhoneKeyLink
+import com.mebit.app.data.PostedPayment
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SingleSigAdd
 import com.mebit.app.data.SingleSigRemoval
@@ -222,8 +223,9 @@ private val ImplementedRoutes = MovieRoute.entries.toSet()
  * One screen on the Back stack and the active phone-key slot. A key switch is a push of a Stop with another place, and Back undoes it.
  * [hardware] is the id of the Jade or Safe 7 wallet a hardware screen shows ([MovieRoute.hardware]), null on every other screen.
  * [singleSig] is the id of the phone single-sig wallet a single-sig screen shows ([MovieRoute.singleSig]), null on every other screen.
+ * [sent] is the payment a one-key wallet's slip was opened for ([stackAfterSent]), null on every other screen and on a slip the debug catalog opens.
  */
-data class Stop(val route: MovieRoute, val place: Place, val hardware: String? = null, val singleSig: String? = null)
+data class Stop(val route: MovieRoute, val place: Place, val hardware: String? = null, val singleSig: String? = null, val sent: PostedPayment? = null)
 
 /**
  * [WalletGate] passes the wallets, the Stop a saved wallet opens at, Welcome's [startNotice], the book and the Safe 7 [pairings].
@@ -300,10 +302,9 @@ internal fun MebitNavHost(
     var unsupportedModel by remember { mutableStateOf<String?>(null) }
     // The row a tap opened, whole, so the detail draws at once. The catalog opens the demo row until a tap.
     var openedTx by remember { mutableStateOf(DEMO_TX) }
-    val appLockEnabled = wallets.appLockInForce(vaults)
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { appLock.onBackground() }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { appLock.onForeground(appLockEnabled) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { appLock.onForeground(wallets.appLockInForce(vaults)) }
 
     LaunchedEffect(current) {
         addLine = null
@@ -635,7 +636,7 @@ internal fun MebitNavHost(
     val shownSingleSig = if (current.singleSig == null) singleSigs.all.firstOrNull() else singleSigs.find(current.singleSig)
 
     // Posting a guarded payment's bytes again asks the owner as signing does, so a stranger cannot push out a payment the owner gave up on.
-    val confirmRepost: suspend () -> Boolean = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการส่งรายการเดิมอีกครั้ง") }
+    val confirmRepost: suspend () -> Boolean = { appLock.confirm(biometrics, "ยืนยันการส่งรายการเดิมอีกครั้ง") }
 
     // A fee bump or a cancel signs a new transaction, so it asks the owner as signing does, with its own reason.
     val confirmReplacement: suspend (Replacement) -> Boolean = { kind ->
@@ -643,7 +644,7 @@ internal fun MebitNavHost(
             Replacement.FeeBump -> "ยืนยันการเพิ่มค่าธรรมเนียมแล้วส่งใหม่"
             Replacement.Cancel -> "ยืนยันการยกเลิกรายการ"
         }
-        appLock.confirm(biometrics, appLockEnabled, reason)
+        appLock.confirm(biometrics, reason)
     }
 
     val onBack: (() -> Unit)? = if (backStack.size > 1) ({ goBack() }) else null
@@ -739,11 +740,13 @@ internal fun MebitNavHost(
                         session = session,
                         biometrics = biometrics,
                         mode = LockMode.Enable,
-                        onDone = { finishAdd(endSetup(session)) },
+                        // On, whether or not the phone could check its owner now. In the book it also marks first setup as past App Lock
+                        // (Wallets.appLockAnswered).
+                        onDone = {
+                            vaults.edit { it.copy(appLock = true) }
+                            finishAdd(endSetup(session))
+                        },
                         onOpenCatalog = openCatalog,
-                        // Either answer goes into the book, where it marks first setup as past App Lock (Wallets.appLockAnswered).
-                        // Off is written only over a book this run could read, so it never replaces an on it has not seen.
-                        onAnswer = { lockOn -> if (lockOn) vaults.edit { it.copy(appLock = true) } else vaults.editSaved { it.copy(appLock = false) } },
                     )
                     MovieRoute.AddKey -> AddKeyScreen(
                         line = addLine,
@@ -1224,21 +1227,20 @@ internal fun MebitNavHost(
                     MovieRoute.S5ReviewSign -> shownSingleSig?.let { w ->
                         S5ReviewSignScreen(
                             wallet = singleSigs.chain(w),
-                            appLockEnabled = appLockEnabled,
                             draft = singleSigs.sendDraft(w),
                             quotes = quotes,
-                            confirm = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการเซ็นส่งเงิน") },
+                            confirm = { appLock.confirm(biometrics, "ยืนยันการเซ็นส่งเงิน") },
                             confirmRepost = confirmRepost,
                             confirmReplacement = confirmReplacement,
-                            onSigned = { land(stackAfterSent(backStack, MovieRoute.S6SentSlip)) },
+                            onSigned = { land(stackAfterSent(backStack, MovieRoute.S6SentSlip, it)) },
                             onBack = onBack,
                             onOpenCatalog = openCatalog,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
+                    // A slip shows the payment it was opened for. Only the debug catalog opens one with none, which shows the wallet's last.
                     MovieRoute.S6Sent -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "default",
@@ -1251,8 +1253,7 @@ internal fun MebitNavHost(
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S6SentSlip -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "slip",
@@ -1265,8 +1266,7 @@ internal fun MebitNavHost(
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S6SentBlock -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "block",
@@ -1279,8 +1279,7 @@ internal fun MebitNavHost(
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.S6SentPoster -> shownSingleSig?.let { w ->
                         S6SentScreen(
-                            wallet = singleSigs.chain(w),
-                            draft = singleSigs.sendDraft(w),
+                            sent = current.sent ?: singleSigs.chain(w).lastSent,
                             quotes = quotes,
                             walletName = w.name,
                             variant = "poster",
@@ -1336,7 +1335,7 @@ internal fun MebitNavHost(
                         send = vaultSend,
                         signer = phoneSigner,
                         keyring = keyring.keys,
-                        confirmSign = { appLock.confirm(biometrics, appLockEnabled, "ยืนยันการเซ็นส่งเงิน") },
+                        confirmSign = { appLock.confirm(biometrics, "ยืนยันการเซ็นส่งเงิน") },
                         sample = phoneSample,
                         onContinue = { goBack() },
                         onBack = onBack,
@@ -1347,6 +1346,7 @@ internal fun MebitNavHost(
                         // The balance the list or the detail last read, so the review asks the chain nothing.
                         balanceSats = vaultSend?.vault?.let(wallets::vaultSats),
                         quotes = quotes,
+                        confirmRepost = confirmRepost,
                         onSent = {
                             vaultSend?.vault?.let { sent ->
                                 wallets.forgetVaultRead(sent)
@@ -1453,22 +1453,15 @@ internal fun MebitNavHost(
                             pairingKept = remember(w) { hardware.link.keeps(w.fingerprint) },
                             draft = hardware.sendDraft(w),
                             confirmRepost = confirmRepost,
-                            onSent = { land(stackAfterSent(backStack, MovieRoute.HardwareSent)) },
+                            onSent = { land(stackAfterSent(backStack, MovieRoute.HardwareSent, it)) },
                             onBack = onBack?.let { { land(stackBehindSign(backStack, drafted = hardware.sendDraft(w).destination.isNotEmpty())) } },
                             onOpenCatalog = openCatalog,
                         )
                     } ?: NoWallet(current.route, onBack, openCatalog)
                     MovieRoute.HardwareSent -> shownHardware?.let { w ->
-                        val chain = hardware.chain(w)
-                        val draft = hardware.sendDraft(w)
                         SentSlip(
                             tag = "screen_hw/sent",
-                            txid = chain.lastTxid,
-                            sentAtSeconds = chain.lastSentAtSeconds,
-                            amountSats = chain.lastAmountSats,
-                            feeSats = chain.lastFeeSats,
-                            rateSatVb = draft.shown.rateSatVb,
-                            destination = draft.shown.destination,
+                            sent = current.sent ?: hardware.chain(w).lastSent,
                             walletName = w.name,
                             node = nodeSettings.current,
                             network = w.network,
@@ -1602,8 +1595,8 @@ internal fun MebitNavHost(
     }
 
     if (appLock.locked) {
-        // Composed after the screens, so this SystemBack wins over their arrows' and Back sends the app to the background: the lock
-        // stays and no screen under it pops.
+        // The lock covers the screens, so their own SystemBack is off and Back sends the app to the background: the lock stays and no
+        // screen under it pops.
         SystemBack(rememberLeaveApp())
         Box(
             modifier = Modifier

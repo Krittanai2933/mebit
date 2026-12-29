@@ -177,7 +177,7 @@ class ForgetKeepsOldGuardTest {
             val guard = wallet.unconfirmedSend ?: return@buildList
             assertTrue(size < 5, "the clears end, $story")
             add((guard as? UnconfirmedSend)?.txid)
-            assertTrue(wallet.clearUnconfirmedSend(guard), story)
+            assertEquals(ClearAnswer.Cleared, wallet.clearNow(guard), story)
         }
     }
 
@@ -261,12 +261,12 @@ class ForgetKeepsOldGuardTest {
             run.wordsBack()
             between(1)
             assertEquals(DamagedGuard, asks().unconfirmedSend, story)
-            assertTrue(asks().clearUnconfirmedSend(DamagedGuard), story)
+            assertEquals(ClearAnswer.Cleared, asks().clearNow(DamagedGuard), story)
             between(2)
             run.assertNothingGoes(story)
             val older = assertIs<UnconfirmedSend>(asks().unconfirmedSend, story)
             assertEquals(SIGNED_TXID, older.txid, story)
-            assertTrue(asks().clearUnconfirmedSend(older), story)
+            assertEquals(ClearAnswer.Cleared, asks().clearNow(older), story)
             between(3)
             assertNull(asks().unconfirmedSend, "no third question, $story")
             between(4)
@@ -285,7 +285,7 @@ class ForgetKeepsOldGuardTest {
             suspend fun asks(): GuardExits = if (jadeAsks) run.jadeChain() else run.phoneChain()
             assertTrue(run.erase(way), story)
             run.wordsBack()
-            assertTrue(asks().clearUnconfirmedSend(DamagedGuard), story)
+            assertEquals(ClearAnswer.Cleared, asks().clearNow(DamagedGuard), story)
             run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 0u, null))
             assertNull(asks().unconfirmedSend, story)
             run.launch()
@@ -300,9 +300,9 @@ class ForgetKeepsOldGuardTest {
             assertTrue(run.erase(way), story)
             run.wordsBack()
             val late = run.phoneChain()
-            assertTrue(run.phoneChain().clearUnconfirmedSend(DamagedGuard), story)
+            assertEquals(ClearAnswer.Cleared, run.phoneChain().clearNow(DamagedGuard), story)
             val text = run.phone.guards.text
-            repeat(3) { assertTrue(late.clearUnconfirmedSend(DamagedGuard), story) }
+            repeat(3) { assertEquals(ClearAnswer.Cleared, late.clearNow(DamagedGuard), story) }
             assertEquals(text, run.phone.guards.text, "a repeat changes nothing, $story")
             assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(late.unconfirmedSend, story).txid, story)
             run.assertNothingGoes(story)
@@ -311,7 +311,7 @@ class ForgetKeepsOldGuardTest {
             run.app.next = SIGNED_TXID to SIGNED_HEX
             run.app.post = { throw MobileSignerException.BroadcastUnknown("timeout") }
             assertFalse(run.app.pay(run.app.singleSigs.all.single { it.fingerprint == fp }), story)
-            assertTrue(late.clearUnconfirmedSend(DamagedGuard), story)
+            assertEquals(ClearAnswer.Cleared, late.clearNow(DamagedGuard), story)
             assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(run.phoneChain().unconfirmedSend, "the wallet's own payment after it, $story").txid, story)
             assertEquals(DamagedGuard, run.jadeChain().unconfirmedSend, story)
             assertEquals(DamagedGuard, run.phoneChain(otherFp).unconfirmedSend, story)
@@ -328,7 +328,7 @@ class ForgetKeepsOldGuardTest {
             val wallet = run.phoneChain()
             val writes = run.phone.guards.writes
             run.phone.guards.onRead = { run.phone.guards.failWrite = run.phone.guards.writes > writes }
-            assertFalse(wallet.clearUnconfirmedSend(DamagedGuard), "it could not finish, $story")
+            assertEquals(ClearAnswer.NotSaved, wallet.clearNow(DamagedGuard), "it could not finish, $story")
             assertEquals(writes + 2, run.phone.guards.writes, story)
             run.phone.guards.onRead = {}
             run.phone.guards.failWrite = false
@@ -351,7 +351,7 @@ class ForgetKeepsOldGuardTest {
             run.wordsBack()
             run.assertNothingGoes(story)
             for (wallet in listOf(run.phoneChain(), run.jadeChain())) {
-                if (wallet.unconfirmedSend == DamagedGuard) assertTrue(wallet.clearUnconfirmedSend(DamagedGuard), story)
+                if (wallet.unconfirmedSend == DamagedGuard) assertEquals(ClearAnswer.Cleared, wallet.clearNow(DamagedGuard), story)
                 val held = assertIs<UnconfirmedSend>(wallet.unconfirmedSend, story)
                 assertEquals(OTHER_SIGNED_TXID to listOf(SIGNED_TXID), held.txid to held.replaces, story)
                 assertEquals("cancel" in file.name, held.holdsCancel, story)
@@ -424,7 +424,7 @@ class ForgetKeepsOldGuardTest {
             run.wordsBack()
             for (wallet in listOf<GuardExits>(run.phoneChain(), run.jadeChain())) {
                 assertEquals(DamagedGuard, wallet.unconfirmedSend, story)
-                assertTrue(wallet.clearUnconfirmedSend(DamagedGuard), story)
+                assertEquals(ClearAnswer.Cleared, wallet.clearNow(DamagedGuard), story)
                 assertEquals(SIGNED_TXID, assertIs<UnconfirmedSend>(wallet.unconfirmedSend, story).txid, story)
             }
             run.assertNothingGoes(story)
@@ -438,7 +438,7 @@ class ForgetKeepsOldGuardTest {
         eachWay(damagedFiles.filter { it.named } + filesThatTakeIt.first()) { story, way, _, run ->
             assertTrue(run.erase(way), story)
             run.wordsBack()
-            if (run.phoneChain().unconfirmedSend == DamagedGuard) assertTrue(run.phoneChain().clearUnconfirmedSend(DamagedGuard), story)
+            if (run.phoneChain().unconfirmedSend == DamagedGuard) assertEquals(ClearAnswer.Cleared, run.phoneChain().clearNow(DamagedGuard), story)
             run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 0u, null))
             assertTrue(run.phoneChain().unconfirmedSend !is UnconfirmedSend, "the history lists it, $story")
             run.app.history = emptyList()

@@ -43,8 +43,8 @@ import kotlin.test.fail
  */
 class FirstSetupAppLockTest {
     @Test
-    fun aCreateKilledOnKeyCreatedOpensAppLockUntilItIsAnsweredThenTheWalletList(): Unit = runBlocking {
-        for (on in listOf(true, false)) {
+    fun aCreateKilledOnKeyCreatedOpensAppLockUntilItIsPassedThenTheWalletList(): Unit = runBlocking {
+        for (verified in listOf(true, false)) {
             val phone = Phone()
             phone.launch().run {
                 assertEquals(MovieRoute.Welcome, start())
@@ -52,37 +52,42 @@ class FirstSetupAppLockTest {
                 assertEquals(SaveState.Saved, session.saved, "the key is saved before Key Created shows")
             }
             // Killed on Key Created, and killed again on the App Lock that launch opened.
-            repeat(2) { assertEquals(MovieRoute.AppLock, phone.launch().start(), "App Lock $on, launch ${it + 2}") }
+            repeat(2) {
+                val killed = phone.launch()
+                assertEquals(MovieRoute.AppLock, killed.start(), "verified $verified, launch ${it + 2}")
+                assertFalse(killed.appLocked, "not in force before the step, launch ${it + 2}")
+            }
             phone.launch().run {
                 assertEquals(MovieRoute.AppLock, start())
-                assertTrue(answerAppLock(on), "the answer $on is saved")
+                assertTrue(passAppLockStep(verified), "verified $verified: the answer is saved")
+                assertTrue(appLocked, "verified $verified: in force at once")
             }
             repeat(2) {
                 val later = phone.launch()
-                assertEquals(MovieRoute.VaultList, later.start(), "App Lock answered $on, launch ${it + 1} after")
-                assertEquals(on, later.appLocked, "App Lock is what the user answered, launch ${it + 1} after")
+                assertEquals(MovieRoute.VaultList, later.start(), "verified $verified, launch ${it + 1} after")
+                assertTrue(later.appLocked, "verified $verified: in force, launch ${it + 1} after")
             }
         }
     }
 
     @Test
-    fun anImportKilledBeforeAppLockOpensAppLockUntilItIsAnsweredThenTheWalletList(): Unit = runBlocking {
-        for (on in listOf(true, false)) {
+    fun anImportKilledBeforeAppLockOpensAppLockUntilItIsPassedThenTheWalletList(): Unit = runBlocking {
+        for (verified in listOf(true, false)) {
             val phone = Phone()
             phone.launch().run {
                 assertEquals(MovieRoute.Welcome, start())
                 session.restoreFromWords(PUBLIC_WORDS_24) // Import Seed's button, after which App Lock shows
                 assertEquals(SaveState.Saved, session.saved)
             }
-            repeat(2) { assertEquals(MovieRoute.AppLock, phone.launch().start(), "App Lock $on, launch ${it + 2}") }
+            repeat(2) { assertEquals(MovieRoute.AppLock, phone.launch().start(), "verified $verified, launch ${it + 2}") }
             phone.launch().run {
                 start()
-                assertTrue(answerAppLock(on))
+                assertTrue(passAppLockStep(verified))
             }
             repeat(2) {
                 val later = phone.launch()
-                assertEquals(MovieRoute.VaultList, later.start(), "App Lock answered $on, launch ${it + 1} after")
-                assertEquals(on, later.appLocked)
+                assertEquals(MovieRoute.VaultList, later.start(), "verified $verified, launch ${it + 1} after")
+                assertTrue(later.appLocked, "verified $verified, launch ${it + 1} after")
             }
         }
     }
@@ -109,14 +114,14 @@ class FirstSetupAppLockTest {
     }
 
     @Test
-    fun appLockAnsweredOnOpensTheWalletListEvenWhenTheBookCouldNotTakeIt(): Unit = runBlocking {
+    fun aStepAVerifiedOwnerPassedOpensTheWalletListEvenWhenTheBookCouldNotTakeIt(): Unit = runBlocking {
         for (bookFails in listOf(false, true)) {
             val phone = Phone()
             phone.launch().run {
                 start()
                 session.restoreFromWords(PUBLIC_WORDS_24)
                 phone.storage.failWrite = bookFails
-                answerAppLock(on = true)
+                passAppLockStep(verified = true)
                 phone.storage.failWrite = false
             }
             assertEquals(bookFails, phone.storage.text.isEmpty(), "the book was written: ${!bookFails}")
@@ -130,36 +135,53 @@ class FirstSetupAppLockTest {
     }
 
     @Test
-    fun appLockAnsweredOffIsSavedInTheBookAndOpensTheWalletList(): Unit = runBlocking {
+    fun aStepPassedWithNoVerifiedOwnerIsOnInTheBookAloneAndOpensTheWalletList(): Unit = runBlocking {
         val phone = Phone()
         phone.launch().run {
             start()
             session.generateThisDevice()
-            assertTrue(answerAppLock(on = false))
+            assertTrue(passAppLockStep(verified = false))
         }
-        assertFalse(phone.recordSaysAppLock(), "off writes no flag into the key's record")
-        assertNotEquals("", phone.storage.text, "off is in the book")
+        assertFalse(phone.recordSaysAppLock(), "nobody verified, so the key's record holds no flag")
         repeat(3) {
             val later = phone.launch()
             assertEquals(MovieRoute.VaultList, later.start(), "launch ${it + 1} after")
-            assertFalse(later.appLocked, "launch ${it + 1} after")
-            assertEquals(false, later.book.current.appLock, "launch ${it + 1} after")
+            assertTrue(later.appLocked, "launch ${it + 1} after")
+            assertEquals(true, later.book.current.appLock, "launch ${it + 1} after")
         }
     }
 
     @Test
-    fun appLockAnsweredOffThatTheBookCouldNotSaveOpensAppLockAgainNextLaunch(): Unit = runBlocking {
+    fun anOffThatAnEarlierBuildStoredOpensTheWalletListWithAppLockInForce(): Unit = runBlocking {
+        val phone = Phone()
+        phone.launch().run {
+            start()
+            session.generateThisDevice()
+            assertTrue(storeTheOldOff())
+        }
+        assertFalse(phone.recordSaysAppLock(), "that build wrote no flag into the key's record")
+        repeat(3) {
+            val later = phone.launch()
+            assertEquals(MovieRoute.VaultList, later.start(), "launch ${it + 1} after")
+            assertTrue(later.appLocked, "launch ${it + 1} after")
+            assertEquals(false, later.book.current.appLock, "the old answer is read as it is, launch ${it + 1} after")
+        }
+    }
+
+    @Test
+    fun aStepWithNoVerifiedOwnerThatTheBookCouldNotSaveOpensAppLockAgainNextLaunch(): Unit = runBlocking {
         val phone = Phone()
         phone.launch().run {
             start()
             session.restoreFromWords(PUBLIC_WORDS_24)
             phone.storage.failWrite = true
-            assertFalse(answerAppLock(on = false), "the off answer is not saved")
+            assertFalse(passAppLockStep(verified = false), "the answer is not saved")
+            assertTrue(appLocked, "and yet it is in force in the running app")
             phone.storage.failWrite = false
         }
         val next = phone.launch()
         assertEquals(MovieRoute.AppLock, next.start(), "the answer was lost, so App Lock asks again")
-        assertTrue(next.answerAppLock(on = false))
+        assertTrue(next.passAppLockStep(verified = false))
         assertEquals(MovieRoute.VaultList, phone.launch().start(), "answered the second time")
     }
 
@@ -193,8 +215,8 @@ class FirstSetupAppLockTest {
 
     // Naming the key on Key Created saves the book before App Lock shows, so a saved book is no answer. Import Seed offers no name, but the rule is the same.
     @Test
-    fun aNamedKeyKilledBeforeAppLockOpensAppLockUntilItIsAnsweredAndKeepsItsName(): Unit = runBlocking {
-        for ((case, setUp) in listOf<Pair<String, Launch.() -> Unit>>("created" to { createKey() }, "imported" to { importKey() })) for (on in listOf(true, false)) {
+    fun aNamedKeyKilledBeforeAppLockOpensAppLockUntilItIsPassedAndKeepsItsName(): Unit = runBlocking {
+        for ((case, setUp) in listOf<Pair<String, Launch.() -> Unit>>("created" to { createKey() }, "imported" to { importKey() })) for (verified in listOf(true, false)) {
             val phone = Phone()
             phone.launch().run {
                 assertEquals(MovieRoute.Welcome, start())
@@ -204,17 +226,18 @@ class FirstSetupAppLockTest {
             assertNotEquals("", phone.storage.text, "$case: the name saved a book")
             repeat(3) {
                 val killed = phone.launch()
-                assertEquals(MovieRoute.AppLock, killed.start(), "$case, App Lock $on, launch ${it + 2}")
+                assertEquals(MovieRoute.AppLock, killed.start(), "$case, verified $verified, launch ${it + 2}")
+                assertFalse(killed.appLocked, "$case: a name in the book is no answer, launch ${it + 2}")
                 assertEquals("กุญแจแม่", killed.keyName, "$case, launch ${it + 2}")
             }
             phone.launch().run {
                 start()
-                assertTrue(answerAppLock(on), "$case: the answer $on is saved")
+                assertTrue(passAppLockStep(verified), "$case, verified $verified: the answer is saved")
             }
             repeat(3) {
                 val later = phone.launch()
-                assertEquals(MovieRoute.VaultList, later.start(), "$case, answered $on, launch ${it + 1} after")
-                assertEquals(on, later.appLocked, "$case: App Lock is what the user answered, launch ${it + 1} after")
+                assertEquals(MovieRoute.VaultList, later.start(), "$case, verified $verified, launch ${it + 1} after")
+                assertTrue(later.appLocked, "$case, verified $verified, launch ${it + 1} after")
                 assertEquals("กุญแจแม่", later.keyName, "$case, launch ${it + 1} after")
             }
         }
@@ -222,9 +245,9 @@ class FirstSetupAppLockTest {
 
     // A passphrase on Backup Words makes another key, so the book the name saved is still owned by the key before it.
     @Test
-    fun aNamedKeyThatThenTookAPassphraseOpensAppLockUntilItIsAnswered(): Unit = runBlocking {
-        for (on in listOf(true, false)) for (answeredInSetup in listOf(true, false)) {
-            val case = "App Lock $on, answered in setup: $answeredInSetup"
+    fun aNamedKeyThatThenTookAPassphraseOpensAppLockUntilItIsPassed(): Unit = runBlocking {
+        for (verified in listOf(true, false)) for (passedInSetup in listOf(true, false)) {
+            val case = "verified $verified, passed in setup: $passedInSetup"
             val phone = Phone()
             phone.launch().run {
                 start()
@@ -234,19 +257,19 @@ class FirstSetupAppLockTest {
                 session.changeNewKeyPassphrase("a test passphrase")
                 assertEquals(SaveState.Saved, session.saved, case)
                 assertNotEquals(named, session.fingerprint, "the passphrase makes another key, or this proves nothing")
-                if (answeredInSetup) assertTrue(answerAppLock(on), case)
+                if (passedInSetup) assertTrue(passAppLockStep(verified), case)
             }
-            if (!answeredInSetup) {
+            if (!passedInSetup) {
                 repeat(2) { assertEquals(MovieRoute.AppLock, phone.launch().start(), "$case, launch ${it + 2}") }
                 phone.launch().run {
                     start()
-                    assertTrue(answerAppLock(on), case)
+                    assertTrue(passAppLockStep(verified), case)
                 }
             }
             repeat(2) {
                 val later = phone.launch()
                 assertEquals(MovieRoute.VaultList, later.start(), "$case, launch ${it + 1} after")
-                assertEquals(on, later.appLocked, "$case, launch ${it + 1} after")
+                assertTrue(later.appLocked, "$case, launch ${it + 1} after")
                 assertEquals("กุญแจแม่", later.keyName, "$case, launch ${it + 1} after")
             }
         }
@@ -254,48 +277,56 @@ class FirstSetupAppLockTest {
 
     // Set up with a Jade first, the phone has no key and no App Lock step. The phone key added later takes a free name, which saves the book by itself.
     @Test
-    fun aPhoneKeyAddedAfterAHardwareKeyOpensAppLockAtTheNextLaunchUntilItIsAnswered(): Unit = runBlocking {
-        for (on in listOf(true, false)) {
+    fun aPhoneKeyAddedAfterAHardwareKeyOpensAppLockAtTheNextLaunchUntilItIsPassedAndIsInForceThroughout(): Unit = runBlocking {
+        for (verified in listOf(true, false)) {
             val phone = Phone()
             phone.launch().run {
                 assertEquals(MovieRoute.Welcome, start())
                 book.edit { it.copy(keys = listOf(SavedKey("key_1_aaaa0001", "มือถือของฉัน", "aaaa0001", "tpub-jade", "m/48'/1'/0'/2'", KeySourceLabel.Jade, verified = true))) }
             }
-            assertEquals(MovieRoute.VaultList, phone.launch().start(), "no phone key, so nothing of first setup is left to finish")
+            phone.launch().run {
+                assertEquals(MovieRoute.VaultList, start(), "no phone key, so nothing of first setup is left to finish")
+                assertTrue(appLocked, "only a Jade's key, and in force")
+            }
             phone.launch().run {
                 start()
                 createKey()
                 assertEquals("มือถือ 11", keyName, "the Jade has the automatic name, so the phone key was given a free one")
             }
-            repeat(2) { assertEquals(MovieRoute.AppLock, phone.launch().start(), "App Lock $on, launch ${it + 1} with the key") }
+            repeat(2) {
+                val later = phone.launch()
+                assertEquals(MovieRoute.AppLock, later.start(), "verified $verified, launch ${it + 1} with the key")
+                assertTrue(later.appLocked, "the Jade's key is on the phone, launch ${it + 1} with the key")
+            }
             phone.launch().run {
                 start()
-                assertTrue(answerAppLock(on))
+                assertTrue(passAppLockStep(verified))
             }
             repeat(2) {
                 val later = phone.launch()
-                assertEquals(MovieRoute.VaultList, later.start(), "answered $on, launch ${it + 1} after")
-                assertEquals(on, later.appLocked, "launch ${it + 1} after")
+                assertEquals(MovieRoute.VaultList, later.start(), "verified $verified, launch ${it + 1} after")
+                assertTrue(later.appLocked, "launch ${it + 1} after")
             }
         }
     }
 
     @Test
-    fun anAnswerTheBookCouldNotTakeAfterTheNameWasSavedIsAskedAgainOnlyWhenItWasOff(): Unit = runBlocking {
-        for (on in listOf(true, false)) {
+    fun anAnswerTheBookCouldNotTakeAfterTheNameWasSavedIsAskedAgainOnlyWhenNobodyVerified(): Unit = runBlocking {
+        for (verified in listOf(true, false)) {
             val phone = Phone()
             phone.launch().run {
                 start()
                 createKey()
                 nameKey("กุญแจแม่")
                 phone.storage.failWrite = true // and still in the launches below
-                answerAppLock(on)
+                passAppLockStep(verified)
+                assertTrue(appLocked, "verified $verified: in force in this run either way")
             }
-            assertEquals(on, phone.recordSaysAppLock(), "on is in the key's record, off is nowhere")
+            assertEquals(verified, phone.recordSaysAppLock(), "a verified owner is in the key's record, no other answer is anywhere")
             repeat(2) {
                 val later = phone.launch()
-                assertEquals(if (on) MovieRoute.VaultList else MovieRoute.AppLock, later.start(), "answered $on, launch ${it + 2}")
-                assertEquals(on, later.appLocked, "answered $on, launch ${it + 2}")
+                assertEquals(if (verified) MovieRoute.VaultList else MovieRoute.AppLock, later.start(), "verified $verified, launch ${it + 2}")
+                assertEquals(verified, later.appLocked, "verified $verified, launch ${it + 2}: not over the step that asks again")
                 assertEquals("กุญแจแม่", later.keyName)
             }
         }
@@ -316,7 +347,11 @@ class FirstSetupAppLockTest {
                 start()
                 createKey()
                 nameKey("กุญแจแม่")
-                answer?.let { assertTrue(answerAppLock(it)) }
+                when (answer) {
+                    true -> assertTrue(passAppLockStep(verified = true))
+                    false -> assertTrue(storeTheOldOff())
+                    null -> Unit
+                }
             }
             val saved = phone.storage.text
             val deletes = phone.storage.deletes // Welcome's own, before the key was made
@@ -336,7 +371,7 @@ class FirstSetupAppLockTest {
             phone.storage.text = saved
             val run = phone.launch()
             assertEquals(if (answer == null) MovieRoute.AppLock else MovieRoute.VaultList, run.start(), "$case, answered $answer, once the book reads again")
-            assertEquals(answer == true, run.appLocked, "$case, answered $answer, once the book reads again")
+            assertEquals(answer != null, run.appLocked, "$case, answered $answer, once the book reads again: an earlier build's off is in force too")
         }
     }
 
@@ -352,17 +387,14 @@ class FirstSetupAppLockTest {
 }
 
 /**
- * App Lock's Enable step answered as AppLockScreen and NavGraph's onAnswer do: on marks the key's record and writes the book, off is
- * written to the book only where this run read it ([SavedVaults.editSaved]). True when the answer is saved somewhere a launch reads.
+ * App Lock's Enable step passed as AppLockScreen and NavGraph's onDone do: the book takes on either way, and only an owner the step
+ * [verified] also marks the key's record. True when the answer is saved somewhere a launch reads.
  */
-internal fun answerAppLock(session: OnboardingSession, book: SavedVaults, on: Boolean): Boolean =
-    if (on) {
-        session.markAppLockEnabled()
-        book.edit { it.copy(appLock = true) }
-        true
-    } else {
-        book.editSaved { it.copy(appLock = false) }
-    }
+internal fun passAppLockStep(session: OnboardingSession, book: SavedVaults, verified: Boolean): Boolean {
+    if (verified) session.markAppLockEnabled()
+    book.edit { it.copy(appLock = true) }
+    return verified || !book.savePending
+}
 
 /** A record of the public 12 words, backed up and without App Lock, whose words derive to the fingerprint it carries. */
 private fun publicRecord(addressType: AddressType = AddressType.NATIVE_SEGWIT, addressTypeConfirmed: Boolean = true) =
@@ -441,7 +473,10 @@ private class Launch(phone: Phone) {
         }
     }
 
-    fun answerAppLock(on: Boolean) = answerAppLock(session, book, on)
+    fun passAppLockStep(verified: Boolean) = passAppLockStep(session, book, verified)
+
+    /** What an earlier build saved when its step could not check the owner. */
+    fun storeTheOldOff(): Boolean = book.editSaved { it.copy(appLock = false) }
 
     private val names = Names(book, wallets)
 

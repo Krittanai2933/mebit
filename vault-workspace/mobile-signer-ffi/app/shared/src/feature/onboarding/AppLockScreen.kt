@@ -63,9 +63,10 @@ private const val ATTEMPTS = 5
 
 /**
  * Penpot Organize 1B.5 / 1B.5.1 / 1B.5.2. Face ID is real on iOS (`Biometrics`). The text button
- * is the phone's own passcode. Where nothing can scan (Android today, a simulator without Face ID)
- * onboarding continues without a lock, and the unlock screen never lets go on its own. Neither mode has a back chip: the key is saved
- * before step 1B.5 shows, so Back would reach setup screens that refuse to make or import a key again.
+ * is the phone's own passcode. Where nothing can check the owner, onboarding still goes on ([goesOnWithoutLock]) with App Lock on, so
+ * that phone sends nothing until it can, and the unlock screen never lets go on its own. [onDone] is the only way past either mode.
+ * Neither has a back chip: the key is saved before step 1B.5 shows, so Back would reach setup screens that refuse to make or import a
+ * key again.
  */
 @Composable
 fun AppLockScreen(
@@ -74,7 +75,6 @@ fun AppLockScreen(
     mode: LockMode,
     onDone: () -> Unit,
     onOpenCatalog: () -> Unit,
-    onAnswer: (lockOn: Boolean) -> Unit = {},
 ) {
     var attemptsLeft by remember { mutableIntStateOf(ATTEMPTS) }
     var failed by remember { mutableStateOf(false) }
@@ -98,11 +98,7 @@ fun AppLockScreen(
             }
             busy = false
             if (scanOpens(result, enable, allowPasscode, copyGivenUp = readBack && !session.holdsCopy)) {
-                if (enable) {
-                    val lockOn = result == BiometricResult.Success
-                    if (lockOn) session.markAppLockEnabled()
-                    onAnswer(lockOn)
-                }
+                if (enable && result == BiometricResult.Success) session.markAppLockEnabled()
                 onDone()
                 return@launch
             }

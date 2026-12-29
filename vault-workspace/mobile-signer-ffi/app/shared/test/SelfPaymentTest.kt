@@ -78,6 +78,7 @@ internal class SelfPaymentRig(
             HotSendResult(txid)
         },
         ownsAddress = owns,
+        findTx = ASKS_NO_NODE,
     )
 
     private val account = accountOf(AddressType.NATIVE_SEGWIT)
@@ -132,7 +133,7 @@ class SelfPaymentTest {
 
     @Test
     fun theCoreKnowsItsOwnAddressOfEveryTypeAndAnswersNoWhereItCannotSay() {
-        val core = DescribedCore()
+        val core = DescribedCore(findTx = ASKS_NO_NODE)
         for (type in AddressType.entries) {
             val account = accountOf(type)
             val own = receive0Of(type)
@@ -195,12 +196,12 @@ class SelfPaymentTest {
         val quote = assertIs<QuoteLoad.Quoted>(rig.phone.quote(SendRequest(rig.ownOneKey, 1_000, 1, false))).quote
         assertTrue(rig.phone.prepare(1_000, 1, rig.ownOneKey))
         assertNull(rig.phone.heldQuestion(quote), "no question before the post")
-        assertTrue(rig.phone.post(formOf(rig.ownOneKey, 1_000)))
+        assertNotNull(rig.phone.post(formOf(rig.ownOneKey, 1_000)))
 
         rig.jade.refresh()
         assertTrue(rig.jade.draft(rig.ownOneKey, 1_000, 1))
         val drafted = assertNotNull(rig.jade.payment).review
-        assertTrue(rig.jade.sign(JADE_FOUND, NO_CODES, NO_STEPS) && rig.jade.post(formOf(rig.ownOneKey, 1_000)))
+        assertTrue(rig.jade.sign(JADE_FOUND, NO_CODES, NO_STEPS) && rig.jade.post(formOf(rig.ownOneKey, 1_000)) != null)
 
         val send = rig.several
         send.draft.destination = rig.ownSeveral

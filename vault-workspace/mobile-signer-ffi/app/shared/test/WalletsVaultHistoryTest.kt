@@ -33,6 +33,7 @@ class WalletsVaultHistoryTest {
                 asked = Triple(d, n, id)
                 answer()
             },
+            findTx = ASKS_NO_NODE,
         ),
         nowSeconds = { 1_000L },
         vaultPayments = PendingPayments(FakePlainFile()),
@@ -69,6 +70,7 @@ class WalletsVaultHistoryTest {
                     asked = Triple(d, n, id)
                     null
                 },
+                findTx = ASKS_NO_NODE,
             ),
             nowSeconds = { 1_000L },
             vaultPayments = PendingPayments(FakePlainFile()),

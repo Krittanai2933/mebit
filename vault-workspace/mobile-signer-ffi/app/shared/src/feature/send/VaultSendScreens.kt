@@ -40,7 +40,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.QrScanSheet
-import com.mebit.app.SystemBack
 import com.mebit.app.data.AmountEntry
 import com.mebit.app.data.BUSY
 import com.mebit.app.data.KeySigner
@@ -152,8 +151,8 @@ fun VaultSendScreen(
         MebitScreen(
             eyebrow = "SEND · ${send.vault.name}",
             title = null,
-            // Back and รับ wait while a call runs, so no screen is left with a payment half made.
-            onBack = onBack?.let { back -> { if (send.busy == null) back() } },
+            // Back and รับ wait while a call runs, so no screen is left with a payment half made. A clear that asks the nodes ends with the page.
+            onBack = onBack?.let { back -> { if (send.mayLeave) back() } },
             onOpenCatalog = onOpenCatalog,
             tag = "screen_send/m1",
             bottom = {
@@ -167,7 +166,7 @@ fun VaultSendScreen(
                 Spacer(modifier = Modifier.height(38.dp))
             },
         ) {
-            ReceiveSendSwitch(sendSelected = true, onReceive = { if (send.busy == null) onReceive() }, onSend = {})
+            ReceiveSendSwitch(sendSelected = true, onReceive = { if (send.mayLeave) onReceive() }, onSend = {})
             Spacer(modifier = Modifier.height(20.dp))
             DamagedGuardPanel(send.guard) { VaultGuardControl(send, confirmRepost) }
             SendFormFields(draft, entry, quote, spendable != null, spendable ?: 0L, issue, enter, onScan = if (cameraAvailable) ({ scanning = true }) else null)
@@ -191,12 +190,21 @@ fun VaultSendScreen(
                 }
                 null -> Unit
             }
-            send.lastError?.let {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m1_error"))
-            }
+            SendError(send, "m1_error")
             draft.found?.let { PaymentFoundNote(it) } ?: send.repostedTxid?.let { RepostOutNote(it) }
         }
+    }
+}
+
+/** Why the last call on [send] did not go through ([VaultSend.lastError]), with the whole txid of the payment it speaks of when there is one. */
+@Composable
+private fun SendError(send: VaultSend, tag: String) {
+    val line = send.lastError ?: return
+    Spacer(modifier = Modifier.height(12.dp))
+    Text(line, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
+    send.lastErrorTxid?.let {
+        Spacer(modifier = Modifier.height(6.dp))
+        TxidToCopy("txid", it, "${tag}_txid")
     }
 }
 
@@ -227,7 +235,8 @@ internal fun signaturesLeftLine(signed: Int, m: Int, needed: Int): String = if (
 /**
  * The ways out of a several-key wallet's guard that no history settled, as [UnconfirmedClearControl] offers a one-key wallet's: post the
  * guard's own bytes again behind [confirmRepost], and once the guard is old enough, or at once for a damaged file, a clear the user confirms
- * after checking the explorer. A damaged file's clear leaves the other wallets damaged. The one-key wallet's copy.
+ * after checking the explorer, which asks the nodes too ([VaultSend.clearGuard]). A damaged file's clear leaves the other wallets damaged. The
+ * one-key wallet's copy.
  */
 @Composable
 private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Boolean) {
@@ -241,26 +250,28 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
             offered = send.clearOffered()
         }
     }
-    var outcome by remember(pending) { mutableStateOf<Repost?>(null) }
+    // Set from the tap on, through the owner's question, so a second tap before that shows asks and posts nothing more.
+    val repost = remember(send) { RepostAttempt() }
     if (pending is UnconfirmedSend && pending.hex != null) {
         val copy = retryCopy(pending)
         Spacer(modifier = Modifier.height(12.dp))
         PrimaryCta(
-            if (send.busy == VaultBusy.Posting) copy.running else copy.label,
+            if (repost.running || send.busy == VaultBusy.Posting) copy.running else copy.label,
             "unconfirmed_repost",
-            { scope.launch { if (confirmRepost()) outcome = withContext(Dispatchers.Default) { send.repostGuarded() } } },
-            enabled = send.busy == null,
+            { scope.launch { repost.run(pending.txid, confirmRepost) { send.repostGuarded() } } },
+            enabled = !repost.running && send.busy == null,
             height = 44.dp,
         )
-        when (outcome) {
+        when (val end = repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
             Repost.Unknown -> GuardNote(copy.unknown, "unconfirmed_repost_unknown")
             Repost.Refused -> GuardNote(copy.refused, "unconfirmed_repost_refused")
             Repost.Failed -> GuardNote(copy.failed, "unconfirmed_repost_failed")
+            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "unconfirmed_repost_stopped")
             Repost.Out, Repost.Found, null -> Unit
         }
     }
-    if (!offered || send.busy != null) return
-    ClearExit(pending, send::clearGuard)
+    if (!offered || repost.running || !send.mayLeave) return
+    ClearExit(pending, onAsking = { repost.asking = it }) { send.clearGuard() }
 }
 
 @Composable
@@ -363,10 +374,7 @@ fun CollectSignaturesScreen(
             Spacer(modifier = Modifier.height(12.dp))
             Text(BUSY, color = MbSlate, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m2_busy"))
         }
-        send.lastError?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m2_error"))
-        }
+        SendError(send, "m2_error")
         send.draft.found?.let { PaymentFoundNote(it) }
     }
 }
@@ -478,16 +486,19 @@ private fun SignButton(signer: KeySigner, signed: Boolean, signing: Boolean, idl
 /**
  * The page after 5.2, drawn as Penpot 4.5 draws a one-key payment's review ([ReviewPage]): what leaves and where to, from this wallet, the
  * fee, what leaves it in all, and what it keeps of [balanceSats], the balance of its last read, a dash while unknown. ส่งธุรกรรม finishes and
- * posts the payment ([VaultSend.broadcast]) and is on only at [VaultSend.readyToBroadcast], with no owner check of its own because each
- * signature had one. ยกเลิก and Back return to 5.2 with the signatures kept. A refusal, an unknown outcome and the second tap that posts the
- * same bytes again read as they did on 5.2. Once the payment is out it calls [onSent] once, and once the node refused it ([postRefused])
- * [onRefused], so 5.2 shows 5.8.1. A null [send], or one with nothing prepared, shows one line, as 5.2 does.
+ * posts the payment ([VaultSend.broadcast]) and is on only at [VaultSend.readyToBroadcast]. The first post asks no owner, because each key
+ * approved the payment when it signed, a phone key behind the owner check and a device on its own screen. Once the wallet's guard stands the
+ * tap posts bytes that may be out already, so it asks through [confirmRepost] first, as 5.1's retry does, and a check that fails leaves
+ * everything as it was. ยกเลิก and Back return to 5.2 with the signatures kept, and wait while a tap asks or posts. A refusal and an unknown
+ * outcome read as they did on 5.2. Once the payment is out it calls [onSent] once, and once the node refused it ([postRefused]) [onRefused],
+ * so 5.2 shows 5.8.1. A null [send], or one with nothing prepared, shows one line, as 5.2 does.
  */
 @Composable
 fun VaultReviewScreen(
     send: VaultSend?,
     balanceSats: Long?,
     quotes: QuoteCache,
+    confirmRepost: suspend () -> Boolean,
     onSent: () -> Unit,
     onRefused: () -> Unit,
     onBack: (() -> Unit)?,
@@ -506,8 +517,9 @@ fun VaultReviewScreen(
     }
     val quote = rememberFiatQuote(quotes)
     val scope = rememberCoroutineScope()
+    val attempt = remember(send) { SignAttempt() }
     // Back and ยกเลิก wait while the post runs, so no screen is left with a payment half out.
-    val leave = onBack?.let { back -> { if (send.busy == null) back() } }
+    val leave = onBack?.let { back -> { if (!attempt.running && send.busy == null) back() } }
     val amount = payment.amountSats.toLong()
     val fee = payment.feeSats.toLong()
     ReviewPage(
@@ -525,28 +537,32 @@ fun VaultReviewScreen(
         quote = quote,
         bottom = {
             BottomActions(
-                primaryLabel = if (send.busy == VaultBusy.Posting) "กำลังส่ง…" else "ส่งธุรกรรม",
+                primaryLabel = if (attempt.running || send.busy == VaultBusy.Posting) "กำลังส่ง…" else "ส่งธุรกรรม",
                 primaryTag = "cta_m8_send",
-                onPrimary = { scope.launch { withContext(Dispatchers.Default) { send.broadcast() } } },
+                onPrimary = {
+                    if (attempt.begin()) {
+                        scope.launch {
+                            val out = (send.guard == null || confirmRepost()) && withContext(Dispatchers.Default) { send.broadcast() }
+                            attempt.end(paid = out)
+                        }
+                    }
+                },
                 linkLabel = "ยกเลิก",
                 linkTag = "cta_m8_cancel",
                 onLink = leave,
-                enabled = send.readyToBroadcast() && send.busy == null,
+                enabled = send.readyToBroadcast() && !attempt.running && send.busy == null,
                 linkColor = MbBody,
             )
         },
     ) {
-        send.lastError?.let {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(it, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag("m8_error"))
-        }
+        SendError(send, "m8_error")
     }
 }
 
 /**
- * Penpot 5.9 Sent · wallet, S6's slip ([SentSlip]) for the payment this send put out: when the node took it, the amount and its baht, from
- * this wallet, to its destination, the fee at the rate picked on 5.1, the txid, แชร์สลิป, and กลับหน้าหลัก ([onHome]), which the system Back
- * also does. Only a payment that went out has a slip, so anything else shows one line.
+ * Penpot 5.9 Sent · wallet, S6's slip ([SentSlip]) for the payment this send put out: when the user sent it, the amount and its baht, from
+ * this wallet, to its destination, the fee at the rate picked on 5.1, the txid, แชร์สลิป, and กลับหน้าหลัก ([onHome]). Only a payment that went
+ * out has a slip, so anything else shows one line.
  */
 @Composable
 fun VaultSentScreen(send: VaultSend?, quotes: QuoteCache, node: NodeSetting, onHome: () -> Unit, onBack: (() -> Unit)?, onOpenCatalog: () -> Unit) {
@@ -557,14 +573,13 @@ fun VaultSentScreen(send: VaultSend?, quotes: QuoteCache, node: NodeSetting, onH
         }
         return
     }
-    SystemBack(onHome)
     SentSlip(
         tag = "screen_send/m9",
         txid = sent.payment.txid,
         sentAtSeconds = sent.atSeconds,
         amountSats = sent.payment.amountSats.toLong(),
         feeSats = sent.payment.feeSats.toLong(),
-        rateSatVb = send.draft.shown.rateSatVb,
+        rateSatVb = sent.payment.request.rateSatVb,
         destination = sent.payment.destination,
         walletName = send.vault.name,
         node = node,

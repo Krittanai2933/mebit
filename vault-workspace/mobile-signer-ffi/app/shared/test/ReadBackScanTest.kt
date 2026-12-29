@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
 
 class ReadBackScanTest {
     @Test
-    fun onlyAVerifiedCopyTurnsTheLockOn() {
+    fun onlyAVerifiedCopyCountsAsTheOwnersScan() {
         assertEquals(BiometricResult.Success, readBackScan(UnlockResult.Verified))
     }
 
@@ -35,29 +35,29 @@ class ReadBackScanTest {
     }
 
     @Test
-    fun aCopyThatCanNeverOpenIsUnavailableSoTheUserCanGoOnWithoutALock() {
+    fun aCopyThatCanNeverOpenIsUnavailableSoTheUserCanGoOn() {
         for (cause in Cause.entries) {
             assertIs<BiometricResult.Unavailable>(readBackScan(UnlockResult.Broken(cause)), "$cause")
         }
     }
 
     @Test
-    fun theLinkGoesOnWithoutALockOnTheEnableStepWhateverTheScanRead() {
+    fun theLinkGoesOnWithNoOwnerCheckedOnTheEnableStepWhateverTheScanRead() {
         for (givenUp in listOf(false, true)) {
             assertTrue(goesOnWithoutLock(enable = true, allowPasscode = true, copyGivenUp = givenUp), "givenUp=$givenUp")
         }
     }
 
     @Test
-    fun theUnlockScreenNeverGoesOnWithoutALock() {
+    fun theUnlockScreenNeverGoesOnWithoutTheOwner() {
         for (allowPasscode in listOf(false, true)) for (givenUp in listOf(false, true)) {
             assertFalse(goesOnWithoutLock(enable = false, allowPasscode = allowPasscode, copyGivenUp = givenUp), "link=$allowPasscode givenUp=$givenUp")
         }
     }
 
     @Test
-    fun aPrimaryTapWhoseReadBackGaveTheCopyUpGoesOnWithoutALock() {
-        // The phone's lock is fine, the copy is what failed, and a second scan would only turn on a lock the next launch cannot keep.
+    fun aPrimaryTapWhoseReadBackGaveTheCopyUpGoesOn() {
+        // The phone's lock is fine, the copy is what failed, and a second scan would bring no copy back.
         assertTrue(goesOnWithoutLock(enable = true, allowPasscode = false, copyGivenUp = true))
     }
 

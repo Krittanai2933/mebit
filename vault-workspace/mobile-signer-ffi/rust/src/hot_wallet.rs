@@ -1288,7 +1288,7 @@ const BELIEVED_DEPTH: u64 = 6;
 /// source's word stands for a block it gave no id for, a block above `tip`, a height it answers it has no block at (a
 /// backend behind a load balancer can lag a block behind the one that gave the tip), and every block when the look
 /// fails, so the look never costs the history it checks.
-fn forget_lost_blocks<'a>(
+pub(crate) fn forget_lost_blocks<'a>(
     source: &dyn ChainSource,
     txs: impl IntoIterator<Item = &'a mut TxView>,
     tip: u64,
@@ -1317,6 +1317,20 @@ fn forget_lost_blocks<'a>(
             tx.confirmed = None;
         }
     }
+}
+
+/// Whether the source shows that `block` is on its best chain at `tip`: `BELIEVED_DEPTH` blocks deep, or named by the
+/// source at its height. A failed look and all else that `forget_lost_blocks` leaves on the source's word are a no here,
+/// because this answer decides whether a payment is final and not how a history reads.
+pub(crate) fn proven_block(source: &dyn ChainSource, block: &Confirmed, tip: u64) -> bool {
+    let Some(above) = tip.checked_sub(block.height) else {
+        return false;
+    };
+    above >= BELIEVED_DEPTH - 1
+        || block.block_hash.is_some()
+            && source
+                .best_blocks(&[block.height])
+                .is_ok_and(|best| best == [block.block_hash])
 }
 
 fn merge_history(

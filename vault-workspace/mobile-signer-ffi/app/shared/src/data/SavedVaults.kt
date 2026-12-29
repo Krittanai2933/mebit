@@ -40,9 +40,9 @@ data class VaultBook(
     /** The same for "sig_<n>". */
     val lastSingleSigNumber: Int = 0,
     /**
-     * Phone-wide App Lock, kept here so it outlives deleting all phone keys: on, off, or null while the book holds no value yet. Once it
-     * holds one, no key record's flag overrides it ([takeAppLock]); while it holds none, a record's flag keeps App Lock on. A book that
-     * cannot be judged keeps it on ([Wallets.appLockInForce]).
+     * That this phone is past the App Lock step, kept here so it outlives deleting all phone keys. Null before that, then true. False is an
+     * earlier build's, which could leave App Lock off: it still says the step is past, nothing writes it any more, and it turns nothing
+     * off ([Wallets.appLockInForce]).
      */
     val appLock: Boolean? = null,
     /** The names the user gave the phone's keys. A place with none shows its automatic name ([OnboardingSession.keyName]). */
@@ -189,7 +189,7 @@ class SavedVaults internal constructor(
 
     /**
      * Drops a stored copy that will never open ([VaultsHealth.KeyGone]) and starts a new book with the edits made meanwhile, once the user
-     * confirmed it. App Lock is on in the new book, because the answer the dead copy held is unknown and App Lock was in force without it.
+     * confirmed it. The new book says App Lock is on, because the dead copy's answer is unknown and the phone is past first setup.
      * The store is asked again first. False, with nothing dropped, unless it still says the key is gone and this run has not read a book.
      * True once the copy is dropped, also when the new book cannot be saved yet, which [health] then says.
      */
@@ -229,8 +229,8 @@ class SavedVaults internal constructor(
     }
 
     /**
-     * A key record's App Lock flag comes into the book. The book keeps a value it holds, so a record never turns back on an App Lock the
-     * book turned off, and takes on only while it holds none. True once the stored book holds a value, false when it could not be saved now.
+     * A key record's App Lock flag comes into the book, as on where the book holds no answer yet. A book that holds one, the off of an
+     * earlier build too, keeps it. True once the stored book holds an answer, false when it could not be saved now.
      */
     internal fun takeAppLock(): Boolean = synchronized(vaultsLock) {
         val held = current.appLock
@@ -238,8 +238,8 @@ class SavedVaults internal constructor(
     }
 
     /**
-     * Whether the book holds the user's answer to App Lock, on or off. Reads the stored book first, so ask only after the owner check. True
-     * while the book cannot be [judged], because it may hold an answer this run cannot see, and App Lock is in force then anyway.
+     * Whether the book says this phone is past the App Lock step: on, or the off an earlier build wrote. Reads the stored book first, so ask
+     * only after the owner check. True while the book cannot be [judged], because it may hold an answer this run cannot see.
      */
     internal fun answersAppLock(): Boolean {
         sync()
@@ -470,7 +470,7 @@ private object VaultBookCodec {
     private val SOURCE_CODE = mapOf(KeySourceLabel.ThisDevice to 0, KeySourceLabel.MebitOther to 1, KeySourceLabel.Jade to 2, KeySourceLabel.TrezorSafe7 to 3)
     private val POLICY_CODE = mapOf(CustodyPolicy.PersonalCustody to 0)
 
-    /** App Lock: 0 no value yet, as every MV3 text before off existed wrote, 1 on, 2 off. */
+    /** App Lock: 0 no value yet, as every MV3 text before off existed wrote, 1 on, 2 the off of an earlier build, kept as it is read. */
     private val APP_LOCK_CODE = mapOf(null to 0, true to 1, false to 2)
 
     /** A device's code is its key source's. */

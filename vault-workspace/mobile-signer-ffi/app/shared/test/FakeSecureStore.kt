@@ -185,21 +185,29 @@ internal fun testRecord(
  * An in-memory [PlainFile] for common tests. [text] is what the file holds, null for no file. [failWrite] makes each write fail
  * and [failDelete] each delete, leaving the file as it was, and [unreadable] each read, as a full disk or a damaged file would,
  * until a write replaces the file or a delete removes it. [onRead] runs after a read took the text and before it returns it, so a
- * test can hold a reader between what it read and what it writes.
+ * test can hold a reader between what it read and what it writes. [beforeRead] runs before it, so the reader finds what that left.
  */
 internal class FakePlainFile : PlainFile {
     var text: String? = null
     var failWrite = false
     var failDelete = false
     var unreadable = false
+    var beforeRead: () -> Unit = {}
     var onRead: () -> Unit = {}
 
     /** Runs as a write begins, inside the lock that every guard call holds. */
     var onWrite: () -> Unit = {}
+
+    /** The text that a write puts in the place of [text], right before it does, so a test can say which write it saw. */
+    var onText: (next: String) -> Unit = {}
+
+    /** Runs once a write landed, before the next read. */
+    var onWritten: () -> Unit = {}
     var writes = 0
         private set
 
     override fun read(): String? {
+        beforeRead()
         val read = if (unreadable) null else text.orEmpty()
         onRead()
         return read
@@ -209,8 +217,10 @@ internal class FakePlainFile : PlainFile {
         writes++
         onWrite()
         if (failWrite) return false
+        onText(text)
         this.text = text
         unreadable = false
+        onWritten()
         return true
     }
 

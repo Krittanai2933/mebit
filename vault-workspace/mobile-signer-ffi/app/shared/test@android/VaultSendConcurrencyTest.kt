@@ -41,6 +41,7 @@ class VaultSendConcurrencyTest {
                     inRust.decrementAndGet()
                     review((psbt.split(",").filter { it.isNotEmpty() } + words.single()).distinct())
                 },
+                findTx = ASKS_NO_NODE,
             ),
         )
         val phone = { key: Int -> KeySigner.Phone(key, listOf(vault.keyFingerprints[key].lowercase()), "") }

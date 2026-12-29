@@ -36,9 +36,12 @@ internal class LockWords(private val biometric: String?) {
 
     fun triesLeft(attemptsLeft: Int) = "ยังไม่ปลดล็อกแอป คุณลองได้อีก $attemptsLeft ครั้ง ก่อนต้อง" + codeCta
 
+    /**
+     * The Enable step's line names no cause: Face ID may not be set up, the prompt may not open, or the saved copy may not be readable
+     * yet, also after the owner passed. It names this phone's key, because a payment only a Jade or a Safe 7 signs asks no owner here.
+     */
     fun unavailable(enable: Boolean) = when {
-        enable && named -> "เครื่องนี้ยังไม่ได้ตั้ง $biometric หรือรหัสผ่านเครื่อง · ใช้ปุ่มด้านล่างเพื่อไปต่อโดยไม่ล็อก"
-        enable -> "เครื่องนี้ยังไม่ได้ตั้งการยืนยันตัวตนหรือรหัสผ่านเครื่อง · ใช้ปุ่มด้านล่างเพื่อไปต่อโดยไม่ล็อก"
+        enable -> "ยังตรวจสอบไม่สำเร็จในตอนนี้ · ลองอีกครั้ง หรือใช้ปุ่มด้านล่างเพื่อไปต่อได้ แอปจะขอยืนยันตัวตนก่อนส่งเงินด้วยกุญแจในเครื่องนี้ทุกครั้ง"
         named -> "ปลดล็อกไม่ได้ ตรวจการตั้งค่า $biometric และรหัสผ่านเครื่อง"
         else -> "ปลดล็อกไม่ได้ ตรวจการตั้งค่าการยืนยันตัวตนและรหัสผ่านเครื่อง"
     }
