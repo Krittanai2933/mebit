@@ -330,7 +330,7 @@ class LastSentTest {
             assertEquals(bump.takeIf { kind == Replacement.FeeBump && answer === POST_OUT }, wallet.sent, "$where: once posted")
             if (found == null) continue
             wallet.clock += 600
-            wallet.listed = listing(found, confirmations = 1u)
+            wallet.listed = listing(found, confirmations = 1u, proven = true)
             wallet.reads()
             val last = when {
                 // An answered bump took the payment off the form, so a read that then lists either of them tells nobody.

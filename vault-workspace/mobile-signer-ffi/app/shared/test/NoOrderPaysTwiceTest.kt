@@ -23,6 +23,7 @@ import kotlin.test.fail
  * - What a slip draws from ([PayingWallet.sent], [PayingWallet.handed]) is a payment that the nodes took, with the recipient, the amount and the time
  *   of that one, and never a cancel. The pages open one slip at most of each payment.
  * - A page that emptied its form for a payment that is out said so for good: no new payment of that run stops for it again.
+ * - A read says that a chain with a cancel is out, and drops its guard, only once a block that the nodes could show holds one of the two.
  *
  * At the end of every order the nodes answer and blocks come, and the user must get out by what the pages offer: the read, the clear, and a new payment.
  */
@@ -46,8 +47,8 @@ class NoOrderPaysTwiceTest {
         /** Bytes that were lost reach the nodes only now: those of the oldest payment, or of the newest. */
         OldestLands, NewestLands,
 
-        /** The nodes stop answering questions, or answer again. A block takes everything the nodes have. */
-        Silence, Block,
+        /** The nodes stop answering questions, or answer again. A block takes everything the nodes have. They cannot show that a block is on the best chain, or can again. */
+        Silence, Block, LooksFail,
 
         /** More than 14 days pass, or the phone's clock jumps as far ahead and at the next such step comes back. */
         Weeks, ClockJumps,
@@ -90,6 +91,7 @@ class NoOrderPaysTwiceTest {
         /** The payment whose slip the page would open now, as [com.mebit.app.feature.send.SlipOnceFound] asks for it. */
         private var slip: PostedPayment? = null
         private val silent = atomic(false)
+        private val looksFail = atomic(false)
         private var time = 0
         private var made = 0x40
         private var clock = 1_000L
@@ -127,7 +129,7 @@ class NoOrderPaysTwiceTest {
             each.clock = clock
             each.knows = { txid ->
                 check(!silent.value) { "no connection" }
-                if (txid !in onNodes.value) TxSeen.NOT_KNOWN else if (txid in inBlock) TxSeen.IN_BLOCK else TxSeen.UNCONFIRMED
+                if (txid !in onNodes.value) TxSeen.NOT_KNOWN else if (txid in inBlock && !looksFail.value) TxSeen.IN_BLOCK else TxSeen.UNCONFIRMED
             }
             each.answer = { wrong("$it leaves the phone in a step that posts nothing") }
         }
@@ -308,8 +310,14 @@ class NoOrderPaysTwiceTest {
         private fun looks() {
             fun kept() = wallet.file.guardOf(wallet.guardKey) as? UnconfirmedSend
             val held = kept()
-            wallet.listed = onNodes.value.flatMap { txid -> listing(payments.flatMap { it.txs }.first { it.signed.txid == txid }.signed, if (txid in inBlock) 1u else 0u) }
+            val said = wallet.form.found?.txid
+            wallet.listed = onNodes.value.flatMap { txid ->
+                val tx = payments.flatMap { it.txs }.first { it.signed.txid == txid }.signed
+                if (txid in inBlock) listing(tx, confirmations = 1u, proven = !looksFail.value) else listing(tx)
+            }
             wallet.reads()
+            if (held != null && held.holdsCancel && kept() == null && (looksFail.value || held.chain.none { it in inBlock })) wrong("the guard of ${held.txid} left with no block proven")
+            wallet.form.found?.txid?.takeIf { it != said && looksFail.value && of(it).txs.any { tx -> !tx.pays } }?.let { wrong("a read with no block proven says that $it is out, and a cancel may still take its place") }
             // The page that loses its guard to a read names the transaction that settled it, and after a restart the history on the page does.
             if (held != null && kept() == null) told(of(held.txid).txs.firstOrNull { it.signed.txid in onNodes.value }?.signed?.txid ?: wrong("a guard left with nothing on the nodes"))
             reads()
@@ -370,6 +378,7 @@ class NoOrderPaysTwiceTest {
                     if (inBlock.containsAll(onNodes.value)) return false
                     inBlock += onNodes.value
                 }
+                Step.LooksFail -> looksFail.value = !looksFail.value
                 Step.Weeks -> passes(TWO_WEEKS + 1)
                 Step.ClockJumps -> {
                     jumped = if (jumped == 0L) 2 * TWO_WEEKS else 0L
@@ -386,6 +395,7 @@ class NoOrderPaysTwiceTest {
         /** The nodes answer and time passes. Only what the pages offer may be used, and a new payment has to go in the end. */
         fun getsOut() {
             silent.value = false
+            looksFail.value = false
             passes(UNCONFIRMED_CLEAR_OFFER_SECONDS)
             repeat(TRIES) {
                 time++

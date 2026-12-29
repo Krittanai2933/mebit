@@ -45,8 +45,11 @@ internal val POST_REFUSED: (String) -> HotSendResult = { throw MobileSignerExcep
 /** How far a read of the wallet is when its user clears the guard of a payment that the read then lists. */
 internal enum class ReadIs { NotBegun, AtItsCoins, AtItsHistory }
 
-/** [tx] in a history, in a block with [confirmations], in the mempool with none. */
-internal fun listing(tx: SignedTx, confirmations: UInt = 0u) = listOf(HotTx(tx.txid, -101_128L, confirmations, null))
+/** [tx] in a history, in the mempool. */
+internal fun listing(tx: SignedTx) = listOf(HotTx(tx.txid, -101_128L, 0u, null))
+
+/** [tx] in a history, in a block with [confirmations]. Not [proven] is a block that no look showed on the best chain, so a test says which of the two it means. */
+internal fun listing(tx: SignedTx, confirmations: UInt, proven: Boolean) = listOf(HotTx(tx.txid, -101_128L, confirmations, null, proven))
 
 /**
  * One wallet over a fake core, driven as its screens drive it: the user fills [form], the key [signs] what Review shows, and the post goes
@@ -441,7 +444,7 @@ internal fun PayingWallet.nextRun(): PayingWallet = FakePlainFile().let { left -
     left.text = file.text
     when (this) {
         is PayingPhoneWallet -> PayingPhoneWallet(left)
-        is PayingDeviceWallet -> PayingDeviceWallet(left)
+        is PayingDeviceWallet -> PayingDeviceWallet(left, wallet = chain.wallet)
         else -> PayingVault(left)
     }
 }
