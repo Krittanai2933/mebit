@@ -26,9 +26,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,8 +59,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
@@ -70,6 +66,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.CaptureGuard
+import com.mebit.app.SecretField
 import com.mebit.app.data.ImportSeedDraft
 import com.mebit.app.data.OnboardingSession
 import com.mebit.app.data.POPOVER_ROW
@@ -422,8 +419,7 @@ private fun SeedInput(
     // acted alone (a tapped suggestion on the 24th slot). This is a check, not an effect: an effect
     // would run later with a stale word and overwrite the keystrokes typed in between.
     if (!value.text.equals(word, ignoreCase = true)) value = TextFieldValue(word, TextRange(word.length))
-    // Words must not reach a keyboard dictionary: no autocorrect, an ASCII keyboard.
-    BasicTextField(
+    SecretField(
         value = value,
         onValueChange = {
             // A caret move or a focus change reports the same text: that is not an edit, and it
@@ -432,16 +428,10 @@ private fun SeedInput(
             value = it
             if (changed) onEdit(it.text)
         },
-        singleLine = true,
         textStyle = wordStyle(if (flagged) MbEyebrow else MbNavyInk),
         cursorBrush = SolidColor(MbNavy),
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrectEnabled = false,
-            keyboardType = KeyboardType.Ascii,
-            // The last slot ends the entry, so its key says Done.
-            imeAction = if (slot == LAST_SLOT) ImeAction.Done else ImeAction.Next,
-        ),
+        // The last slot ends the entry, so its key says Done.
+        imeAction = if (slot == LAST_SLOT) ImeAction.Done else ImeAction.Next,
         keyboardActions = KeyboardActions(onNext = { onNext() }, onDone = { onNext() }),
         decorationBox = { field ->
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { field() }
@@ -572,19 +562,13 @@ internal fun PassphraseSheet(
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                BasicTextField(
+                SecretField(
                     value = typed.text,
                     onValueChange = typed::edit,
-                    singleLine = true,
                     textStyle = TextStyle(color = MbNavyInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
                     cursorBrush = SolidColor(MbNavy),
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Ascii,
-                        imeAction = ImeAction.Done,
-                    ),
+                    imeAction = ImeAction.Done,
                     keyboardActions = KeyboardActions(onDone = { if (typed.text.isNotEmpty()) onUse(typed.text) }),
                     modifier = Modifier.weight(1f).testTag("seed_passphrase_field"),
                 )
