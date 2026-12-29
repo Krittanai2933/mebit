@@ -9,10 +9,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.autofill.ContentDataType
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.platform.PlatformTextInputSession
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -75,11 +80,25 @@ class SecretFieldIosTest {
         fun action(key: ImeAction) = assertNotNull(opened.last().onImeAction, "the keyboard's action key does something").invoke(key)
     }
 
+    /** Takes the place of the switch a page puts the keyboard up and away with, and keeps what the page and its fields ask of it. */
+    private class Switch : SoftwareKeyboardController {
+        val asked = mutableListOf<String>()
+
+        override fun show() {
+            asked += UP
+        }
+
+        override fun hide() {
+            asked += AWAY
+        }
+    }
+
     /** A page whose effects run on [test]'s own thread between two frames, as they do in the app: the word field takes the focus in one. */
     @OptIn(ExperimentalResourceApi::class)
     private class Page(test: CoroutineContext, val keyboard: Keyboard = Keyboard(), content: @Composable () -> Unit) {
+        val switch = Switch()
         private val scene = ImageComposeScene(393, 1_400, Density(1f), coroutineContext = test.minusKey(Job)) {
-            CompositionLocalProvider(LocalResourceReader provides SourceResources) {
+            CompositionLocalProvider(LocalResourceReader provides SourceResources, LocalSoftwareKeyboardController provides switch) {
                 MebitTheme { InterceptPlatformTextInput(keyboard, content) }
             }
         }
@@ -99,14 +118,31 @@ class SecretFieldIosTest {
             delay(16.milliseconds)
         }
 
-        suspend fun tap(tag: String) {
+        private suspend fun see(tag: String) {
             val began = TimeSource.Monotonic.markNow()
             while (tag !in tags()) {
                 assertTrue(began.elapsedNow() < 10.seconds, "$tag never showed, only ${tags()}")
                 settle()
             }
+        }
+
+        suspend fun tap(tag: String) {
+            see(tag)
             assertNotNull(node(tag).config.getOrNull(SemanticsActions.OnClick)?.action, "$tag takes a tap").invoke()
             settle()
+        }
+
+        /** Puts a finger on [tag], [x] of the way across it, and says what that asked of the keyboard. What lies on top takes the finger. */
+        suspend fun press(tag: String, x: Float = 0.5f): List<String> {
+            see(tag)
+            switch.asked.clear()
+            val place = node(tag).boundsInRoot
+            val at = Offset(place.left + place.width * x, place.center.y)
+            for (type in listOf(PointerEventType.Press, PointerEventType.Release)) {
+                scene.sendPointerEvent(type, at, timeMillis = frames.elapsedNow().inWholeMilliseconds, type = PointerType.Touch)
+                settle()
+            }
+            return switch.asked.toList()
         }
 
         fun close() = scene.close()
@@ -185,6 +221,81 @@ class SecretFieldIosTest {
         page.close()
     }
 
+    /**
+     * Android's Back puts the keyboard away and leaves the field its focus, and asking for a focus it has brings nothing up. So a tap that
+     * moves the field has to ask for the keyboard too, whether the keyboard is up or not.
+     */
+    @Test
+    fun aTapOnAnySlotAsksForTheKeyboard(): Unit = runBlocking {
+        val draft = ffiImportSeedDraft()
+        val page = importPage(draft)
+        page.press("seed_slot_0")
+        assertTrue("seed_input" in page.tags(), "the field is on the page and has its focus from here on")
+        for (slot in listOf(3, 15, 23, 0)) {
+            assertEquals(listOf(UP), page.press("seed_slot_$slot"), "slot ${slot + 1}, from another one")
+            assertEquals(slot, draft.active)
+            assertEquals(listOf(UP), page.press("seed_slot_$slot", x = 0.08f), "slot ${slot + 1} again, on its number")
+            assertEquals(listOf(UP), page.press("seed_slot_$slot"), "slot ${slot + 1} again, on its word")
+            assertEquals(slot, draft.active)
+        }
+        page.close()
+    }
+
+    @Test
+    fun aPickedWordAsksForTheKeyboardForTheNextSlot(): Unit = runBlocking {
+        val draft = ffiImportSeedDraft()
+        val page = importPage(draft)
+        page.press("seed_slot_0")
+        for (slot in 0..22) {
+            page.keyboard.keys("aba")
+            page.settle()
+            assertEquals(listOf(UP), page.press("seed_suggestion_0"), "the word picked for slot ${slot + 1}")
+            assertEquals("abandon" to slot + 1, draft.slots[slot] to draft.active)
+        }
+        page.close()
+    }
+
+    /** The warning or the button has to show, so nothing may bring the keyboard back once the entry is over. */
+    @Test
+    fun theWordPickedForTheLastSlotOnlyPutsTheKeyboardAway(): Unit = runBlocking {
+        val draft = ffiImportSeedDraft()
+        val page = importPage(draft)
+        page.press("seed_slot_0")
+        page.keyboard.paste(WORDS.dropLast(1).joinToString(" ", postfix = " "))
+        page.settle()
+        assertEquals(23, draft.active)
+        val offered = draft.dropdown.first()
+        assertEquals(listOf(AWAY), page.press("seed_suggestion_0"))
+        assertEquals(WORDS.dropLast(1) + offered, draft.words())
+        assertTrue(draft.committed && draft.canImport)
+        assertFalse("seed_input" in page.tags(), "the entry is over")
+
+        assertEquals(UP, page.press("seed_slot_5").last(), "a tap starts it again")
+        assertTrue("seed_input" in page.tags())
+        page.close()
+    }
+
+    /** A new request to open the keyboard takes it down and up again, and a letter typed meanwhile is lost. */
+    @Test
+    fun fingersFromSlotToSlotKeepTheKeyboardAndEveryLetter(): Unit = runBlocking {
+        val draft = ffiImportSeedDraft()
+        val page = importPage(draft)
+        page.press("seed_slot_0")
+        val first = page.keyboard.opened.single()
+        val order = WORDS.indices.sortedBy { it * 7 % 23 } - 23
+        val asked = mutableListOf<String>()
+        for (slot in order) {
+            asked += page.press("seed_slot_$slot")
+            page.keyboard.keys(WORDS[slot])
+            page.settle()
+            assertEquals(WORDS[slot], page.shown("seed_input"), "slot ${slot + 1}")
+        }
+        assertEquals(WORDS.dropLast(1) + "", draft.words())
+        assertEquals(setOf(UP), asked.toSet(), "nothing puts it away on the way")
+        assertEquals(listOf(first), page.keyboard.opened.toList(), "the keyboard of the first slot serves them all")
+        page.close()
+    }
+
     @Test
     fun wordsTypedKeyByKeyFillEverySlotAndTheLastPutsTheKeyboardAway(): Unit = runBlocking {
         val draft = ffiImportSeedDraft()
@@ -200,6 +311,7 @@ class SecretFieldIosTest {
         assertEquals(WORDS, draft.words())
         assertTrue(draft.committed && draft.canImport)
         assertFalse("seed_input" in page.tags(), "the entry is over")
+        assertEquals(listOf(UP, AWAY), page.switch.asked.toList(), "up for the tap on the first slot, away after the last word")
         page.close()
     }
 
@@ -212,6 +324,7 @@ class SecretFieldIosTest {
         page.settle()
         assertEquals(WORDS, draft.words())
         assertTrue(draft.canImport)
+        assertEquals(listOf(UP, AWAY), page.switch.asked.toList(), "up for the tap, away after the last word")
         page.close()
     }
 
@@ -261,6 +374,8 @@ class SecretFieldIosTest {
     private companion object {
         const val PASSPHRASE = "seed_passphrase_field"
         const val PAIRING_CODE = "hw_pairing_code"
+        const val UP = "up"
+        const val AWAY = "away"
 
         /** The last test vector of BIP-39, whose words differ from each other, so that one in a wrong slot shows. */
         val WORDS = (
