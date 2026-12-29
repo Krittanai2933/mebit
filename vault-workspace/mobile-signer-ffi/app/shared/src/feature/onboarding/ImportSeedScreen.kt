@@ -172,10 +172,20 @@ fun ImportSeedScreen(
     ) {
         // Penpot sets the grid 59dp under the subtitle (1B.4 y=236); the scaffold leaves 20.
         Spacer(modifier = Modifier.height(39.dp))
-        SeedGrid(draft, engaged, taps, Modifier.hideWhen(guard), onPassphrase = { sheet = ImportSheet.Passphrase }) {
+        // Back puts the keyboard away and leaves the field its focus. Asking for a focus it still has brings nothing up, so a tap that moves
+        // the field to a slot asks for the keyboard as well.
+        SeedGrid(
+            draft, engaged, taps, Modifier.hideWhen(guard),
+            onPassphrase = { sheet = ImportSheet.Passphrase },
+            onPick = {
+                draft.accept(it)
+                if (!draft.committed) keyboard?.show()
+            },
+        ) {
             draft.focus(it)
             engaged = true
             taps += 1
+            keyboard?.show()
         }
         // Boards 1B.4.1 and 1B.4.2 set the warning 8dp under the card.
         Spacer(modifier = Modifier.height(8.dp))
@@ -228,6 +238,7 @@ private fun SeedGrid(
     taps: Int,
     modifier: Modifier = Modifier,
     onPassphrase: () -> Unit,
+    onPick: (String) -> Unit,
     onSlot: (Int) -> Unit,
 ) {
     // Once the 24th word is accepted nothing is being edited: no active slot, no list, no field.
@@ -309,7 +320,7 @@ private fun SeedGrid(
             )
         }
         if (window.shown.isNotEmpty()) {
-            SeedDropdown(window, draft::accept, Modifier.offset(x = columnX(placement.column), y = placement.top.dp).width(slotWidth))
+            SeedDropdown(window, onPick, Modifier.offset(x = columnX(placement.column), y = placement.top.dp).width(slotWidth))
         }
     }
 }
