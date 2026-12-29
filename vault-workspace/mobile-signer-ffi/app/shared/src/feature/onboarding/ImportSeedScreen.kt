@@ -521,7 +521,8 @@ internal val ImportPassphraseCopy = PassphraseCopy(
 
 /**
  * The passphrase sheet of Import and Create, opened on [initial]. It keeps what is typed and [onUse] reports it: a caller that read
- * each key recomposed its whole screen per key, and fast typing on iOS lost letters.
+ * each key recomposed its whole screen per key, and fast typing on iOS lost letters. Once the text differs from [initial], only the two
+ * buttons and the keyboard's Done close the sheet, because nobody but the sheet has that text.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -537,7 +538,7 @@ internal fun PassphraseSheet(
     var reveal by remember { mutableStateOf(false) }
     CoverableSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberFullSheetState(),
+        held = typed.changed,
         containerColor = MbWhite,
         modifier = Modifier.testTag("sheet_passphrase"),
     ) {

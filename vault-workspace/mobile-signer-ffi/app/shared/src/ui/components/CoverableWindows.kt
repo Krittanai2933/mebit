@@ -12,11 +12,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -56,11 +59,16 @@ fun CoverablePopup(
     content: @Composable () -> Unit,
 ) = UnlessCovered(onDismissRequest) { Popup(popupPositionProvider, onDismissRequest, properties, content) }
 
+/**
+ * [held]: only the sheet's own buttons close it, and a cover. It stays in its place under a pull, and a tap outside, a tap on its handle and
+ * Back do nothing. For a sheet that would lose what the user typed. Its [sheetState] must refuse to hide too, as the default one does.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CoverableSheet(
     onDismissRequest: () -> Unit,
-    sheetState: SheetState,
+    held: Boolean = false,
+    sheetState: SheetState = rememberFullSheetState(held),
     modifier: Modifier = Modifier,
     shape: Shape = BottomSheetDefaults.ExpandedShape,
     containerColor: Color = BottomSheetDefaults.ContainerColor,
@@ -68,16 +76,23 @@ fun CoverableSheet(
     dragHandle: @Composable (() -> Unit)? = { BottomSheetDefaults.DragHandle() },
     content: @Composable ColumnScope.() -> Unit,
 ) = UnlessCovered(onDismissRequest) {
+    val holds by rememberUpdatedState(held)
     ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
+        // A close that began before the hold still reports its end here.
+        onDismissRequest = { if (!holds) onDismissRequest() },
         modifier = modifier,
         sheetState = sheetState,
+        // Refusing to hide is not enough. The sheet would follow the finger off the screen first, and a refused Back would leave it shrunk.
+        sheetGesturesEnabled = !held,
         shape = shape,
         containerColor = containerColor,
         scrimColor = scrimColor,
         dragHandle = dragHandle,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !held, shouldDismissOnClickOutside = !held),
         content = content,
     )
+    // The hold can begin while the sheet is half pulled or on its way out.
+    LaunchedEffect(held) { if (held) sheetState.show() }
 }
 
 /**

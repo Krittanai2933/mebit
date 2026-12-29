@@ -177,6 +177,9 @@ class PassphraseField(initial: String) {
     var rejected by mutableStateOf(false)
         private set
 
+    /** Whether closing the sheet now would lose something: the text is not what the sheet opened on. An emptied field counts, a refused character does not. */
+    val changed by derivedStateOf { text != initial }
+
     fun edit(raw: String) {
         text = englishOnly(raw)
         rejected = text.length != raw.length
