@@ -322,6 +322,23 @@ class CancelsOfAChainTest {
         assertEquals(guardLine(wallet.guardKey, 3, " cancel 2"), wallet.file.text)
     }
 
+    // A cleared chain that the file keeps beside the guard of another payment hears which of its transactions is out from the send that knows it, here one
+    // of another line. Of a chain of the build before, that send can know more than the line does.
+    @Test
+    fun aClearedChainKeptBesideAnotherGuardHearsFromTheSendThatIsOutWhetherItIsACancel() {
+        val first = UnconfirmedSend(txs[0].txid, 1_000L, txs[0].hex)
+        val cancel = UnconfirmedSend(txs[1].txid, 1_000L, txs[1].hex, listOf(txs[0].txid), holdsCancel = true)
+        for (mark in listOf(" cancel 1", " cancel")) for ((out, cancelled) in listOf(first to false, cancel to true)) {
+            val where = "a chain that ends '$mark', ${out.txid} is out"
+            val file = FakePlainFile().apply { text = "$thirdWallet ${SECOND_TX.txid} 1000 ${SECOND_TX.hex}\n" + clearedLine(TEST_CHECK, 3, mark) }
+            val text = file.text
+            val payments = PendingPayments(file)
+            payments.answered(otherWallet, out)
+            assertEquals(text, file.text, "$where: the line stays while the other guard stands")
+            assertEquals(FoundTx(out.txid, cancelled), payments.foundUntold(txs[2].txid), where)
+        }
+    }
+
     /** By the size of a chain, ends that no build writes. A number that says no more than the word alone does is one of them. */
     private val notWritten = mapOf(
         1 to listOf(" cancel", " cancel 0", " cancel 1", " cancel 1-1"),
