@@ -3181,6 +3181,7 @@ pub(crate) mod tests {
     use std::fs;
 
     mod cut_short_receive;
+    mod proven_blocks;
     mod spent_coins;
     mod two_reads;
 
@@ -3657,12 +3658,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// A row whose block, if any, nobody proved. `proven` is the row of one that is.
     fn hot(txid: &str, net_sats: i64, confirmations: u32, block_time: Option<u64>) -> HotTx {
         HotTx {
             txid: txid.to_string(),
             net_sats,
             confirmations,
             block_time,
+            block_proven: false,
+        }
+    }
+
+    fn proven(row: HotTx) -> HotTx {
+        HotTx {
+            block_proven: true,
+            ..row
         }
     }
 
@@ -7200,8 +7210,8 @@ pub(crate) mod tests {
                 hot(&id('c'), -500, 0, None),
                 hot(&id('d'), 300, 0, None),
                 hot(&id('e'), 200, 0, None),
-                hot(&id('a'), 1_000, 6, Some(1_790_000_000)),
-                hot(&id('b'), 1_000, 6, Some(1_790_000_000)),
+                proven(hot(&id('a'), 1_000, 6, Some(1_790_000_000))),
+                proven(hot(&id('b'), 1_000, 6, Some(1_790_000_000))),
             ],
             "each transaction once, netted over every address, the mempool first, ties in page order"
         );
@@ -8175,8 +8185,8 @@ pub(crate) mod tests {
             fake.history().unwrap(),
             [
                 hot(&id('2'), 500, 0, None),
-                hot(&paid, -7_000, 6, Some(1_790_000_000)),
-                hot(&funded, 10_000, 16, Some(1_790_000_000)),
+                proven(hot(&paid, -7_000, 6, Some(1_790_000_000))),
+                proven(hot(&funded, 10_000, 16, Some(1_790_000_000))),
             ]
         );
     }
@@ -11792,7 +11802,7 @@ pub(crate) mod tests {
         assert_eq!(
             detail(&fake, &id('1')).unwrap(),
             Some(HotTxDetail {
-                tx: hot(&id('1'), -7_000, 6, Some(1_790_000_000)),
+                tx: proven(hot(&id('1'), -7_000, 6, Some(1_790_000_000))),
                 block_height: Some(100),
                 inputs: vec![part(Some(&ext0), 10_000, TxoOwner::Receive)],
                 outputs: vec![
@@ -14183,7 +14193,7 @@ pub(crate) mod tests {
             &fake.store,
         )
         .unwrap();
-        let paid = |txid: &str| hot(txid, PAID_SATS as i64, 5, Some(1_790_000_000));
+        let paid = |txid: &str| proven(hot(txid, PAID_SATS as i64, 5, Some(1_790_000_000)));
         assert_eq!(
             listed,
             [

@@ -2679,7 +2679,7 @@ mod node_choice_tests {
 }
 
 #[cfg(test)]
-mod find_tx_tests {
+pub(crate) mod find_tx_tests {
     use super::node_choice_tests::MAINNET_IN_USE;
     use super::*;
     use std::sync::Arc;
@@ -2895,6 +2895,97 @@ mod find_tx_tests {
         });
         let wrong = wrong.into_inner().unwrap();
         assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    // Only a proven block makes the answer that a payment is final, and the question asks a host no more than the proof takes.
+    #[test]
+    fn a_question_says_in_a_block_only_once_the_block_is_proven_and_asks_no_more_than_that() {
+        struct Asked<'a>(Is, u64, &'a str, &'a Mutex<Vec<String>>);
+        impl Transport for Asked<'_> {
+            fn canonical(&self) -> &'static str {
+                ESPLORA_TESTNET4
+            }
+            fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+                let path = url.strip_prefix(ESPLORA_TESTNET4).unwrap();
+                let path = path.split('?').next().unwrap();
+                self.3.lock().unwrap().push(path.into());
+                if path != format!("/tx/{TXID}") {
+                    return Fake(self.0).get(url);
+                }
+                let status = r#"{"confirmed":true"#;
+                let Asked(_, height, block, _) = self;
+                Ok(format!(
+                    r#"{{"txid":"{TXID}","vin":[],"vout":[{{"value":1000}}],"size":100,"weight":400,"status":{status},"block_height":{height}{block}}}}}"#
+                ))
+            }
+            fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+                panic!("a question posts nothing")
+            }
+        }
+        let id = |hash: &str| format!(r#","block_hash":"{hash}""#);
+        let (tx, tip) = (format!("/tx/{TXID}"), "/blocks/tip/height".to_string());
+        let look = |height: u64| vec![format!("/block-height/{height}")];
+        for (host, height, block, seen, looks) in [
+            (Is::InBlock, TIP, id(BEST), TxSeen::InBlock, look(TIP)),
+            (
+                Is::InBlock,
+                TIP - 4,
+                id(BEST),
+                TxSeen::InBlock,
+                look(TIP - 4),
+            ),
+            (
+                Is::InBlock,
+                TIP - 4,
+                id(LOST),
+                TxSeen::Unconfirmed,
+                look(TIP - 4),
+            ),
+            (
+                Is::ThenNoBlock,
+                TIP - 4,
+                id(BEST),
+                TxSeen::Unconfirmed,
+                look(TIP - 4),
+            ),
+            (
+                Is::ThenLimitedBlock,
+                TIP - 4,
+                id(BEST),
+                TxSeen::Unconfirmed,
+                look(TIP - 4),
+            ),
+            (Is::ThenNoBlock, TIP - 5, id(BEST), TxSeen::InBlock, vec![]),
+            (
+                Is::ThenNoBlock,
+                TIP - 5,
+                String::new(),
+                TxSeen::InBlock,
+                vec![],
+            ),
+            (
+                Is::ThenNoBlock,
+                TIP - 4,
+                String::new(),
+                TxSeen::Unconfirmed,
+                vec![],
+            ),
+            (
+                Is::ThenNoBlock,
+                TIP + 1,
+                id(BEST),
+                TxSeen::Unconfirmed,
+                vec![],
+            ),
+        ] {
+            let asked = Mutex::default();
+            let host = Asked(host, height, &block, &asked);
+            let got = seen_on(&host, KeyNetwork::Test, &TXID.parse().unwrap(), &|| {});
+            let mut want = vec![tx.clone(), tip.clone()];
+            want.extend(looks);
+            assert_eq!(got.ok(), Some(seen), "at {height} with {block}");
+            assert_eq!(*asked.lock().unwrap(), want, "at {height} with {block}");
+        }
     }
 
     #[test]
@@ -3208,10 +3299,10 @@ mod find_tx_tests {
     }
 
     /// What a host on this computer answers a path: the status and the body, or None to hold the request.
-    type Says = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
+    pub(crate) type Says = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
 
     /// A host on this computer, and every path it was asked for.
-    fn serve(says: Says) -> (&'static str, Arc<Mutex<Vec<String>>>) {
+    pub(crate) fn serve(says: Says) -> (&'static str, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base: &'static str = format!("http://{}/api", listener.local_addr().unwrap()).leak();
@@ -3283,6 +3374,23 @@ mod find_tx_tests {
         let now: Vec<_> = net.chosen.hosts().iter().map(|host| host.base).collect();
         assert_eq!(now, hosts, "the hosts in use");
         chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
+    }
+
+    /// Runs `body` while the app's mainnet choice is `base` alone, already verified, whatever `body` leaves of that verdict.
+    pub(crate) fn read_from<T>(base: &'static str, body: impl FnOnce() -> T) -> T {
+        let _in_use = MAINNET_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut state = net_of(KeyNetwork::Main).chosen.state();
+            state.hosts = vec![HostSpec {
+                base,
+                operator: Operator::Blockstream,
+            }]
+            .leak();
+            state.verdict = Some(HostVerdict::Chosen(base, Instant::now()));
+        }
+        let read = body();
+        chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
+        read
     }
 
     fn ask() -> Result<TxSeen, MobileSignerError> {
