@@ -25,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::address_type::AddressType;
 use crate::ble::HwAccountKey;
 use crate::chain::{
-    ChainSource, Confirmed, EsploraSource, Http, Operator, Summary, TxView, Txo, Utxo, WINDOW,
-    check_network, history_error, throttled, tx_error,
+    ChainSource, EsploraSource, Http, Operator, Summary, TxView, Txo, Utxo, WINDOW, check_network,
+    history_error, throttled, tx_error,
 };
 use crate::proof::{Anchor, NotProven, prove_use, verify};
 use crate::scan::{ChainScan, Event, GAP, Proof, ScanStatus, Seen, Step, step};
@@ -1139,6 +1139,11 @@ pub struct HotTx {
     /// Unix seconds of the block that holds it. Null while unconfirmed, and when the server gives
     /// 0 or a time after the start of 2100, which the app could not print.
     pub block_time: Option<u64>,
+    /// Whether that block is six deep, or the server named it on its best chain when asked. False while
+    /// unconfirmed, and while that question failed, when `confirmations` may count a block a reorg took.
+    /// Only this may say that a payment is final.
+    #[uniffi(default = false)]
+    pub block_proven: bool,
 }
 
 // 2100-01-01T00:00:00Z. The app prints a block time with a date formatter that wraps on absurd
@@ -1244,7 +1249,7 @@ pub(crate) fn history_by<K: Owner>(
 
 /// The latest transactions of the `used` addresses, each once and read against `own`, every address the wallet counts:
 /// the mempool first, then confirmed transactions newest first. No request when nothing is used, else one page per used
-/// address, the tip and `forget_lost_blocks`'s looks. The tail a one-key wallet and a several-key wallet share, so both
+/// address, the tip and `check_blocks`'s looks. The tail a one-key wallet and a several-key wallet share, so both
 /// net and order by one rule. The coins of `own` that a recent one spends are recorded as spent, because the server
 /// that lists coins may lag behind the one that listed the payment, and the app stops guarding a payment it sees here.
 fn history_over(
@@ -1258,7 +1263,7 @@ fn history_over(
         return Ok(Vec::new());
     }
     let (mut pages, tip) = source.history(used)?;
-    forget_lost_blocks(source, pages.iter_mut().flatten(), tip);
+    check_blocks(source, pages.iter_mut().flatten(), tip);
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
     let recent = pages.iter().flatten().filter(|tx| {
         tx.confirmed
@@ -1281,26 +1286,33 @@ fn own_coins<'a>(tx: &'a TxView, own: &'a [&str]) -> impl Iterator<Item = OutPoi
 /// How many confirmations a block needs before the source's word that it holds a transaction is believed without a look.
 const BELIEVED_DEPTH: u64 = 6;
 
-/// Forgets the block of each of `txs` that sits fewer than `BELIEVED_DEPTH` blocks deep at `tip` when the source's best
-/// chain names another block at that height. A reorg took that block, yet a host can still name it for the transaction
-/// while its own `/block-height` names the new one (testnet4, 25 Nov 2026), so the transaction reads as unconfirmed, as
-/// it is. One read per distinct height, and none when every block is deeper. Only another block counts as proof: the
-/// source's word stands for a block it gave no id for, a block above `tip`, a height it answers it has no block at (a
-/// backend behind a load balancer can lag a block behind the one that gave the tip), and every block when the look
-/// fails, so the look never costs the history it checks.
-pub(crate) fn forget_lost_blocks<'a>(
+/// Checks the block of each of `txs` against the source's best chain at `tip`. One `BELIEVED_DEPTH` blocks deep is `proven`
+/// without a look, and a shallower one when the source names it at its height. When the source names another block there, a
+/// reorg took this one, yet a host can still name it for the transaction (testnet4, 25 Nov 2026), so it is forgotten and the
+/// transaction reads as unconfirmed, as it is. One read per distinct height, and none when every block is deeper. All else
+/// keeps the source's word unproven: a block it gave no id for, a block above `tip`, a height it answers it has no block at
+/// (a backend behind a load balancer can lag a block behind the one that gave the tip), and every shallow block when the
+/// look fails. So the look never costs the history it checks, and a guard against paying twice does not go on that word.
+pub(crate) fn check_blocks<'a>(
     source: &dyn ChainSource,
     txs: impl IntoIterator<Item = &'a mut TxView>,
     tip: u64,
 ) {
-    let shallow = |block: &Confirmed| {
-        block.block_hash.is_some() && block.height <= tip && tip - block.height < BELIEVED_DEPTH - 1
-    };
-    let txs: Vec<&mut TxView> = txs
-        .into_iter()
-        .filter(|tx| tx.confirmed.as_ref().is_some_and(shallow))
-        .collect();
-    let mut heights: Vec<u64> = txs
+    let mut shallow = Vec::new();
+    for tx in txs {
+        let Some(block) = &mut tx.confirmed else {
+            continue;
+        };
+        let Some(above) = tip.checked_sub(block.height) else {
+            continue;
+        };
+        if above >= BELIEVED_DEPTH - 1 {
+            block.proven = true;
+        } else if block.block_hash.is_some() {
+            shallow.push(tx);
+        }
+    }
+    let mut heights: Vec<u64> = shallow
         .iter()
         .filter_map(|tx| Some(tx.confirmed.as_ref()?.height))
         .collect();
@@ -1310,27 +1322,16 @@ pub(crate) fn forget_lost_blocks<'a>(
         return;
     };
     let best: HashMap<u64, Option<BlockHash>> = heights.iter().copied().zip(found).collect();
-    for tx in txs {
-        if tx.confirmed.as_ref().is_some_and(|block| {
-            best[&block.height].is_some_and(|hash| Some(hash) != block.block_hash)
-        }) {
-            tx.confirmed = None;
+    for tx in shallow {
+        let Some(block) = &mut tx.confirmed else {
+            continue;
+        };
+        match best[&block.height] {
+            None => {}
+            there if there == block.block_hash => block.proven = true,
+            Some(_) => tx.confirmed = None,
         }
     }
-}
-
-/// Whether the source shows that `block` is on its best chain at `tip`: `BELIEVED_DEPTH` blocks deep, or named by the
-/// source at its height. A failed look and all else that `forget_lost_blocks` leaves on the source's word are a no here,
-/// because this answer decides whether a payment is final and not how a history reads.
-pub(crate) fn proven_block(source: &dyn ChainSource, block: &Confirmed, tip: u64) -> bool {
-    let Some(above) = tip.checked_sub(block.height) else {
-        return false;
-    };
-    above >= BELIEVED_DEPTH - 1
-        || block.block_hash.is_some()
-            && source
-                .best_blocks(&[block.height])
-                .is_ok_and(|best| best == [block.block_hash])
 }
 
 fn merge_history(
@@ -1377,20 +1378,21 @@ fn hot_tx(tx: &TxView, tip: u64, own: &[&str]) -> Result<HotTx, String> {
         }
     }
 
-    let (confirmations, block_time) = match &tx.confirmed {
+    let (confirmations, block_time, block_proven) = match &tx.confirmed {
         Some(block) => {
             // A lagging backend or a reorg can leave the tip below the height. That still reads 1.
             let depth = tip.saturating_sub(block.height).saturating_add(1);
             let time = block.time.filter(|t| (1..=LATEST_BLOCK_TIME).contains(t));
-            (u32::try_from(depth).unwrap_or(u32::MAX), time)
+            (u32::try_from(depth).unwrap_or(u32::MAX), time, block.proven)
         }
-        None => (0, None),
+        None => (0, None, false),
     };
     Ok(HotTx {
         txid: tx.txid.clone(),
         net_sats: net,
         confirmations,
         block_time,
+        block_proven,
     })
 }
 
@@ -1501,7 +1503,7 @@ fn detail_of(
     detail_by(source, &account, &txid, store)
 }
 
-/// `detail_of` once the txid and the wallet are known: `/tx/{txid}`, then the tip, then `forget_lost_blocks`'s look.
+/// `detail_of` once the txid and the wallet are known: `/tx/{txid}`, then the tip, then `check_blocks`'s look.
 pub(crate) fn detail_by(
     source: &dyn ChainSource,
     addresses: &dyn AddressSource,
@@ -1511,7 +1513,7 @@ pub(crate) fn detail_by(
     let Some((mut tx, tip)) = source.tx(txid)? else {
         return Ok(None);
     };
-    forget_lost_blocks(source, [&mut tx], tip);
+    check_blocks(source, [&mut tx], tip);
     hot_detail(&tx, tip, txid, &own_addresses(addresses, store)?).map(Some)
 }
 

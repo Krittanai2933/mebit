@@ -551,7 +551,13 @@ public data class HotTx (
      * Unix seconds of the block that holds it. Null while unconfirmed, and when the server gives
      * 0 or a time after the start of 2100, which the app could not print.
      */
-    var `blockTime`: kotlin.ULong?
+    var `blockTime`: kotlin.ULong?, 
+    /**
+     * Whether that block is six deep, or the server named it on its best chain when asked. False while
+     * unconfirmed, and while that question failed, when `confirmations` may count a block a reorg took.
+     * Only this may say that a payment is final.
+     */
+    var `blockProven`: kotlin.Boolean = false
 ) {
     public companion object
 }

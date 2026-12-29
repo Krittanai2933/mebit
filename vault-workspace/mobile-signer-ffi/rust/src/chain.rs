@@ -15,7 +15,7 @@ use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::{Address, BlockHash, Transaction, TxMerkleNode, Txid};
 use serde_json::Value;
 
-use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, proven_block};
+use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, check_blocks};
 use crate::proof::NotProven;
 use crate::{KeyNetwork, MobileSignerError};
 
@@ -106,9 +106,11 @@ pub(crate) struct Confirmed {
     pub(crate) height: u64,
     /// Unix seconds as the source gave them, unchecked.
     pub(crate) time: Option<u64>,
-    /// The block's id, or None when the source gave none that reads as one. A proof needs it, and so does the history's
-    /// check that a shallow block is still on the source's best chain (`hot_wallet::forget_lost_blocks`).
+    /// The block's id, or None when the source gave none that reads as one. A proof needs it, and so does the check that a
+    /// shallow block is still on the source's best chain (`hot_wallet::check_blocks`).
     pub(crate) block_hash: Option<BlockHash>,
+    /// Whether that check showed the block there. Until it ran, and after a look that failed, this is only the source's word.
+    pub(crate) proven: bool,
 }
 
 /// A transaction's place in its block's merkle tree, as Electrum's protocol and Esplora give it.
@@ -470,6 +472,7 @@ fn tx_view(tx: &Value) -> Result<TxView, String> {
             height,
             time: status["block_time"].as_u64(),
             block_hash: status["block_hash"].as_str().and_then(|h| h.parse().ok()),
+            proven: false,
         })
     } else {
         None
@@ -1284,10 +1287,10 @@ pub(crate) fn find_on<T: Transport + Send + 'static>(
 
 /// What `host` says of `txid`. An error is no answer. Only the transaction itself says that the host knows it, as for
 /// `shows`, and it says so even when the rest of the answer, the tip or the look at its block fails, because a payment that
-/// is out must never read as one that is not. It is in a block only by `proven_block`, so each of those failures leaves it
-/// unconfirmed. `known` runs as soon as the host shows the transaction, because the requests after that can outlast the
-/// caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says that the host does not know it.
-/// Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
+/// is out must never read as one that is not. It is in a block only once `check_blocks` proved the block, so each of those
+/// failures leaves it unconfirmed. `known` runs as soon as the host shows the transaction, because the requests after that
+/// can outlast the caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says that the host does
+/// not know it. Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
 fn seen_on(
     host: &dyn Transport,
     network: KeyNetwork,
@@ -1313,19 +1316,18 @@ fn seen_on(
         return Err(bad("the answer is another transaction".into()));
     }
     known();
-    let Ok(TxView {
-        confirmed: Some(block),
-        ..
-    }) = tx_view(&tx)
-    else {
+    let Ok(mut tx) = tx_view(&tx) else {
         return Ok(TxSeen::Unconfirmed);
     };
-    Ok(
-        match get("/blocks/tip/height").map(|text| tip_height(&text)) {
-            Ok(Ok(tip)) if proven_block(&EsploraSource(host), &block, tip) => TxSeen::InBlock,
-            _ => TxSeen::Unconfirmed,
-        },
-    )
+    if tx.confirmed.is_some()
+        && let Ok(Ok(tip)) = get("/blocks/tip/height").map(|text| tip_height(&text))
+    {
+        check_blocks(&EsploraSource(host), [&mut tx], tip);
+    }
+    Ok(match tx.confirmed {
+        Some(block) if block.proven => TxSeen::InBlock,
+        _ => TxSeen::Unconfirmed,
+    })
 }
 
 /// One host asked by itself, for `chain_find_tx`: no pick, no retry and no verdict, so the question changes nothing of
