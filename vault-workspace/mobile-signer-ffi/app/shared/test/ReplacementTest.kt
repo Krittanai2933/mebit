@@ -740,7 +740,8 @@ class ReplacementTest {
         form.destination = OTHER_PAYEE
         assertTrue(payments.letGo(OWN_LINE, FIRST, SIGNED_TXID))
         assertNull(assertIs<Swap.Changed>(payments.swap(OWN_LINE, FIRST, BUMP_GUARD)).now)
-        assertEquals(mapOf(SIGNED_TXID to SIGNED_TXID, BUMP.first to SIGNED_TXID), payments.untold)
+        val found = FoundTx(SIGNED_TXID, cancelled = false)
+        assertEquals(mapOf(SIGNED_TXID to found, BUMP.first to found), payments.untold)
     }
 
     @Test

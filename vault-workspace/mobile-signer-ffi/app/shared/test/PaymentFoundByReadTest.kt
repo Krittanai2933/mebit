@@ -410,7 +410,8 @@ class PaymentFoundByReadTest {
                 wallet.reads()
             }
             assertEquals(null to emptyMap(), lost.payments.run { foundUntold(FIRST_TX.txid) to untold }, "$lost: its form says it")
-            assertEquals(FIRST_TX.txid to mapOf(FIRST_TX.txid to FIRST_TX.txid), others.payments.run { foundUntold(FIRST_TX.txid) to untold }, "$others: its form holds another payment")
+            val found = FoundTx(FIRST_TX.txid, cancelled = false)
+            assertEquals<Any>(found to mapOf(FIRST_TX.txid to found), others.payments.run { foundUntold(FIRST_TX.txid) to untold }, "$others: its form holds another payment")
             others.opensSend()
             others.reads()
             assertEquals(FIRST_TX.txid, others.form.found?.txid, "$others")
@@ -427,7 +428,7 @@ class PaymentFoundByReadTest {
             wallet.listed = listing(FIRST_TX)
             wallet.reads()
             assertNotNull(wallet.file.text, "$wallet: the guard file")
-            assertEquals(mapOf(FIRST_TX.txid to FIRST_TX.txid), wallet.payments.untold, "$wallet")
+            assertEquals(mapOf(FIRST_TX.txid to FoundTx(FIRST_TX.txid, cancelled = false)), wallet.payments.untold, "$wallet")
             wallet.file.failDelete = false
             wallet.reads()
             assertNull(wallet.file.text, "$wallet: the guard file after the next read")
