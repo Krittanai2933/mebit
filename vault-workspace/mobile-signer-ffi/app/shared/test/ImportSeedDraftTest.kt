@@ -283,4 +283,27 @@ class ImportSeedDraftTest {
         f.edit("pass1")
         assertFalse(f.rejected)
     }
+
+    /** Whether the sheet would lose something if it closed now. */
+    @Test
+    fun aPassphraseFieldIsChangedWhileItsTextDiffersFromTheOneItOpenedOn() {
+        for (opened in listOf("", "TREZOR")) {
+            val f = PassphraseField(opened)
+            assertFalse(f.changed, "nothing typed on '$opened'")
+            f.edit(opened + "ก")
+            assertFalse(f.changed, "a refused character is lost already")
+            assertTrue(f.rejected)
+            f.edit("$opened ")
+            assertTrue(f.changed, "a space is a character of a passphrase")
+            f.edit(opened)
+            assertFalse(f.changed, "put back as it was")
+            f.edit(opened + "x")
+            assertTrue(f.changed)
+        }
+        val f = PassphraseField("TREZOR")
+        f.edit("trezor")
+        assertTrue(f.changed, "another case is another passphrase")
+        f.edit("")
+        assertTrue(f.changed, "emptied: the earlier one is still set on the page")
+    }
 }

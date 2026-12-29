@@ -6,6 +6,7 @@ import com.mebit.app.CoverableWindowsRuleTest.Companion.sourcesOf
 import com.mebit.app.CoverableWindowsRuleTest.Companion.token
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -61,6 +62,17 @@ class SecretFieldRuleTest {
                 assertTrue(Regex(part).containsMatchIn(callOf(field, source)), "the field at line ${before.count { it == '\n' } + 1} has no $part")
             }
         }
+    }
+
+    /** Compose keeps a text off the clipboard while it is drawn as dots, and lets it be copied once the user has it shown. */
+    @Test
+    fun aSecretThatCanBeDrawnAsDotsIsKeptFromTheClipboardAlsoWhileItShows() {
+        val source = code.getValue("shared/src/feature/onboarding/ImportSeedScreen.kt")
+        val dotted = token("SecretField").findAll(source).filter { source.startsWith("(", it.range.last + 1) && "visualTransformation" in callOf(it, source) }.toList()
+        assertEquals(1, dotted.size, "the passphrase field")
+        val before = source.substring(0, dotted.single().range.first).trimEnd()
+        val given = assertNotNull(Regex("""\bKeptFromClipboard\s*\{\s*(\w+)\s*->$""").find(before), "the field is drawn inside KeptFromClipboard").groupValues[1]
+        assertTrue(Regex("""\bmodifier\s*=\s*$given\b""").containsMatchIn(callOf(dotted.single(), source)), "and takes the modifier it is given")
     }
 
     /** Compose reports a field with a password keyboard type or with dots to Android's autofill as a password, and the phone offers to save it. */
