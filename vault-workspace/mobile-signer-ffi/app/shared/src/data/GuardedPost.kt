@@ -31,11 +31,11 @@ data class UnconfirmedSend(
 ) : Unsettled {
     /**
      * The transaction of this chain that [history] shows is out, which settles it, or null. It is the txid or one this replaced, and once the
-     * chain holds a cancel only one with a block behind it, because until a block holds one transaction of the chain the payment it cancels
-     * may still confirm.
+     * chain holds a cancel only one in a block that is proven ([HotTx.blockProven]), because until a block holds one transaction of the chain the
+     * payment it cancels may still confirm. An unproven one may be a block that a reorg took, so a later read settles it.
      */
     fun foundIn(history: List<HotTx>): String? =
-        history.filter { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.confirmations > 0u) }.maxByOrNull { it.confirmations }?.txid
+        history.filter { (it.txid == txid || it.txid in replaces) && (!holdsCancel || it.blockProven) }.maxByOrNull { it.confirmations }?.txid
 }
 
 /** The guard file is on the phone but cannot be read or decoded, so a payment may be out whose txid and time are lost. No explorer can settle it, only the user. */

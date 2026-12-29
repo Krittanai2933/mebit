@@ -54,8 +54,8 @@ internal class OneKeyGuard(
     /**
      * The transaction that shows [guard] settled, or null: this wallet's [history] lists it, or for the key's older guard [lookUp] finds a payment
      * of its chain by txid. The older one may be of any wallet of the key, one that no list on the phone names included, so no one wallet's
-     * history can speak for it. A payment found that way needs a block, because an explorer still answers a txid whose block went stale, as
-     * unconfirmed. A failed [lookUp] settles nothing.
+     * history can speak for it. A payment found that way needs a block that is proven ([HotTx.blockProven]), because an explorer still answers a
+     * txid whose block went stale. A failed [lookUp] settles nothing.
      */
     fun foundIn(guard: UnconfirmedSend, history: List<HotTx>, lookUp: (txid: String) -> HotTxDetail?): String? {
         guard.foundIn(history)?.let { return it }
@@ -67,10 +67,10 @@ internal class OneKeyGuard(
                 null
             }
         }
-        return guard.foundIn(found.filter { it.confirmations > 0u })
+        return guard.foundIn(found.filter { it.blockProven })
     }
 
-    /** Whether only a block settles [guard]: once its chain holds a cancel, and always for the key's older guard, as in [foundIn]. */
+    /** Whether only a proven block settles [guard]: once its chain holds a cancel, and always for the key's older guard, as in [foundIn]. */
     fun needsBlock(guard: Unsettled): Boolean = guard is UnconfirmedSend && (guard.holdsCancel || guard.txid == (ofKey() as? UnconfirmedSend)?.txid)
 
     /** The guard file's key for the line that holds [guard]: the fingerprint for an older one, else this wallet's own. */
