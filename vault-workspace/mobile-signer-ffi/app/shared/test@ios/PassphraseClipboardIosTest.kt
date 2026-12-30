@@ -1,16 +1,22 @@
 package com.mebit.app.feature.onboarding
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.uikit.LocalNativeTextInputContext
 import androidx.compose.ui.unit.IntSize
 import com.mebit.app.KeptFromClipboard
@@ -195,13 +201,28 @@ class PassphraseClipboardIosTest {
     }
 
     @Test
-    fun aScreenReadersCopyAndCutDoNothing() = hiddenAndShown { how ->
-        selected(TextRange(0, SECRET.length))
-        for (key in listOf(SemanticsActions.CopyText, SemanticsActions.CutText)) {
-            val action = node(PASSPHRASE).config.getOrNull(key)?.action
-            assertFalse(action?.invoke() ?: false, "$how: ${key.name} says it was done")
-            rest()
-            assertEquals(SECRET, text, "$how: ${key.name}")
+    fun aScreenReadersCopyAndCutDoNothing() {
+        hiddenAndShown { how ->
+            selected(TextRange(0, SECRET.length))
+            for (key in listOf(SemanticsActions.CopyText, SemanticsActions.CutText)) {
+                assertFalse(node(PASSPHRASE).config.getOrNull(key)?.action?.invoke() ?: false, "$how: ${key.name} says it was done")
+                rest()
+                assertEquals(SECRET, text, "$how: ${key.name}")
+            }
+        }
+        // Compose offers neither for a field that was drawn as dots at first, even once it shows. It does for one that shows from the start.
+        runBlocking {
+            var value by mutableStateOf(TextFieldValue(SECRET, TextRange(0, SECRET.length)))
+            val phone = PhoneInHand(currentCoroutineContext(), SHEET, PASSPHRASE) {
+                KeptFromClipboard { kept -> BasicTextField(value, { value = it }, kept.testTag(PASSPHRASE)) }
+            }
+            phone.rest()
+            for (key in listOf(SemanticsActions.CopyText, SemanticsActions.CutText)) {
+                assertFalse(assertNotNull(phone.node(PASSPHRASE).config.getOrNull(key)?.action, key.name).invoke(), "${key.name} says it was done")
+                phone.rest()
+                assertEquals(SECRET, phone.text, key.name)
+            }
+            phone.close()
         }
     }
 
