@@ -407,16 +407,21 @@ class HeldSheetIosTest {
     }
 
     @Test
-    fun quickLettersAreAllTakenAndTheKeyboardStaysUpAtTheFirstOne() {
+    fun quickLettersAreAllTakenAndTheSheetAndTheKeyboardStayAtTheFirstOne() {
         for (atOnce in listOf(true, false)) onEachPage {
             val asked = opened.toList()
             assertEquals(1, asked.size, "${kept.where}: the field asked for the keyboard once")
-            for (letter in QUICK) {
-                keys(letter.toString())
-                if (!atOnce) frame()
+            forgetTops()
+            // Typed, taken back, and typed again, so the sheet is held, let go and held.
+            repeat(3) { round ->
+                for (letter in QUICK) {
+                    if (round == 1) backspace() else keys(letter.toString())
+                    if (!atOnce) frame()
+                }
             }
             rest()
             assertEquals(QUICK, text, kept.where)
+            assertEquals(1, tops.size, "${kept.where}: the sheet moved: $tops")
             assertEquals(asked, opened.toList(), "${kept.where}: a new request takes the keyboard down and up again")
             press("cta_passphrase_use")
             assertEquals(QUICK, kept.passphrase(), kept.where)
