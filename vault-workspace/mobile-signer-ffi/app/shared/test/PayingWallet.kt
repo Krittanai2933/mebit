@@ -269,6 +269,9 @@ internal class PayingPhoneWallet(
 
     /** Runs while the core signs the next fee bump or cancel. */
     var onReplace: () -> Unit = {}
+
+    /** Runs while the core quotes the payment for Review. */
+    var onQuote: () -> Unit = {}
     val chain = PhoneSingleSigChain(
         phoneWallet(fingerprint, network),
         keyLink = linkTo { key },
@@ -277,7 +280,10 @@ internal class PayingPhoneWallet(
         nowSeconds = ::now,
         prepareAtRate = { _, _, _, _, to, sats, rate -> prepared(next(to), sats.toLong(), rate) },
         prepareAll = { _, _, _, _, to, rate -> prepared(next(to), ALL_SATS, rate) },
-        quoteSend = { _, _, _, _, _, sats, rate -> QuotedSend(rate * 141uL, sats ?: ALL_SATS.toULong(), 0uL, 141uL) },
+        quoteSend = { _, _, _, _, _, sats, rate ->
+            onQuote()
+            QuotedSend(rate * 141uL, sats ?: ALL_SATS.toULong(), 0uL, 141uL)
+        },
         bumpAtRate = { _, _, _, _, _, rate ->
             onReplace()
             prepared(bump, bumpSats, rate)
