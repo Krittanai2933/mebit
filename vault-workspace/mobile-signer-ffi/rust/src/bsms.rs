@@ -179,7 +179,6 @@ fn read_descriptor(
     }
     match wallet_describe(stored.clone(), network) {
         Ok(shape) => Ok((stored, shape, form)),
-        // shortcut: script.rs words its refusals as text, so these three are told apart by their wording.
         Err(e) => {
             let why = e.to_string();
             let found = if why.contains("same key") {
@@ -191,6 +190,8 @@ fn read_descriptor(
                 Some("two keys from one phrase")
             } else if why.contains("at most") {
                 Some("more than 15 keys")
+            } else if why.contains("this wallet's keys are at") {
+                Some("key path")
             } else {
                 None
             };
@@ -539,10 +540,12 @@ mod tests {
         );
         // An xpub at the testnet coin type is not this wallet's key.
         let at_1 = main.replace("48'/0'/0'/2'", "48'/1'/0'/2'");
-        assert!(matches!(
+        assert_eq!(
             wallet_file_read(at_1, KeyNetwork::Main),
-            WalletFileRead::Unreadable { .. }
-        ));
+            WalletFileRead::Unsupported {
+                found: "key path".into(),
+            }
+        );
     }
 
     #[test]
@@ -795,5 +798,35 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_sortedmulti_wallet_on_another_key_path_is_unsupported_not_unreadable() {
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let mut wrong = Vec::new();
+        for path in ["48'/1'/0'/1'", "45'"] {
+            let at = bitcoin::bip32::DerivationPath::from_str(path).unwrap();
+            let keys = [1, 2, 3].map(|seed| {
+                let master = crate::script::tests::soft_master(seed);
+                let account = master.derive_priv(&secp, &at).unwrap();
+                let xpub = bitcoin::bip32::Xpub::from_priv(&secp, &account);
+                format!("[{}/{path}]{xpub}", master.fingerprint(&secp))
+            });
+            let read = wallet_file_read(format!("wsh(sortedmulti(2,{}))", keys.join(",")), NET);
+            if read
+                != (WalletFileRead::Unsupported {
+                    found: "key path".into(),
+                })
+            {
+                wrong.push(format!("{path}: {read:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+        let tampered_origin = two_of_three().replace("48'/1'/0'/2'", "45'");
+        assert!(matches!(
+            wallet_file_read(tampered_origin, NET),
+            WalletFileRead::Unreadable { .. }
+        ));
     }
 }
