@@ -1,11 +1,14 @@
 package com.mebit.app.data
 
+import com.mebit.ffi.signer.AddressType
 import com.mebit.ffi.signer.KeyNetwork
 import com.mebit.ffi.signer.WalletFileFormat
 import com.mebit.ffi.signer.WalletFileRead
 import com.mebit.ffi.signer.WalletImport
 import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletShape
+import com.mebit.ffi.signer.hotAccountXpub
+import com.mebit.ffi.signer.walletFileRead
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -109,9 +112,22 @@ class WalletImportTextTest {
         assertEquals("มีกุญแจจาก phrase เดียวกันสองดอก", unsupportedLine("duplicate keys"))
         assertEquals("มีกุญแจจาก phrase เดียวกันสองดอก", unsupportedLine("two keys from one phrase"))
         assertEquals("มีกุญแจเกิน 15 ดอก", unsupportedLine("more than 15 keys"))
-        listOf("key suffix /5/*", "mixed key suffixes", "path restriction /0/*").forEach {
+        listOf("key path", "key suffix /5/*", "mixed key suffixes", "path restriction /0/*").forEach {
             assertEquals("เส้นทางกุญแจแบบนี้ยังไม่รองรับ", unsupportedLine(it), it)
         }
+    }
+
+    @Test
+    fun aSortedmultiWalletOnAnotherKeyPathShowsTheUnsupportedPathLine() {
+        val keys = listOf("", "other").map { passphrase ->
+            val account = hotAccountXpub(PUBLIC_WORDS_12, passphrase, KeyNetwork.TEST, AddressType.NATIVE_SEGWIT)
+            "[${account.masterFingerprint}/${account.derivationPath.removePrefix("m/")}]${account.xpub}"
+        }
+        val read = walletFileRead("wsh(sortedmulti(2,${keys.joinToString(",")}))", KeyNetwork.TEST)
+        assertEquals(
+            ImportProblem("รูปแบบนี้ยังไม่รองรับ", "รองรับเฉพาะ wsh(sortedmulti(…))\nเส้นทางกุญแจแบบนี้ยังไม่รองรับ"),
+            problemOf(read, KeyNetwork.TEST),
+        )
     }
 
     @Test

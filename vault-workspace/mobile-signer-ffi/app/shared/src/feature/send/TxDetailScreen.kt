@@ -351,15 +351,17 @@ internal fun WholeTxid(txid: String, tag: String) {
     Text(txid.chunked(8).joinToString(" "), color = MbNavyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp, modifier = Modifier.testTag(tag))
 }
 
-/** Copies on a tap and says so for a moment, as Receive's copy button does. */
+/** Copies on a tap and says so for a moment, as Receive's copy button does. A screen reader hears [which] thing it copies after its word, when several look the same. */
 @Composable
-internal fun CopyChip(copied: Boolean, tag: String, onClick: () -> Unit) {
+internal fun CopyChip(copied: Boolean, tag: String, which: String? = null, onClick: () -> Unit) {
+    val word = if (copied) "คัดลอกแล้ว" else "คัดลอก"
     Text(
-        if (copied) "คัดลอกแล้ว" else "คัดลอก",
+        word,
         color = MbNavy,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(MbChip).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp).testTag(tag),
+        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(MbChip).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { if (which != null) contentDescription = "$word $which" }.testTag(tag),
     )
 }
 
