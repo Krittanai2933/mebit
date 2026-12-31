@@ -3471,8 +3471,8 @@ class NavHostIosTest {
             tap("replacement_confirm")
             slow.hasIt()
             wallet.clock += 60
-            // Only a block settles a chain that holds a cancel.
-            aReadEnds(wallet, listing(found, confirmations = 1u))
+            // Only a proven block settles a chain that holds a cancel.
+            aReadEnds(wallet, listing(found, confirmations = 1u, proven = true))
             waitsForItsPost(visit, SendPage.Review, "$where, still running")
             slow.answers()
             showsTheSlipOf(if (found === FIRST_TX) paid(FIRST_TX) else paid(BUMP_TX, feeSats = 2_115, rateSatVb = null, at = at), visit, where)
@@ -3653,10 +3653,12 @@ class NavHostIosTest {
             tap("replacement_confirm")
             until(if (answer === POST_OUT) "replacement_out" else "replacement_unknown")
             settle()
-            aReadEnds(wallet, listing(found))
-            assertEquals(0, visit.opened, "in no block")
-            assertNotNull(wallet.guard, "in no block")
-            aReadEnds(wallet, listing(found, confirmations = 1u))
+            for ((where, listed) in listOf("in no block" to listing(found), "in a block that nobody proved" to listing(found, confirmations = 2u, proven = false))) {
+                aReadEnds(wallet, listed)
+                assertEquals(0, visit.opened, where)
+                assertNotNull(wallet.guard, where)
+            }
+            aReadEnds(wallet, listing(found, confirmations = 1u, proven = true))
             if (found === FIRST_TX) return@postedHere showsTheSlipOf(paid(FIRST_TX), visit, "the cancel came too late")
             staysWithItsLine(visit, SendPage.Review, "the cancel", "payment_found_cancelled")
             assertEquals(null, wallet.sent, "a cancel pays nobody")
@@ -4451,7 +4453,9 @@ class NavHostIosTest {
             inTheNextRun(before) { visit ->
                 type("s4_address", PAYEE)
                 type("s4_amount", "0.001")
-                aReadEnds(visit.wallet, listing(held, confirmations = 1u))
+                aReadEnds(visit.wallet, listing(held, confirmations = 1u, proven = false))
+                assertEquals(emptyList(), saysWhereItWent(), "$line: nobody proved the block")
+                aReadEnds(visit.wallet, listing(held, confirmations = 1u, proven = true))
                 assertEquals(listOf(outLine(line, held.txid)), saysWhereItWent())
                 assertEquals(listOf(PAYEE, "0.001"), form(), "$line: what is typed")
             }
@@ -4531,7 +4535,7 @@ class NavHostIosTest {
             assertTrue(wallet.chain.prepareReplacementNow(Replacement.Cancel, 20))
             assertEquals(Repost.Unknown, wallet.chain.postReplacementNow())
             wallet.opensSend()
-            opensSendAndClears(wallet, listing(held, confirmations = 1u), outLine(line, held.txid), line) {}
+            opensSendAndClears(wallet, listing(held, confirmations = 1u, proven = true), outLine(line, held.txid), line) {}
         }
     }
 
@@ -5245,7 +5249,7 @@ class NavHostIosTest {
         }
         for ((out, line) in listOf(SECOND_TX to "ยกเลิกรายการนี้แล้ว", CANCEL_TX to "ส่งรายการเดิมออกไปแล้ว", FIRST_TX to "ส่งรายการเดิมออกไปแล้ว")) {
             inTheNextRun(twoCancels()) { visit ->
-                aReadEnds(visit.wallet, listing(out, confirmations = 1u))
+                aReadEnds(visit.wallet, listing(out, confirmations = 1u, proven = true))
                 assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "a read of ${out.txid}")
             }
             clearsOnSend(twoCancels().nextRun().apply { reads() }) { nodes, visit ->
@@ -5313,12 +5317,12 @@ class NavHostIosTest {
             tap("replacement_confirm")
             until("replacement_out")
             settle()
-            aReadEnds(wallet, listing(CANCEL_TX)) {
-                assertTrue("replacement_out" in tags(), "a cancel in no block still waits: ${texts()}")
-                assertFalse(tags().any { it.startsWith("payment_found") }, "a cancel in no block: ${texts()}")
+            for ((where, listed) in listOf("in no block" to listing(CANCEL_TX), "in a block that nobody proved" to listing(CANCEL_TX, confirmations = 2u, proven = false))) aReadEnds(wallet, listed) {
+                assertTrue("replacement_out" in tags(), "a cancel $where still waits: ${texts()}")
+                assertFalse(tags().any { it.startsWith("payment_found") }, "a cancel $where: ${texts()}")
                 assertFalse(takesATap("cta_s5_sign"))
             }
-            aReadEnds(wallet, listing(CANCEL_TX, confirmations = 1u)) {
+            aReadEnds(wallet, listing(CANCEL_TX, confirmations = 1u, proven = true)) {
                 assertFalse(texts().any { "ส่งออกไปแล้ว" in it }, texts().toString())
                 assertFalse(takesATap("cta_s5_sign"))
             }
@@ -5386,7 +5390,7 @@ class NavHostIosTest {
         cancelled.answer = POST_UNKNOWN
         assertTrue(cancelled.chain.prepareReplacementNow(Replacement.Cancel, 20))
         assertEquals(Repost.Unknown, cancelled.chain.postReplacementNow())
-        cancelled.listed = listing(CANCEL_TX, confirmations = 1u)
+        cancelled.listed = listing(CANCEL_TX, confirmations = 1u, proven = true)
         cancelled.reads()
         val replaced = listOf(SendPage.Send, SendPage.Review).flatMap { page ->
             listOf(
@@ -5542,7 +5546,7 @@ class NavHostIosTest {
     // The page whose groups and copy button the lines above share.
     @Test
     fun theTransactionDetailPageShowsAndCopiesItsWholeTxid(): Unit = runBlocking {
-        Screen { S8TxDetailScreen(listing(FIRST_TX, confirmations = 3u).single(), { TxDetailLoad.NotFound }, "กระเป๋า", KeyNetwork.TEST, QuoteCache({ null }, { 0L }), {}, {}) }.run {
+        Screen { S8TxDetailScreen(listing(FIRST_TX, confirmations = 3u, proven = true).single(), { TxDetailLoad.NotFound }, "กระเป๋า", KeyNetwork.TEST, QuoteCache({ null }, { 0L }), {}, {}) }.run {
             until("tx_txid")
             settle()
             assertEquals(listOf("รหัสธุรกรรม (TXID)", "คัดลอก", "c5ed075e f44b807f 51123cf0 c6e53c75 385a17a5 10f995b5 60bf73b1 102d5474"), texts().dropWhile { it != "รหัสธุรกรรม (TXID)" }.take(3))

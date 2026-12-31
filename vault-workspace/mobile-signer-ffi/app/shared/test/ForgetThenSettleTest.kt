@@ -158,7 +158,7 @@ class ForgetThenSettleTest {
         between(3)
         run.assertNothingGoes(story)
         when (settles) {
-            Settles.ByLook -> run.known = HotTx(SIGNED_TXID, -10_500, 1u, 1_790_000_000uL)
+            Settles.ByLook -> run.known = HotTx(SIGNED_TXID, -10_500, 1u, 1_790_000_000uL, blockProven = true)
             Settles.ByPayersList -> run.listed = true
             Settles.ByUser -> (if (payerSettles) run.payer() else run.shown()).let { it.clears(assertIs<UnconfirmedSend>(it.unconfirmedSend, story), story) }
         }
@@ -215,7 +215,7 @@ class ForgetThenSettleTest {
             if (byUser) {
                 run.shown().clears(older, story)
             } else {
-                run.known = HotTx(SIGNED_TXID, -10_500, 1u, 1_790_000_000uL)
+                run.known = HotTx(SIGNED_TXID, -10_500, 1u, 1_790_000_000uL, blockProven = true)
                 assertEquals(DamagedGuard, run.shown().unconfirmedSend, "a block settles it, $story")
             }
             if (restarts) run.launch()

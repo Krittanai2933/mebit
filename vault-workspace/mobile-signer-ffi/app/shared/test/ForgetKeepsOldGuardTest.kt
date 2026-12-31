@@ -364,7 +364,7 @@ class ForgetKeepsOldGuardTest {
         }
     }
 
-    // Only a block settles a chain that holds a cancel, so the payment it cancels must not settle it from the mempool either.
+    // Only a proven block settles a chain that holds a cancel, so the payment it cancels must not settle it from the mempool either.
     @Test
     fun aHistoryThatListsTheRecordsPaymentSettlesABumpAtOnceAndACancelOnlyInABlock(): Unit = runBlocking {
         eachWay(chains.filterNot { it.text()!!.startsWith("*") }) { story, way, file, run ->
@@ -373,6 +373,8 @@ class ForgetKeepsOldGuardTest {
             run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 0u, null))
             assertEquals("cancel" in file.name, run.phoneChain().unconfirmedSend != null, story)
             run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 1u, 1_000uL))
+            assertEquals("cancel" in file.name, run.phoneChain().unconfirmedSend != null, "in a block that nobody proved, $story")
+            run.app.history = listOf(HotTx(SIGNED_TXID, -10_500, 1u, 1_000uL, blockProven = true))
             assertNull(run.phoneChain().unconfirmedSend, story)
         }
     }

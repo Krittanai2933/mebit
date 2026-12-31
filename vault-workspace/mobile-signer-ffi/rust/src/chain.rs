@@ -15,7 +15,7 @@ use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::{Address, BlockHash, Transaction, TxMerkleNode, Txid};
 use serde_json::Value;
 
-use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, proven_block};
+use crate::hot_wallet::{FeeTiers, MAX_FEE_RATE, check_blocks};
 use crate::proof::NotProven;
 use crate::{KeyNetwork, MobileSignerError};
 
@@ -106,9 +106,11 @@ pub(crate) struct Confirmed {
     pub(crate) height: u64,
     /// Unix seconds as the source gave them, unchecked.
     pub(crate) time: Option<u64>,
-    /// The block's id, or None when the source gave none that reads as one. A proof needs it, and so does the history's
-    /// check that a shallow block is still on the source's best chain (`hot_wallet::forget_lost_blocks`).
+    /// The block's id, or None when the source gave none that reads as one. A proof needs it, and so does the check that a
+    /// shallow block is still on the source's best chain (`hot_wallet::check_blocks`).
     pub(crate) block_hash: Option<BlockHash>,
+    /// Whether that check showed the block there. Until it ran, and after a look that failed, this is only the source's word.
+    pub(crate) proven: bool,
 }
 
 /// A transaction's place in its block's merkle tree, as Electrum's protocol and Esplora give it.
@@ -470,6 +472,7 @@ fn tx_view(tx: &Value) -> Result<TxView, String> {
             height,
             time: status["block_time"].as_u64(),
             block_hash: status["block_hash"].as_str().and_then(|h| h.parse().ok()),
+            proven: false,
         })
     } else {
         None
@@ -1284,10 +1287,10 @@ pub(crate) fn find_on<T: Transport + Send + 'static>(
 
 /// What `host` says of `txid`. An error is no answer. Only the transaction itself says that the host knows it, as for
 /// `shows`, and it says so even when the rest of the answer, the tip or the look at its block fails, because a payment that
-/// is out must never read as one that is not. It is in a block only by `proven_block`, so each of those failures leaves it
-/// unconfirmed. `known` runs as soon as the host shows the transaction, because the requests after that can outlast the
-/// caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says that the host does not know it.
-/// Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
+/// is out must never read as one that is not. It is in a block only once `check_blocks` proved the block, so each of those
+/// failures leaves it unconfirmed. `known` runs as soon as the host shows the transaction, because the requests after that
+/// can outlast the caller. Only a 404 for that transaction, from a host whose block 0 is `network`'s, says that the host does
+/// not know it. Never `/tx/{txid}/status`, which Esplora answers 200 for a txid it never saw.
 fn seen_on(
     host: &dyn Transport,
     network: KeyNetwork,
@@ -1313,19 +1316,18 @@ fn seen_on(
         return Err(bad("the answer is another transaction".into()));
     }
     known();
-    let Ok(TxView {
-        confirmed: Some(block),
-        ..
-    }) = tx_view(&tx)
-    else {
+    let Ok(mut tx) = tx_view(&tx) else {
         return Ok(TxSeen::Unconfirmed);
     };
-    Ok(
-        match get("/blocks/tip/height").map(|text| tip_height(&text)) {
-            Ok(Ok(tip)) if proven_block(&EsploraSource(host), &block, tip) => TxSeen::InBlock,
-            _ => TxSeen::Unconfirmed,
-        },
-    )
+    if tx.confirmed.is_some()
+        && let Ok(Ok(tip)) = get("/blocks/tip/height").map(|text| tip_height(&text))
+    {
+        check_blocks(&EsploraSource(host), [&mut tx], tip);
+    }
+    Ok(match tx.confirmed {
+        Some(block) if block.proven => TxSeen::InBlock,
+        _ => TxSeen::Unconfirmed,
+    })
 }
 
 /// One host asked by itself, for `chain_find_tx`: no pick, no retry and no verdict, so the question changes nothing of
@@ -2677,7 +2679,7 @@ mod node_choice_tests {
 }
 
 #[cfg(test)]
-mod find_tx_tests {
+pub(crate) mod find_tx_tests {
     use super::node_choice_tests::MAINNET_IN_USE;
     use super::*;
     use std::sync::Arc;
@@ -2893,6 +2895,97 @@ mod find_tx_tests {
         });
         let wrong = wrong.into_inner().unwrap();
         assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+    }
+
+    // Only a proven block makes the answer that a payment is final, and the question asks a host no more than the proof takes.
+    #[test]
+    fn a_question_says_in_a_block_only_once_the_block_is_proven_and_asks_no_more_than_that() {
+        struct Asked<'a>(Is, u64, &'a str, &'a Mutex<Vec<String>>);
+        impl Transport for Asked<'_> {
+            fn canonical(&self) -> &'static str {
+                ESPLORA_TESTNET4
+            }
+            fn get(&self, url: &str) -> Result<String, MobileSignerError> {
+                let path = url.strip_prefix(ESPLORA_TESTNET4).unwrap();
+                let path = path.split('?').next().unwrap();
+                self.3.lock().unwrap().push(path.into());
+                if path != format!("/tx/{TXID}") {
+                    return Fake(self.0).get(url);
+                }
+                let status = r#"{"confirmed":true"#;
+                let Asked(_, height, block, _) = self;
+                Ok(format!(
+                    r#"{{"txid":"{TXID}","vin":[],"vout":[{{"value":1000}}],"size":100,"weight":400,"status":{status},"block_height":{height}{block}}}}}"#
+                ))
+            }
+            fn broadcast(&self, _: &str, _: &str) -> Result<String, MobileSignerError> {
+                panic!("a question posts nothing")
+            }
+        }
+        let id = |hash: &str| format!(r#","block_hash":"{hash}""#);
+        let (tx, tip) = (format!("/tx/{TXID}"), "/blocks/tip/height".to_string());
+        let look = |height: u64| vec![format!("/block-height/{height}")];
+        for (host, height, block, seen, looks) in [
+            (Is::InBlock, TIP, id(BEST), TxSeen::InBlock, look(TIP)),
+            (
+                Is::InBlock,
+                TIP - 4,
+                id(BEST),
+                TxSeen::InBlock,
+                look(TIP - 4),
+            ),
+            (
+                Is::InBlock,
+                TIP - 4,
+                id(LOST),
+                TxSeen::Unconfirmed,
+                look(TIP - 4),
+            ),
+            (
+                Is::ThenNoBlock,
+                TIP - 4,
+                id(BEST),
+                TxSeen::Unconfirmed,
+                look(TIP - 4),
+            ),
+            (
+                Is::ThenLimitedBlock,
+                TIP - 4,
+                id(BEST),
+                TxSeen::Unconfirmed,
+                look(TIP - 4),
+            ),
+            (Is::ThenNoBlock, TIP - 5, id(BEST), TxSeen::InBlock, vec![]),
+            (
+                Is::ThenNoBlock,
+                TIP - 5,
+                String::new(),
+                TxSeen::InBlock,
+                vec![],
+            ),
+            (
+                Is::ThenNoBlock,
+                TIP - 4,
+                String::new(),
+                TxSeen::Unconfirmed,
+                vec![],
+            ),
+            (
+                Is::ThenNoBlock,
+                TIP + 1,
+                id(BEST),
+                TxSeen::Unconfirmed,
+                vec![],
+            ),
+        ] {
+            let asked = Mutex::default();
+            let host = Asked(host, height, &block, &asked);
+            let got = seen_on(&host, KeyNetwork::Test, &TXID.parse().unwrap(), &|| {});
+            let mut want = vec![tx.clone(), tip.clone()];
+            want.extend(looks);
+            assert_eq!(got.ok(), Some(seen), "at {height} with {block}");
+            assert_eq!(*asked.lock().unwrap(), want, "at {height} with {block}");
+        }
     }
 
     #[test]
@@ -3206,10 +3299,10 @@ mod find_tx_tests {
     }
 
     /// What a host on this computer answers a path: the status and the body, or None to hold the request.
-    type Says = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
+    pub(crate) type Says = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
 
     /// A host on this computer, and every path it was asked for.
-    fn serve(says: Says) -> (&'static str, Arc<Mutex<Vec<String>>>) {
+    pub(crate) fn serve(says: Says) -> (&'static str, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base: &'static str = format!("http://{}/api", listener.local_addr().unwrap()).leak();
@@ -3281,6 +3374,23 @@ mod find_tx_tests {
         let now: Vec<_> = net.chosen.hosts().iter().map(|host| host.base).collect();
         assert_eq!(now, hosts, "the hosts in use");
         chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
+    }
+
+    /// Runs `body` while the app's mainnet choice is `base` alone, already verified, whatever `body` leaves of that verdict.
+    pub(crate) fn read_from<T>(base: &'static str, body: impl FnOnce() -> T) -> T {
+        let _in_use = MAINNET_IN_USE.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut state = net_of(KeyNetwork::Main).chosen.state();
+            state.hosts = vec![HostSpec {
+                base,
+                operator: Operator::Blockstream,
+            }]
+            .leak();
+            state.verdict = Some(HostVerdict::Chosen(base, Instant::now()));
+        }
+        let read = body();
+        chain_use_node(NodeChoice::Auto, KeyNetwork::Main).unwrap();
+        read
     }
 
     fn ask() -> Result<TxSeen, MobileSignerError> {

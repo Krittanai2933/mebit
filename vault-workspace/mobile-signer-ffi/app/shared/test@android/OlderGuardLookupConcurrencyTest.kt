@@ -47,7 +47,7 @@ class OlderGuardLookupConcurrencyTest {
         failure.get()?.let { throw AssertionError("a thread failed: $it", it) }
     }
 
-    /** Key 1 with a phone wallet and a Jade wallet, and an older payment under its fingerprint that the explorer holds with [confirmations], or not while null. The Jade wallet's list names it too once [jadeLists]. */
+    /** Key 1 with a phone wallet and a Jade wallet, and an older payment under its fingerprint that the explorer holds with [confirmations], in a block that is proven, or not at all while null. The Jade wallet's list names it too once [jadeLists]. */
     private inner class TwoWallets {
         val phone = NamedPhone()
         val posts = CopyOnWriteArrayList<String>()
@@ -63,7 +63,7 @@ class OlderGuardLookupConcurrencyTest {
             own = app.addSingleSig(fp)
             jade = app.addHardware(WalletKind.JADE, fp, AddressType.TAPROOT)
             phone.guards.text = "$fp $SIGNED_TXID 900 $SIGNED_HEX\n"
-            app.lookUp = { _, txid -> confirmations.get()?.takeIf { txid == SIGNED_TXID }?.let { HotTx(txid, 0, it, null) } }
+            app.lookUp = { _, txid -> confirmations.get()?.takeIf { txid == SIGNED_TXID }?.let { HotTx(txid, 0, it, null, blockProven = it > 0u) } }
             app.historyOf = { d -> if (jadeLists && d == jade.descriptor) listOfNotNull(app.lookUp(KeyNetwork.TEST, SIGNED_TXID)) else emptyList() }
             app.post = {
                 posts += it

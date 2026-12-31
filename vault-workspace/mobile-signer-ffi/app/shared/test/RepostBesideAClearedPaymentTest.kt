@@ -310,7 +310,7 @@ class RepostBesideAClearedPaymentTest {
             assertTrue(unseenLine(wallet.guardKey, 1_000L, FIRST_TX.txid) in wallet.file.text.orEmpty(), "$how: the first one stays remembered: ${wallet.file.text}")
 
             // A block takes the cancel, and the payment after that is told of the first one.
-            wallet.listed = listing(CANCEL_TX, confirmations = 1u)
+            wallet.listed = listing(CANCEL_TX, confirmations = 1u, proven = true)
             wallet.reads()
             assertNull(wallet.guard, how)
             wallet.opensSend()

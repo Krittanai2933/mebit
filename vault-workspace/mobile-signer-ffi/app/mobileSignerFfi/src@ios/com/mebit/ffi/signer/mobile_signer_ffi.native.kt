@@ -4060,6 +4060,7 @@ public object FfiConverterTypeHotTx: FfiConverterRustBuffer<HotTx> {
             FfiConverterLong.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterOptionalULong.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -4067,7 +4068,8 @@ public object FfiConverterTypeHotTx: FfiConverterRustBuffer<HotTx> {
             FfiConverterString.allocationSize(value.`txid`) +
             FfiConverterLong.allocationSize(value.`netSats`) +
             FfiConverterUInt.allocationSize(value.`confirmations`) +
-            FfiConverterOptionalULong.allocationSize(value.`blockTime`)
+            FfiConverterOptionalULong.allocationSize(value.`blockTime`) +
+            FfiConverterBoolean.allocationSize(value.`blockProven`)
     )
 
     override fun write(value: HotTx, buf: ByteBuffer) {
@@ -4075,6 +4077,7 @@ public object FfiConverterTypeHotTx: FfiConverterRustBuffer<HotTx> {
         FfiConverterLong.write(value.`netSats`, buf)
         FfiConverterUInt.write(value.`confirmations`, buf)
         FfiConverterOptionalULong.write(value.`blockTime`, buf)
+        FfiConverterBoolean.write(value.`blockProven`, buf)
     }
 }
 

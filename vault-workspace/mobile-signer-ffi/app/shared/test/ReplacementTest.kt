@@ -253,16 +253,19 @@ class ReplacementTest {
         assertFalse(phone.wallet.prepareNow(50_000, 8, PAYEE), "a new payment")
     }
 
-    // A2. Only a block settles a chain that holds a cancel. A listing with no confirmation of either transaction keeps the guard, and
-    // one with a confirmation of either settles it.
+    // A2. Only a proven block settles a chain that holds a cancel. A listing of either transaction with no confirmation keeps the guard, and so
+    // does one in a block that nobody proved, however deep, while one in a proven block settles it.
     @Test
     fun aCancelsChainSettlesOnlyOnAListingWithABlock() {
         val listings = listOf(
             listOf(HotTx(CANCEL.first, 0L, 0u, null)) to false,
             listOf(HotTx(SIGNED_TXID, -101_128L, 0u, null)) to false,
             listOf(HotTx(CANCEL.first, 0L, 0u, null), HotTx(SIGNED_TXID, -101_128L, 0u, null)) to false,
-            listOf(HotTx(CANCEL.first, 0L, 1u, 1_792_741_000uL)) to true,
-            listOf(HotTx(SIGNED_TXID, -101_128L, 1u, 1_792_741_000uL)) to true,
+            listOf(HotTx(CANCEL.first, 0L, 1u, 1_792_741_000uL)) to false,
+            listOf(HotTx(SIGNED_TXID, -101_128L, 5u, 1_792_741_000uL)) to false,
+            listOf(HotTx(CANCEL.first, 0L, 1u, 1_792_741_000uL), HotTx(SIGNED_TXID, -101_128L, 5u, 1_792_741_000uL)) to false,
+            listOf(HotTx(CANCEL.first, 0L, 1u, 1_792_741_000uL, blockProven = true)) to true,
+            listOf(HotTx(SIGNED_TXID, -101_128L, 1u, 1_792_741_000uL, blockProven = true)) to true,
         )
         for ((history, settles) in listings) {
             val phone = Guarded().firstPostUnknown()
@@ -271,7 +274,7 @@ class ReplacementTest {
             assertEquals(Repost.Out, phone.wallet.postReplacementNow())
             phone.history = history
             phone.wallet.refreshNow()
-            val case = history.joinToString { "${it.txid.take(6)} at ${it.confirmations}" }
+            val case = history.joinToString { "${it.txid.take(6)} at ${it.confirmations}, proven ${it.blockProven}" }
             assertEquals(if (settles) null else CANCEL_GUARD, phone.wallet.unconfirmedSend, "the wallet, $case")
             assertEquals(if (settles) null else CANCEL_GUARD, phone.guard(), "the phone, $case")
         }
@@ -570,8 +573,8 @@ class ReplacementTest {
         val cases = listOf(
             Triple("the first payment, bumped", Guarded().firstPostUnknown().apply { bump() }, HotTx(SIGNED_TXID, -101_128L, 0u, null) to foundFirst),
             Triple("its bump", Guarded().firstPostUnknown().apply { bump() }, HotTx(BUMP.first, -102_820L, 0u, null) to foundBump),
-            Triple("its cancel, in a block", Guarded().firstPostUnknown().apply { cancel() }, HotTx(CANCEL.first, -2_200L, 1u, block) to foundCancel),
-            Triple("the first payment, in a block before its cancel", Guarded().firstPostUnknown().apply { cancel() }, HotTx(SIGNED_TXID, -101_128L, 1u, block) to foundFirst),
+            Triple("its cancel, in a block", Guarded().firstPostUnknown().apply { cancel() }, HotTx(CANCEL.first, -2_200L, 1u, block, blockProven = true) to foundCancel),
+            Triple("the first payment, in a block before its cancel", Guarded().firstPostUnknown().apply { cancel() }, HotTx(SIGNED_TXID, -101_128L, 1u, block, blockProven = true) to foundFirst),
         )
         for ((case, phone, listed) in cases) {
             phone.formStays("$case, before the read")
@@ -588,8 +591,8 @@ class ReplacementTest {
         val cases = listOf(
             Triple(Replacement.FeeBump, HotTx(SIGNED_TXID, -101_128L, 0u, null), foundFirst),
             Triple(Replacement.FeeBump, HotTx(BUMP.first, -102_820L, 0u, null), foundBump),
-            Triple(Replacement.Cancel, HotTx(CANCEL.first, -2_200L, 1u, block), foundCancel),
-            Triple(Replacement.Cancel, HotTx(SIGNED_TXID, -101_128L, 1u, block), foundFirst),
+            Triple(Replacement.Cancel, HotTx(CANCEL.first, -2_200L, 1u, block, blockProven = true), foundCancel),
+            Triple(Replacement.Cancel, HotTx(SIGNED_TXID, -101_128L, 1u, block, blockProven = true), foundFirst),
         )
         for (signed in listOf(false, true)) for ((kind, listed, found) in cases) {
             val case = "a $kind, ${listed.txid.take(6)} listed, signed again $signed"
@@ -607,9 +610,9 @@ class ReplacementTest {
         }
     }
 
-    // A cancel in no block may still lose to the payment it cancels, so nothing may say yet that the payment is cancelled.
+    // A cancel in no proven block may still lose to the payment it cancels, so nothing may say yet that the payment is cancelled.
     @Test
-    fun aClearedCancelThatOnlyWaitsInTheMempoolIsNotSaidDone() {
+    fun aClearedCancelIsNotSaidDoneBeforeItsBlockIsProven() {
         val phone = Guarded().firstPostUnknown()
         assertEquals(Repost.Unknown, phone.cancel())
         assertEquals(ClearAnswer.Cleared, phone.wallet.clearNow(assertNotNull(phone.wallet.unconfirmedSend)))
@@ -618,19 +621,22 @@ class ReplacementTest {
         assertFalse(phone.form.found?.cancelled == true)
         phone.history = listOf(HotTx(CANCEL.first, -2_200L, 1u, 1_792_741_000uL))
         phone.wallet.refreshNow()
+        phone.formStays("in a block that nobody proved")
+        phone.history = listOf(HotTx(CANCEL.first, -2_200L, 1u, 1_792_741_000uL, blockProven = true))
+        phone.wallet.refreshNow()
         phone.lostTheFormTo(foundCancel, "in a block")
     }
 
     @Test
-    fun aCancelThatIsNotInABlockLeavesItsPaymentInTheForm() {
-        for (txid in listOf(CANCEL.first, SIGNED_TXID)) {
+    fun aCancelThatIsInNoProvenBlockLeavesItsPaymentInTheForm() {
+        for (txid in listOf(CANCEL.first, SIGNED_TXID)) for (confirmations in listOf(0u, 1u, 5u)) {
             val phone = Guarded().firstPostUnknown()
             phone.answer = { HotSendResult(it) }
             assertEquals(Repost.Out, phone.cancel())
-            phone.history = listOf(HotTx(txid, -2_200L, 0u, null))
+            phone.history = listOf(HotTx(txid, -2_200L, confirmations, null))
             phone.wallet.refreshNow()
-            assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, txid)
-            phone.formStays(txid)
+            assertEquals(CANCEL_GUARD, phone.wallet.unconfirmedSend, "$txid at $confirmations")
+            phone.formStays("$txid at $confirmations")
         }
     }
 
@@ -649,7 +655,7 @@ class ReplacementTest {
         )) {
             val case = "a $kind answered $outcome, and ${listed.txid.take(6)} found"
             val phone = Guarded().firstPostUnknown()
-            phone.history = listOf(HotTx(listed.txid, -101_128L, 1u, 1_792_741_000uL))
+            phone.history = listOf(HotTx(listed.txid, -101_128L, 1u, 1_792_741_000uL, blockProven = true))
             phone.answer = { txid ->
                 phone.wallet.refreshNow()
                 answer(txid)
@@ -702,7 +708,7 @@ class ReplacementTest {
         for (kind in Replacement.entries) {
             val phone = Guarded().firstPostUnknown()
             phone.form.destination = OTHER_PAYEE
-            val (txid, listed) = if (kind == Replacement.FeeBump) BUMP.first to HotTx(BUMP.first, -102_820L, 0u, null) else CANCEL.first to HotTx(CANCEL.first, -2_200L, 1u, 1_792_741_000uL)
+            val (txid, listed) = if (kind == Replacement.FeeBump) BUMP.first to HotTx(BUMP.first, -102_820L, 0u, null) else CANCEL.first to HotTx(CANCEL.first, -2_200L, 1u, 1_792_741_000uL, blockProven = true)
             phone.answer = {
                 phone.history = listOf(listed)
                 phone.wallet.refreshNow()

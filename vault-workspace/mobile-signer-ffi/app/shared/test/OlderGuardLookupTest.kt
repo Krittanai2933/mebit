@@ -22,8 +22,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Issue #120. A guard kept under a phone key's fingerprint does not say which wallet of the key paid, so the list of the wallet on screen
- * may never name that payment. The explorer settles it by its txid once a block holds it, whichever wallet paid, and the payer's own list
+ * Issues #120 and #185. A guard kept under a phone key's fingerprint does not say which wallet of the key paid, so the list of the wallet on screen
+ * may never name that payment. The explorer settles it by its txid once a proven block holds it, whichever wallet paid, and the payer's own list
  * does as soon as it names it. Run on the app as it is wired, over an explorer that gives each wallet only its own payments and answers any
  * txid it holds.
  */
@@ -66,8 +66,10 @@ class OlderGuardLookupTest {
             }
         }
 
-        fun lists(txid: String, confirmations: Int, by: String = "a wallet of nobody here") {
-            chain[txid] = by to HotTx(txid, -10_500, confirmations.toUInt(), if (confirmations == 0) null else 1_790_000_000uL)
+        /** The explorer holds [txid], in no block with no [confirmations]. A payment in a block says whether that block is [proven], because only then may it settle a guard that needs one. */
+        fun lists(txid: String, confirmations: Int, by: String = "a wallet of nobody here", proven: Boolean? = null) {
+            require(proven != null || confirmations == 0) { "is the block of $txid proven?" }
+            chain[txid] = by to HotTx(txid, -10_500, confirmations.toUInt(), if (confirmations == 0) null else 1_790_000_000uL, proven == true)
         }
 
         /** The wallet that made the older payment, while it is in the book. */
@@ -147,11 +149,89 @@ class OlderGuardLookupTest {
             run.lists(SIGNED_TXID, 0, by = payer)
             run.assertStopped(older, "no block holds it, $story")
 
-            run.lists(SIGNED_TXID, confirmations, by = payer)
+            run.lists(SIGNED_TXID, confirmations, by = payer, proven = true)
             if (restarts) run.launch()
             run.assertFree(story)
             run.launch()
             assertNull(run.shown().unconfirmedSend, "a restart brings nothing back, $story")
+        }
+    }
+
+    // Issue #185. The explorer names a block for the payment, and nobody could show that the block is still on the best chain.
+    @Test
+    fun aPaymentInABlockThatNobodyProvedFreesNoWalletOfTheKeyUntilTheLookWorks(): Unit = runBlocking {
+        for (on in On.entries) for (payerStays in listOf(true, false)) for (where in Where.entries) for (confirmations in listOf(1, 5, 6)) {
+            val story = "$on, payerStays=$payerStays, $where, confirmations=$confirmations"
+            val (run, payer) = phoneOfKey1(on, payerStays)
+            run.keepsOlder(where)
+            run.lists(SIGNED_TXID, confirmations, by = payer, proven = false)
+            run.assertStopped(older, story)
+            run.launch()
+            run.assertStopped(older, "after a restart, $story")
+            assertEquals(1, run.phone.guards.guardLines().size, story)
+
+            run.lists(SIGNED_TXID, confirmations, by = payer, proven = true)
+            val exits = run.shown()
+            assertNull(exits.unconfirmedSend, story)
+            assertEquals(SIGNED_TXID, exits.foundUntold(SIGNED_TXID), "the page names it, $story")
+            run.assertFree(story)
+        }
+    }
+
+    // The payer's own list lists it with no block proven, and that is enough, because the wallet holds it whatever block it lands in.
+    @Test
+    fun aPhoneAndAJadeOfTheKeyBothWaitForTheProofAndThePayersListNeedsNone(): Unit = runBlocking {
+        for (first in listOf(On.Phone, On.Jade)) for (byPayer in listOf(false, true)) {
+            val story = "$first first, byPayer=$byPayer"
+            val (run, payer) = phoneOfKey1(On.Jade)
+            run.keeps(line(older))
+            run.lists(SIGNED_TXID, 2, by = payer, proven = false)
+            for (on in listOf(On.Phone, On.Jade)) {
+                assertNotNull(run.shown(on).unconfirmedSend, "$on, $story")
+                assertFalse(run.pay(on), "$on, $story")
+            }
+            assertEquals(emptyList(), run.posts, story)
+            if (byPayer) assertNull(run.app.singleSigs.chain(run.payer).apply { refresh() }.unconfirmedSend, story) else run.lists(SIGNED_TXID, 2, by = payer, proven = true)
+            for (on in listOf(first, On.entries.first { it != first })) {
+                assertNull(run.shown(on).unconfirmedSend, "$on, $story")
+                assertTrue(run.pay(on), "$on, $story")
+            }
+        }
+    }
+
+    // A reorg took the block that the explorer named, so the next look says in no block. A later block settles the payment.
+    @Test
+    fun anOlderPaymentWhoseBlockWasLostStopsTheKeyUntilALaterBlockIsProven(): Unit = runBlocking {
+        for (on in On.entries) for (chain in listOf(older, replacement(cancel = false), replacement(cancel = true))) for (out in chain.replaces + chain.txid) {
+            val story = "$on, ${chain.replaces.size} replaced, cancel=${chain.holdsCancel}, ${out.take(4)}"
+            val (run, _) = phoneOfKey1(on)
+            run.keeps(line(chain))
+            run.lists(out, 2, proven = false)
+            run.assertStopped(chain, "in a block nobody proved, $story")
+            run.lists(out, 0)
+            run.assertStopped(chain, "in the mempool again, $story")
+            run.lists(out, 1, proven = false)
+            run.assertStopped(chain, "in the next block, not proven yet, $story")
+            run.lists(out, 1, proven = true)
+            run.assertFree(story)
+        }
+    }
+
+    // What the look by txid may not decide, the payer's own history does: a row of the older payment settles it with no block too,
+    // the row of a block that was lost included, and the page says that the payment is out. Only a cancel in the chain asks for the proof there.
+    @Test
+    fun theOlderPaymentInThePayersOwnHistoryWithItsBlockLostIsSaidToBeOut(): Unit = runBlocking {
+        val run = Run(On.Phone).apply { launch() }
+        run.app.importKey(1)
+        val payer = run.app.addSingleSig(fp).descriptor
+        for ((guard, settles) in listOf(older to true, replacement(cancel = false) to true, replacement(cancel = true) to false)) {
+            run.chain.clear()
+            run.keeps(line(guard))
+            run.lists(SIGNED_TXID, 0, by = payer)
+            val exits = run.shown()
+            assertEquals(settles, exits.unconfirmedSend == null, "$guard")
+            assertEquals(SIGNED_TXID.takeIf { settles }, exits.foundUntold(guard.txid), "$guard")
+            if (!settles) run.assertStopped(guard, "$guard")
         }
     }
 
@@ -179,7 +259,7 @@ class OlderGuardLookupTest {
             val (run, payer) = phoneOfKey1(On.Jade)
             run.keeps(line(older))
             for (on in listOf(first, second)) assertNotNull(run.shown(on).unconfirmedSend)
-            run.lists(SIGNED_TXID, 1, by = payer)
+            run.lists(SIGNED_TXID, 1, by = payer, proven = true)
             assertNull(run.shown(first).unconfirmedSend)
             run.asked.clear()
             assertNull(run.shown(second).unconfirmedSend, "$second after $first, without a restart")
@@ -193,18 +273,18 @@ class OlderGuardLookupTest {
         val failures = mapOf<String, (Run) -> Unit>(
             "not known" to {},
             "the look throws" to { run ->
-                run.lists(SIGNED_TXID, 3)
+                run.lists(SIGNED_TXID, 3, proven = true)
                 run.onLookUp = { throw MobileSignerException.InvalidPsbtJson("esplora get: timed out") }
             },
             "the list throws" to { run ->
-                run.lists(SIGNED_TXID, 3)
+                run.lists(SIGNED_TXID, 3, proven = true)
                 run.app.historyOf = { throw MobileSignerException.InvalidPsbtJson("esplora get: timed out") }
             },
             "no connection" to { run ->
-                run.lists(SIGNED_TXID, 3)
+                run.lists(SIGNED_TXID, 3, proven = true)
                 run.app.offline = true
             },
-            "it knows another payment" to { run -> run.lists(OTHER_SIGNED_TXID, 3) },
+            "it knows another payment" to { run -> run.lists(OTHER_SIGNED_TXID, 3, proven = true) },
         )
         for (on in On.entries) for ((name, breaks) in failures) {
             val (run, _) = phoneOfKey1(on)
@@ -218,7 +298,7 @@ class OlderGuardLookupTest {
 
     // Until a block holds one payment of a chain with a cancel, the payment the cancel replaces may still confirm.
     @Test
-    fun aChainWithACancelSettlesOnlyByABlock(): Unit = runBlocking {
+    fun aChainWithACancelSettlesOnlyByAProvenBlock(): Unit = runBlocking {
         val cancel = replacement(cancel = true)
         for (on in On.entries) for (confirmed in listOf(SIGNED_TXID, OTHER_SIGNED_TXID)) {
             val story = "$on, ${if (confirmed == SIGNED_TXID) "the payment" else "the cancel"} in a block"
@@ -228,8 +308,12 @@ class OlderGuardLookupTest {
             run.assertStopped(cancel, "the payment waits, $story")
             run.lists(OTHER_SIGNED_TXID, 0)
             run.assertStopped(cancel, "both wait, $story")
+            run.lists(confirmed, 5, proven = false)
+            run.assertStopped(cancel, "nobody proved the block, $story")
+            run.lists(confirmed, 5, by = run.descriptor, proven = false)
+            run.assertStopped(cancel, "nor in the wallet's own list, $story")
             assertEquals(line(cancel), run.phone.guards.text, story)
-            run.lists(confirmed, 1)
+            run.lists(confirmed, 1, proven = true)
             run.assertFree(story)
         }
     }
@@ -244,7 +328,7 @@ class OlderGuardLookupTest {
             run.lists(SIGNED_TXID, 0)
             run.lists(OTHER_SIGNED_TXID, 0)
             run.assertStopped(bump, "no block holds either, $story")
-            run.lists(listed, 1)
+            run.lists(listed, 1, proven = true)
             // One look of the chain that fails does not silence the other.
             run.onLookUp = { if (it != listed) throw MobileSignerException.InvalidPsbtJson("esplora get: timed out") }
             run.assertFree(story)
@@ -256,7 +340,7 @@ class OlderGuardLookupTest {
         for (on in On.entries) {
             val (run, _) = phoneOfKey1(on)
             run.keeps("$fp  900\n")
-            run.lists("", 3)
+            run.lists("", 3, proven = true)
             run.assertStopped(UnconfirmedSend("", 900L), "$on")
             assertEquals(emptyList(), run.asked, "$on")
             assertEquals("$fp  900\n", run.phone.guards.text, "$on")
@@ -268,7 +352,7 @@ class OlderGuardLookupTest {
         for (on in On.entries) for (text in listOf("garbage\n", "* damaged\n", "$fp damaged\n", line(older) + "x")) {
             val (run, _) = phoneOfKey1(on)
             run.keeps(text)
-            run.lists(SIGNED_TXID, 3)
+            run.lists(SIGNED_TXID, 3, proven = true)
             assertEquals(DamagedGuard, run.shown().unconfirmedSend, "$on, $text")
             assertFalse(run.pay(), "$on, $text")
             assertEquals(emptyList(), run.posts, "$on, $text")
@@ -283,7 +367,7 @@ class OlderGuardLookupTest {
             val (run, payer) = phoneOfKey1(on)
             run.keeps(line(older))
             assertNotNull(run.shown().unconfirmedSend)
-            run.lists(SIGNED_TXID, 1, by = payer)
+            run.lists(SIGNED_TXID, 1, by = payer, proven = true)
             run.onLookUp = { run.phone.guards.text = "garbage\n" }
             assertEquals(DamagedGuard, run.shown().unconfirmedSend, "$on")
             assertFalse(run.pay(), "$on")
@@ -303,8 +387,8 @@ class OlderGuardLookupTest {
             val own = assertNotNull(run.phone.guards.text)
             assertFalse(own.startsWith(fp), "under a key of its own, $story")
             run.keeps(own + if (withOlder) line(older) else "")
-            run.lists(OTHER_SIGNED_TXID, 3)
-            run.lists(SIGNED_TXID, 3, by = payer)
+            run.lists(OTHER_SIGNED_TXID, 3, proven = true)
+            run.lists(SIGNED_TXID, 3, by = payer, proven = true)
 
             run.assertStopped(UnconfirmedSend(OTHER_SIGNED_TXID, 0L), story)
             assertEquals(emptyList(), run.asked, "the wallet's own payment is not looked up, $story")
@@ -325,7 +409,7 @@ class OlderGuardLookupTest {
             val next = replacement(cancel)
             run.keeps(line(older))
             assertNotNull(run.shown().unconfirmedSend)
-            run.lists(SIGNED_TXID, 1, by = payer)
+            run.lists(SIGNED_TXID, 1, by = payer, proven = true)
             run.onLookUp = {
                 run.onLookUp = {}
                 assertEquals(Swap.Written, PendingPayments(run.phone.guards).swap(fp, older, next))
@@ -335,7 +419,7 @@ class OlderGuardLookupTest {
             assertEquals(line(next), run.phone.guards.text, story)
             run.lists(SIGNED_TXID, 0, by = payer) // the block went stale
             run.assertStopped(next, story)
-            run.lists(SIGNED_TXID, 1, by = payer)
+            run.lists(SIGNED_TXID, 1, by = payer, proven = true)
             run.assertFree(story)
         }
     }
@@ -349,7 +433,7 @@ class OlderGuardLookupTest {
             run.keeps(line(older))
             val poster = run.shown(posting)
             assertNotNull(run.shown(on).unconfirmedSend, story)
-            run.lists(SIGNED_TXID, 1, by = payer)
+            run.lists(SIGNED_TXID, 1, by = payer, proven = true)
             run.node = { txid ->
                 if (txid == SIGNED_TXID) {
                     assertNotNull(run.shown(on).unconfirmedSend, story)
@@ -384,7 +468,7 @@ class OlderGuardLookupTest {
             val now = assertIs<UnconfirmedSend>(run.shown().unconfirmedSend, story)
             assertEquals(replacement(cancel).copy(sinceSeconds = now.sinceSeconds), now, "the replacement, with its bytes and its chain, $story")
             run.assertStopped(now, story)
-            run.lists(confirmed, 1)
+            run.lists(confirmed, 1, proven = true)
             run.assertFree(story)
         }
     }
@@ -498,7 +582,7 @@ class OlderGuardLookupTest {
             run.phone.guards.text = now?.let(::line)
             run.phone.guards.unreadable = false
             assertEquals(now, run.shown().unconfirmedSend, story)
-            if (now != null) run.lists(now.txid, 1)
+            if (now != null) run.lists(now.txid, 1, proven = true)
             run.assertFree(story)
         }
     }
@@ -525,7 +609,7 @@ class OlderGuardLookupTest {
             assertTrue(PendingPayments(run.phone.guards).moved(fp, older), "$on")
             run.clears(DamagedGuard, "$on")
             run.assertStopped(older, "$on")
-            run.lists(SIGNED_TXID, 1)
+            run.lists(SIGNED_TXID, 1, proven = true)
             run.shown()
             assertTrue((run.shown().unconfirmedSend as? UnconfirmedSend) == null, "a block settles it, $on")
         }
@@ -545,7 +629,7 @@ class OlderGuardLookupTest {
             run.keeps(line(old))
             assertEquals(old, run.shown().unconfirmedSend, "$on, $how")
             run.damages(how)
-            run.lists(SIGNED_TXID, 3)
+            run.lists(SIGNED_TXID, 3, proven = true)
             run.assertStopped(old, "$on, $how")
             assertTrue(run.shown().unconfirmedClearOffered(), "its user has a way out, $on, $how")
             run.clears(old, "$on, $how")
@@ -582,7 +666,7 @@ class OlderGuardLookupTest {
             assertFalse(run.pay(), "$on")
             run.phone.guards.unreadable = false
             assertEquals(older, run.shown().unconfirmedSend, "the payment, not the damage, $on")
-            run.lists(SIGNED_TXID, 1)
+            run.lists(SIGNED_TXID, 1, proven = true)
             run.assertFree("$on")
         }
     }
@@ -592,7 +676,7 @@ class OlderGuardLookupTest {
         for (on in On.entries) {
             val (run, payer) = phoneOfKey1(on)
             run.keeps(line(older))
-            run.lists(SIGNED_TXID, 3, by = payer)
+            run.lists(SIGNED_TXID, 3, by = payer, proven = true)
             run.phone.guards.failDelete = true
             run.assertStopped(older, "$on")
             run.phone.guards.failDelete = false
@@ -606,7 +690,7 @@ class OlderGuardLookupTest {
             val story = "$on, known=$known"
             val (run, payer) = phoneOfKey1(on)
             run.keeps(line(older))
-            if (known) run.lists(SIGNED_TXID, 1, by = payer)
+            if (known) run.lists(SIGNED_TXID, 1, by = payer, proven = true)
             val session = run.app.wallets.listed.single().session
             run.onLookUp = {
                 run.onLookUp = {}
@@ -625,7 +709,7 @@ class OlderGuardLookupTest {
         run.app.addSingleSig(fingerprintOfKey(wordsOfKey(2)))
         run.app.addHardware(WalletKind.JADE, "aabb0001")
         run.keeps(line(older))
-        run.lists(SIGNED_TXID, 3)
+        run.lists(SIGNED_TXID, 3, proven = true)
         for (on in listOf(On.Phone, On.Jade)) {
             assertNull(run.shown(on).unconfirmedSend, "$on")
             assertTrue(run.pay(on), "$on")
@@ -642,7 +726,7 @@ class OlderGuardLookupTest {
             run.keeps(line(replacement(cancel = false)))
             assertNotNull(run.shown().unconfirmedSend, "$on")
             assertEquals(listOf(SIGNED_TXID, OTHER_SIGNED_TXID).map { KeyNetwork.TEST to it }, run.asked, "$on")
-            run.lists(OTHER_SIGNED_TXID, 1, by = payer)
+            run.lists(OTHER_SIGNED_TXID, 1, by = payer, proven = true)
             assertNull(run.shown().unconfirmedSend, "$on")
             run.asked.clear()
             run.shown()
