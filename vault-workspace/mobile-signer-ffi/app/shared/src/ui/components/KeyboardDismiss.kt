@@ -33,11 +33,12 @@ import androidx.compose.ui.unit.sp
 import com.mebit.app.ui.theme.MbChip
 import com.mebit.app.ui.theme.MbNavy
 
-private class FieldTouch {
+/** Whether the last touch on a [KeyboardDismissBox] was on one of its [keepsKeyboard] fields. */
+internal class FieldTouch {
     var onField = false
 }
 
-private val LocalFieldTouch = staticCompositionLocalOf<FieldTouch?> { null }
+internal val LocalFieldTouch = staticCompositionLocalOf<FieldTouch?> { null }
 
 /**
  * A touch that starts outside a [keepsKeyboard] field and ends as a tap or turns into a drag clears the focus and closes the
