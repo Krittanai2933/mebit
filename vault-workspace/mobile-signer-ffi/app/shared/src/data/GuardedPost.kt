@@ -21,6 +21,9 @@ sealed interface Unsettled
  * A replacement ([PhoneSingleSigChain.postReplacement]) spends every coin of the payment it replaces, so one chain of them can pay at most once.
  * [replaces] names the earlier payments of its chain, oldest first, because any of them may be the one that is out, and
  * [holdsCancel] is true once the chain holds a cancel. Both only beside [hex].
+ * [beforeCancel] is how many transactions of that chain come before its first cancel. The chain begins with a payment, and only another cancel
+ * follows a cancel, so that number tells which of them are cancels. It is a range, because a build before it kept [holdsCancel] alone: then only
+ * the last one is known to be a cancel and only the first not to be. It says nothing without a cancel.
  */
 data class UnconfirmedSend(
     val txid: String,
@@ -28,6 +31,7 @@ data class UnconfirmedSend(
     val hex: String? = null,
     val replaces: List<String> = emptyList(),
     val holdsCancel: Boolean = false,
+    val beforeCancel: IntRange = 1..replaces.size,
 ) : Unsettled {
     /**
      * The transaction of this chain that [history] shows is out, which settles it, or null. It is the txid or one this replaced, and once the
@@ -185,8 +189,8 @@ interface GuardExits {
      */
     suspend fun repost(guard: UnconfirmedSend? = null): Repost
 
-    /** The transaction of the chain of the guard [txid] that a read found with no form to tell, or null. A state ([PendingPayments.untold]), so a screen that asked draws again when a read finds it. */
-    fun foundUntold(txid: String): String?
+    /** What a read found out of the chain of the guard [txid] with no form to tell, or null. A state ([PendingPayments.untold]), so a screen that asked draws again when a read finds it. */
+    fun foundUntold(txid: String): FoundTx?
 
     /**
      * The user checked that [guard] is not out: asks the nodes too, and drops it here and on the phone only when they do not know its payment

@@ -307,7 +307,7 @@ class ReplacementTest {
         assertEquals(Replacement.Cancel to CANCEL.second, phone.core.last(), "the cancel replaces the cancel's bytes")
         phone.answer = { throw MobileSignerException.BroadcastUnknown("unknown") }
         assertEquals(Repost.Unknown, phone.wallet.postReplacementNow())
-        val again = UnconfirmedSend(BUMP.first, LATER, BUMP.second, listOf(SIGNED_TXID, CANCEL.first), holdsCancel = true)
+        val again = UnconfirmedSend(BUMP.first, LATER, BUMP.second, listOf(SIGNED_TXID, CANCEL.first), holdsCancel = true, beforeCancel = 1..1)
         assertEquals(again, phone.wallet.unconfirmedSend)
         assertEquals(again, phone.guard())
     }
@@ -740,7 +740,8 @@ class ReplacementTest {
         form.destination = OTHER_PAYEE
         assertTrue(payments.letGo(OWN_LINE, FIRST, SIGNED_TXID))
         assertNull(assertIs<Swap.Changed>(payments.swap(OWN_LINE, FIRST, BUMP_GUARD)).now)
-        assertEquals(mapOf(SIGNED_TXID to SIGNED_TXID, BUMP.first to SIGNED_TXID), payments.untold)
+        val found = FoundTx(SIGNED_TXID, cancelled = false)
+        assertEquals(mapOf(SIGNED_TXID to found, BUMP.first to found), payments.untold)
     }
 
     @Test

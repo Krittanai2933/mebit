@@ -23,6 +23,7 @@ import kotlin.test.fail
  * - What a slip draws from ([PayingWallet.sent], [PayingWallet.handed]) is a payment that the nodes took, with the recipient, the amount and the time
  *   of that one, and never a cancel. The pages open one slip at most of each payment.
  * - A page that emptied its form for a payment that is out said so for good: no new payment of that run stops for it again.
+ * - What the pages are told of a transaction that is out is true: that it is a cancel, or that it pays.
  *
  * At the end of every order the nodes answer and blocks come, and the user must get out by what the pages offer: the read, the clear, and a new payment.
  */
@@ -98,6 +99,10 @@ class NoOrderPaysTwiceTest {
         var posts = 0
             private set
         var stops = 0
+            private set
+
+        /** How often the pages heard of a cancel that is out. */
+        var cancels = 0
             private set
 
         private fun sign(): SignedTx = relocked(made++).let { (txid, hex) -> SignedTx(txid, hex) }
@@ -205,7 +210,16 @@ class NoOrderPaysTwiceTest {
         }
 
         /** What the pages say of a payment that is out. */
-        private fun reads(): String? = wallet.form.found?.txid.also(::told).also { if (it != null) of(it).saidByForm = true }
+        private fun reads(): String? {
+            wallet.form.found?.let { saysRightly(it.txid, it.cancelled) }
+            wallet.payments.untold.values.forEach { saysRightly(it.txid, it.cancelled) }
+            return wallet.form.found?.txid.also(::told).also { if (it != null) of(it).saidByForm = true }
+        }
+
+        private fun saysRightly(txid: String, cancelled: Boolean) {
+            if (cancelled == of(txid).txs.first { it.signed.txid == txid }.pays) wrong("the pages hear of $txid that it ${if (cancelled) "is a cancel" else "pays"}")
+            if (cancelled) cancels++
+        }
 
         /** What a slip shows as [sent] is right. */
         private fun drawn(sent: PostedPayment) {
@@ -433,6 +447,7 @@ class NoOrderPaysTwiceTest {
         tally[0]++
         tally[1] += world.posts
         tally[2] += world.stops
+        tally[3] += world.cancels
         return true
     }
 
@@ -444,7 +459,7 @@ class NoOrderPaysTwiceTest {
     /** Every order of up to [length] steps. Three take a minute on a simulator, so only the Android suite runs them. */
     fun everyOrder(length: Int) {
         for (kind in 0 until KINDS) {
-            val tally = IntArray(3)
+            val tally = IntArray(4)
             walk(kind, emptyList(), length, tally)
             val (orders, posts, stops) = tally.toList()
             assertTrue(orders > 100 && posts > orders && stops > orders / 10, "wallet $kind: $orders orders, $posts posts, $stops stops")
@@ -456,12 +471,13 @@ class NoOrderPaysTwiceTest {
 
     @Test
     fun noLongOrderPaysTwiceOrLocksTheWallet() {
-        val tally = IntArray(3)
+        val tally = IntArray(4)
         for (kind in 0 until KINDS) for (seed in 0 until SEEDS) {
             val random = Random(seed)
             runs(kind, List(14) { Step.entries.random(random) } + Step.Read, tally)
         }
         assertEquals(KINDS * SEEDS, tally[0])
+        assertTrue(tally[3] > SEEDS, "the pages heard of a cancel ${tally[3]} times")
     }
 
     private companion object {

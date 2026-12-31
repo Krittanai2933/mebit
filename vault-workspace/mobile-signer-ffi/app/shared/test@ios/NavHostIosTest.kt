@@ -3663,6 +3663,34 @@ class NavHostIosTest {
         }
     }
 
+    // The node refuses the first cancel, so Review offers another one for a higher fee. The first one had reached another node, and a block takes it.
+    @Test
+    fun theFirstOfTwoCancelsThatABlockTookReadsAsACancelOnReviewAndOpensNoSlip(): Unit = runBlocking {
+        for (answer in listOf(POST_OUT, POST_UNKNOWN)) for (typesAnother in listOf(false, true)) for ((out, line) in saidOfTwoCancels) postedHere(listOf(PayingPhoneWallet())) { visit ->
+            val wallet = visit.wallet as PayingPhoneWallet
+            val where = "${out.txid} in a block, another payment typed $typesAnother"
+            wallet.answer = POST_REFUSED
+            tap("unconfirmed_cancel")
+            tap("replacement_confirm")
+            until("replacement_refused")
+            settle()
+            wallet.cancel = SECOND_TX
+            wallet.answer = answer
+            tap("unconfirmed_cancel")
+            tap("replacement_confirm")
+            until(if (answer === POST_OUT) "replacement_out" else "replacement_unknown")
+            settle()
+            assertEquals(listOf(FIRST_TX, CANCEL_TX, SECOND_TX).map { it.txid }, wallet.posted, where)
+            if (typesAnother) wallet.fills(ADDRESS, 50_000L)
+            aReadEnds(wallet, listing(out, confirmations = 1u))
+            if (out === FIRST_TX && !typesAnother) return@postedHere showsTheSlipOf(paid(FIRST_TX), visit, where)
+            assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "$where: ${texts()}")
+            assertEquals(0 to SendPage.Review, visit.opened to visit.at, where)
+            assertEquals(null, wallet.sent, "$where: a cancel pays nobody")
+            assertEquals(if (typesAnother) ADDRESS to 50_000L else "" to 0L, wallet.form.destination to wallet.form.amountSats, "$where: the form")
+        }
+    }
+
     @Test
     fun aReadThatFindsThePaymentUnderAnotherOneTypedMeanwhileOpensNoSlip(): Unit = runBlocking {
         postedHere { visit ->
@@ -5230,31 +5258,115 @@ class NavHostIosTest {
         }
     }
 
-    // The guard file keeps one cancel mark for a whole chain, so of two cancels of an earlier run only the last is known to be one. A read and a clear
-    // say the same of the older one.
+    /** A payment that its user cancelled twice, [CANCEL_TX] and then [SECOND_TX] for a higher fee, with no answer to any of the three posts. */
+    private fun twoCancels() = PayingPhoneWallet().apply {
+        paysUnknown(payee = PAYEE)
+        answer = POST_UNKNOWN
+        for (tx in listOf(CANCEL_TX, SECOND_TX)) {
+            cancel = tx
+            assertTrue(chain.prepareReplacementNow(Replacement.Cancel, 20))
+            assertEquals(Repost.Unknown, chain.postReplacementNow())
+        }
+        answer = POST_OUT
+    }
+
+    /** Each transaction of [twoCancels], and the line of a page that names it, with its tag, once it is in a block. */
+    private val saidOfTwoCancels = listOf(
+        Triple(SECOND_TX, "ยกเลิกรายการนี้แล้ว", "payment_found_cancelled"),
+        Triple(CANCEL_TX, "ยกเลิกรายการนี้แล้ว", "payment_found_cancelled"),
+        Triple(FIRST_TX, "ส่งรายการเดิมออกไปแล้ว", "unconfirmed_repost_out"),
+    )
+
+    /** The next run of the app over what [before] left on the phone, by each wallet of its key: its own, a Jade's and a Safe 7's. They share its line of the guard file. */
+    private fun nextRunOfEveryWalletOfTheKey(before: PayingPhoneWallet): List<Pair<String, PayingWallet>> {
+        val jade = PUBLIC_JADE_WALLET.copy(fingerprint = before.chain.wallet.fingerprint, xpub = before.chain.wallet.xpub)
+        fun left() = FakePlainFile().apply { text = before.file.text }
+        return listOf(
+            "the phone wallet" to PayingPhoneWallet(left()),
+            "the Jade's wallet" to PayingDeviceWallet(left(), wallet = jade),
+            "the Safe 7's wallet" to PayingDeviceWallet(left(), wallet = jade.copy(name = "Safe 7 ของฉัน", kind = WalletKind.TREZOR_SAFE7)),
+        )
+    }
+
+    // The guard file says which transactions of a chain are cancels, so a read and a clear name either of two cancels of an earlier run as one.
     @Test
     fun aReadAndAClearNameTheOlderOfTwoCancelsOfAnEarlierRunInTheSameWords(): Unit = runBlocking {
-        fun twoCancels() = PayingPhoneWallet().apply {
-            paysUnknown(payee = PAYEE)
-            answer = POST_UNKNOWN
-            for (tx in listOf(CANCEL_TX, SECOND_TX)) {
-                cancel = tx
-                assertTrue(chain.prepareReplacementNow(Replacement.Cancel, 20))
-                assertEquals(Repost.Unknown, chain.postReplacementNow())
+        for ((out, line) in saidOfTwoCancels) {
+            for (page in listOf(SendPage.Send, SendPage.Review, SendPage.Sign)) for ((name, wallet) in nextRunOfEveryWalletOfTheKey(twoCancels())) {
+                // The pages with the panel of a guard: a phone wallet has no Sign, and a device's Review has no panel.
+                if (page == if (wallet is PayingPhoneWallet) SendPage.Sign else SendPage.Review) continue
+                wallet.fills(PAYEE)
+                val visit = SendVisit(wallet, page)
+                val where = "a read of ${out.txid} on $page of $name"
+                Screen { SendPages(visit) }.run {
+                    until("unconfirmed_repost")
+                    settle()
+                    assertEquals(emptyList(), saysWhereItWent(), "$where: before it")
+                    aReadEnds(wallet, listing(out, confirmations = 1u))
+                    assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "$where: ${texts()}")
+                    assertEquals(0 to null, visit.opened to wallet.sent, "$where: no slip")
+                    close()
+                }
             }
-        }
-        for ((out, line) in listOf(SECOND_TX to "ยกเลิกรายการนี้แล้ว", CANCEL_TX to "ส่งรายการเดิมออกไปแล้ว", FIRST_TX to "ส่งรายการเดิมออกไปแล้ว")) {
-            inTheNextRun(twoCancels()) { visit ->
-                aReadEnds(visit.wallet, listing(out, confirmations = 1u))
-                assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "a read of ${out.txid}")
-            }
-            clearsOnSend(twoCancels().nextRun().apply { reads() }) { nodes, visit ->
+            for ((name, wallet) in nextRunOfEveryWalletOfTheKey(twoCancels())) clearsOnSend(wallet) { nodes, visit ->
+                val where = "a clear of ${out.txid} of $name"
                 nodes.silent()
                 until("unconfirmed_clear_not_asked")
                 visit.wallet.knows = { if (it == out.txid) TxSeen.IN_BLOCK else TxSeen.NOT_KNOWN }
                 tap("unconfirmed_clear_confirm")
                 settle()
-                assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "a clear of ${out.txid}: ${texts()}")
+                assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "$where: ${texts()}")
+                assertEquals(0 to null, visit.opened to visit.wallet.sent, "$where: no slip")
+            }
+        }
+    }
+
+    // The user cleared the two cancels and the payment, and the app was closed. The next payment stops at its post, on Review or on the device's page, and
+    // every page of the send then says which of the three is out.
+    @Test
+    fun everyPageOfTheNextPaymentNamesEitherOfTwoClearedCancelsOfAnEarlierRunAsACancel(): Unit = runBlocking {
+        for ((out, line, tag) in saidOfTwoCancels) {
+            val before = twoCancels()
+            assertEquals(ClearAnswer.Cleared, before.clearGuard())
+            for ((name, wallet) in nextRunOfEveryWalletOfTheKey(before)) {
+                val posts = if (wallet is PayingPhoneWallet) SendPage.Review else SendPage.Sign
+                val visit = SendVisit(wallet, SendPage.Send)
+                Screen { SendPages(visit) }.run {
+                    settle()
+                    wallet.knows = { if (it == out.txid) TxSeen.IN_BLOCK else TxSeen.NOT_KNOWN }
+                    pays(visit, BUMP_TX, ADDRESS, 50_000L)
+                    until(tag)
+                    staysWithItsLine(visit, posts, "$name, $posts, ${out.txid}", tag)
+                    for (page in listOf(posts, SendPage.Review, SendPage.Send, posts)) {
+                        val where = "$name, $page, ${out.txid}"
+                        visit.at = page
+                        settle()
+                        assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), "$where: ${texts()}")
+                        assertTrue(typedNotSent in texts(), "$where: what was typed did not go")
+                        assertEquals(0 to null, visit.opened to wallet.sent, "$where: no slip")
+                    }
+                    assertEquals(emptyList(), wallet.posted, "$name, ${out.txid}: nothing went")
+                    close()
+                }
+            }
+        }
+    }
+
+    // The app was not closed. The user typed another payment under the panel, and the read frees Send for it.
+    @Test
+    fun sendNamesEitherOfTwoCancelsAsACancelAndKeepsAnotherPaymentTypedMeanwhile(): Unit = runBlocking {
+        for ((out, line) in saidOfTwoCancels) {
+            val wallet = twoCancels()
+            Screen { SendPages(SendVisit(wallet, SendPage.Send)) }.run {
+                until("unconfirmed_repost")
+                type("s4_amount", "0.002")
+                settle()
+                assertFalse(takesATap("cta_s4_review"), "before the read")
+                aReadEnds(wallet, listing(out, confirmations = 1u))
+                assertEquals(listOf(outLine(line, out.txid)), saysWhereItWent(), texts().toString())
+                assertEquals(listOf(PAYEE, "0.002"), form(), "$line: what is typed")
+                assertTrue(takesATap("cta_s4_review"), "$line: ${texts()}")
+                close()
             }
         }
     }
