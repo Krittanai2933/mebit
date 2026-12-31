@@ -244,6 +244,22 @@ class BackStackTest {
         assertEquals(signAlone, stackBehindSign(signAlone, drafted = false), "a stale tap on Back never empties the stack")
     }
 
+    // Sign also goes Back by itself, once a clear left it nothing to send. A Back that comes with it, or after it, must not leave the next screen too.
+    @Test
+    fun backFromHardwareSignChangesNothingOnceSignIsNoLongerOnTop() {
+        val home = stackAfterOpen(stops(p1, MovieRoute.VaultList), Stop(MovieRoute.HardwareHome, p1, "hw_1"))
+        val (_, send, review, sign) = walk(home, MovieRoute.HardwareSend, MovieRoute.HardwareReview, MovieRoute.HardwareSign)
+        val slip = stackAfterSent(sign, MovieRoute.HardwareSent, PAID)
+        for (drafted in listOf(true, false)) {
+            for (stack in listOf(home, send, review, slip)) {
+                assertEquals(stack, stackBehindSign(stack, drafted), "${stack.last().route.name} on top, drafted: $drafted")
+            }
+            for (then in listOf(true, false)) {
+                assertEquals(if (drafted) review else home, stackBehindSign(stackBehindSign(sign, drafted), then), "two Backs of Sign in one frame, drafted: $drafted and then $then")
+            }
+        }
+    }
+
     @Test
     fun theReceiveSendSwitchTakesThePlaceOfTheScreenItSwitchesFromSoBackLeavesThePair() {
         val pairs = listOf(
