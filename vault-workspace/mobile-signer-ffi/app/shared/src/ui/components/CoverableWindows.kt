@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -38,6 +39,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
+import kotlinx.coroutines.launch
 
 /**
  * Whether a block covers the app: the no-screen-lock block (WalletGate) or the App Lock (MebitNavHost). A popup, sheet or dialog is a
@@ -62,13 +67,14 @@ fun CoverablePopup(
 /**
  * [held]: only the sheet's own buttons close it, and a cover. It stays in its place under a pull, and a tap outside, a tap on its handle and
  * Back do nothing. For a sheet that would lose what the user typed. Its [sheetState] must refuse to hide too, as the default one does.
+ * Null for a sheet that is never held. One that can be, held or not, does not shrink under a back swipe: it closes when the finger lifts.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CoverableSheet(
     onDismissRequest: () -> Unit,
-    held: Boolean = false,
-    sheetState: SheetState = rememberFullSheetState(held),
+    held: Boolean? = null,
+    sheetState: SheetState = rememberFullSheetState(held == true),
     modifier: Modifier = Modifier,
     shape: Shape = BottomSheetDefaults.ExpandedShape,
     containerColor: Color = BottomSheetDefaults.ContainerColor,
@@ -76,23 +82,37 @@ fun CoverableSheet(
     dragHandle: @Composable (() -> Unit)? = { BottomSheetDefaults.DragHandle() },
     content: @Composable ColumnScope.() -> Unit,
 ) = UnlessCovered(onDismissRequest) {
-    val holds by rememberUpdatedState(held)
+    val holds by rememberUpdatedState(held == true)
+    val scope = rememberCoroutineScope()
+    // A close that began before the hold still reports its end here.
+    val closed = { if (!holds) onDismissRequest() }
     ModalBottomSheet(
-        // A close that began before the hold still reports its end here.
-        onDismissRequest = { if (!holds) onDismissRequest() },
+        onDismissRequest = closed,
         modifier = modifier,
         sheetState = sheetState,
-        // Refusing to hide is not enough. The sheet would follow the finger off the screen first, and a refused Back would leave it shrunk.
-        sheetGesturesEnabled = !held,
+        // Refusing to hide is not enough, because the sheet would follow the finger off the screen first.
+        sheetGesturesEnabled = held != true,
         shape = shape,
         containerColor = containerColor,
         scrimColor = scrimColor,
         dragHandle = dragHandle,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !held, shouldDismissOnClickOutside = !held),
-        content = content,
-    )
-    // The hold can begin while the sheet is half pulled or on its way out.
-    LaunchedEffect(held) { if (held) sheetState.show() }
+        // Material shrinks a sheet under a back swipe and gives it its size back only when the swipe turns round. A hold that begins during
+        // the swipe, or while the sheet closes after it, would keep the sheet small. So a sheet that can be held takes Back itself.
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = held == null, shouldDismissOnClickOutside = held != true),
+    ) {
+        if (held != null) {
+            NavigationBackHandler(rememberNavigationEventState(NavigationEventInfo.None)) {
+                scope.launch {
+                    sheetState.hide()
+                    if (!sheetState.isVisible) closed()
+                }
+            }
+        }
+        content()
+    }
+    // The hold can begin while the sheet is half pulled or on its way out, and can end before the sheet is back. The way back runs to its end
+    // all the same, because nothing else would move a sheet that stopped half way.
+    LaunchedEffect(held) { if (held == true) scope.launch { sheetState.show() } }
 }
 
 /**
