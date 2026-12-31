@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +47,6 @@ import com.mebit.app.data.BUSY
 import com.mebit.app.data.KeySigner
 import com.mebit.app.data.NodeSetting
 import com.mebit.app.data.QuoteCache
-import com.mebit.app.data.Repost
 import com.mebit.app.data.SavedKey
 import com.mebit.app.data.SendIssue
 import com.mebit.app.data.UnconfirmedSend
@@ -69,6 +70,7 @@ import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.components.KeyboardDismissBox
 import com.mebit.app.ui.components.MebitScreen
 import com.mebit.app.ui.components.PrimaryCta
+import com.mebit.app.ui.components.rememberAnswerScroll
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbBorder
 import com.mebit.app.ui.theme.MbBtcOrange
@@ -83,6 +85,7 @@ import com.mebit.app.ui.theme.MbSuccess
 import com.mebit.app.ui.theme.MbWhite
 import com.mebit.app.ui.theme.amountFontFamily
 import com.mebit.ffi.signer.isValidAddress
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -119,6 +122,9 @@ fun VaultSendScreen(
     val quote = rememberFiatQuote(quotes)
     val entry = remember(send) { AmountEntry(draft) }
     val scope = rememberCoroutineScope()
+    // Where the page answers a tap: why the call did not go through, and which payment is out.
+    val error = remember { BringIntoViewRequester() }
+    val out = remember { BringIntoViewRequester() }
     // Until the first read lands nothing is known, and an unknown balance is not yet one that could not be read.
     var loading by remember(send) { mutableStateOf(true) }
     LaunchedEffect(send) {
@@ -148,6 +154,7 @@ fun VaultSendScreen(
         return
     }
     KeyboardDismissBox {
+        val answers = rememberAnswerScroll()
         MebitScreen(
             eyebrow = "SEND · ${send.vault.name}",
             title = null,
@@ -160,7 +167,7 @@ fun VaultSendScreen(
                 PrimaryCta(
                     if (send.busy == VaultBusy.Preparing) "กำลังตรวจสอบ…" else "ตรวจสอบ",
                     "cta_m1_review",
-                    { scope.launch { if (withContext(Dispatchers.Default) { send.prepare() }) onReview() } },
+                    { scope.launch { if (withContext(Dispatchers.Default) { send.prepare() }) onReview() else answers.show(out, error) } },
                     enabled = !loading && send.busy == null && addressOk == true && draft.amountSats > 0 && issue == null,
                 )
                 Spacer(modifier = Modifier.height(38.dp))
@@ -168,7 +175,7 @@ fun VaultSendScreen(
         ) {
             ReceiveSendSwitch(sendSelected = true, onReceive = { if (send.mayLeave) onReceive() }, onSend = {})
             Spacer(modifier = Modifier.height(20.dp))
-            DamagedGuardPanel(send.guard) { VaultGuardControl(send, confirmRepost) }
+            DamagedGuardPanel(send.guard) { VaultGuardControl(send, confirmRepost, scope, out) }
             SendFormFields(draft, entry, quote, spendable != null, spendable ?: 0L, issue, enter, onScan = if (cameraAvailable) ({ scanning = true }) else null)
             Spacer(modifier = Modifier.height(16.dp))
             SignaturesBanner(send.vault.m, send.vault.n)
@@ -182,7 +189,7 @@ fun VaultSendScreen(
                     IssuePanel("BALANCE UNAVAILABLE", BALANCE_UNKNOWN)
                 }
                 SendIssue.PaymentUnconfirmed -> {
-                    UnconfirmedPanel(send.guard, PAYMENT_UNCONFIRMED) { VaultGuardControl(send, confirmRepost) }
+                    UnconfirmedPanel(send.guard, PAYMENT_UNCONFIRMED) { VaultGuardControl(send, confirmRepost, scope, out) }
                 }
                 is SendIssue.Insufficient -> {
                     Spacer(modifier = Modifier.height(20.dp))
@@ -190,21 +197,24 @@ fun VaultSendScreen(
                 }
                 null -> Unit
             }
-            SendError(send, "m1_error")
-            draft.found?.let { PaymentFoundNote(it) } ?: send.repostedTxid?.let { RepostOutNote(it) }
+            SendError(send, "m1_error", Modifier.bringIntoViewRequester(error))
+            val here = Modifier.bringIntoViewRequester(out)
+            draft.found?.let { PaymentFoundNote(it, here) } ?: send.repostedTxid?.let { RepostOutNote(it, here) }
         }
     }
 }
 
 /** Why the last call on [send] did not go through ([VaultSend.lastError]), with the whole txid of the payment it speaks of when there is one. */
 @Composable
-private fun SendError(send: VaultSend, tag: String) {
+private fun SendError(send: VaultSend, tag: String, modifier: Modifier = Modifier) {
     val line = send.lastError ?: return
     Spacer(modifier = Modifier.height(12.dp))
-    Text(line, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
-    send.lastErrorTxid?.let {
-        Spacer(modifier = Modifier.height(6.dp))
-        TxidToCopy("txid", it, "${tag}_txid")
+    Column(modifier = modifier) {
+        Text(line, color = MbEyebrow, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp, modifier = Modifier.testTag(tag))
+        send.lastErrorTxid?.let {
+            Spacer(modifier = Modifier.height(6.dp))
+            TxidToCopy("txid", it, "${tag}_txid")
+        }
     }
 }
 
@@ -236,12 +246,13 @@ internal fun signaturesLeftLine(signed: Int, m: Int, needed: Int): String = if (
  * The ways out of a several-key wallet's guard that no history settled, as [UnconfirmedClearControl] offers a one-key wallet's: post the
  * guard's own bytes again behind [confirmRepost], and once the guard is old enough, or at once for a damaged file, a clear the user confirms
  * after checking the explorer, which asks the nodes too ([VaultSend.clearGuard]). A damaged file's clear leaves the other wallets damaged. The
- * one-key wallet's copy.
+ * one-key wallet's copy. An answer that settles the guard takes this with it, so it shows at [out], in the [page]'s own scope.
  */
 @Composable
-private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Boolean) {
+private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Boolean, page: CoroutineScope, out: BringIntoViewRequester) {
     val pending = send.guard ?: return
     val scope = rememberCoroutineScope()
+    val answers = rememberAnswerScroll()
     var offered by remember(pending) { mutableStateOf(send.clearOffered()) }
     // The clock decides only when to offer the clear, and a tick keeps that offer honest while the screen stays open.
     LaunchedEffect(pending) {
@@ -258,26 +269,26 @@ private fun VaultGuardControl(send: VaultSend, confirmRepost: suspend () -> Bool
         PrimaryCta(
             if (repost.running || send.busy == VaultBusy.Posting) copy.running else copy.label,
             "unconfirmed_repost",
-            { scope.launch { repost.run(pending.txid, confirmRepost) { send.repostGuarded() } } },
+            {
+                val retry = scope.launch { repost.run(pending.txid, confirmRepost) { send.repostGuarded() } }
+                page.launch {
+                    retry.join()
+                    answers.show(out, repost.retryAnswer)
+                }
+            },
             enabled = !repost.running && send.busy == null,
             height = 44.dp,
         )
-        when (val end = repost.done?.takeIf { it.txid == pending.txid }?.outcome) {
-            Repost.Unknown -> GuardNote(copy.unknown, "unconfirmed_repost_unknown")
-            Repost.Refused -> GuardNote(copy.refused, "unconfirmed_repost_refused")
-            Repost.Failed -> GuardNote(copy.failed, "unconfirmed_repost_failed")
-            is Repost.Stopped -> NoteWithTxid(end.line, end.txid, "unconfirmed_repost_stopped")
-            Repost.Out, Repost.Found, null -> Unit
-        }
+        RetryNote(repost, pending, copy)
     }
     if (!offered || repost.running || !send.mayLeave) return
-    ClearExit(pending, onAsking = { repost.asking = it }) { send.clearGuard() }
-}
-
-@Composable
-private fun GuardNote(line: String, tag: String) {
-    Spacer(modifier = Modifier.height(6.dp))
-    Text(line, color = MbEyebrow, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp, modifier = Modifier.testTag(tag))
+    ClearExit(
+        pending,
+        onAsking = {
+            repost.asking = it
+            if (!it && send.guard != pending) page.launch { answers.show(out) }
+        },
+    ) { send.clearGuard() }
 }
 
 /**
@@ -518,6 +529,8 @@ fun VaultReviewScreen(
     val quote = rememberFiatQuote(quotes)
     val scope = rememberCoroutineScope()
     val attempt = remember(send) { SignAttempt() }
+    val answers = rememberAnswerScroll()
+    val error = remember { BringIntoViewRequester() }
     // Back and ยกเลิก wait while the post runs, so no screen is left with a payment half out.
     val leave = onBack?.let { back -> { if (!attempt.running && send.busy == null) back() } }
     val amount = payment.amountSats.toLong()
@@ -544,6 +557,7 @@ fun VaultReviewScreen(
                         scope.launch {
                             val out = (send.guard == null || confirmRepost()) && withContext(Dispatchers.Default) { send.broadcast() }
                             attempt.end(paid = out)
+                            if (!out) answers.show(error)
                         }
                     }
                 },
@@ -555,7 +569,7 @@ fun VaultReviewScreen(
             )
         },
     ) {
-        SendError(send, "m8_error")
+        SendError(send, "m8_error", Modifier.bringIntoViewRequester(error))
     }
 }
 

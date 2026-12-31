@@ -54,6 +54,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -69,6 +71,7 @@ import com.mebit.app.data.EARLIER_NOT_ASKED
 import com.mebit.app.data.EARLIER_WAITS
 import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.components.IssueBanner
+import com.mebit.app.ui.components.rememberAnswerScroll
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.app.ui.theme.MbBorder
 import com.mebit.app.ui.theme.MbNavy
@@ -99,6 +102,9 @@ fun S5ReviewSignScreen(
     var notSigned by remember { mutableStateOf(false) }
     val attempt = remember { SignAttempt() }
     val repost = remember { RepostAttempt() }
+    val answers = rememberAnswerScroll()
+    // Where the page answers a tap on this payment: the question about its fee, or the banner.
+    val answer = remember { BringIntoViewRequester() }
     // The payment signed here, once a read of the chain found it: no longer in the draft, so Review shows what was signed.
     val found = draft.found
     // A repost or a replacement that runs, or put a transaction out, settles this draft, and so does a read that found it out. Signing it
@@ -116,11 +122,16 @@ fun S5ReviewSignScreen(
         }
     }
     var retries by remember { mutableIntStateOf(0) }
+    var requoting by remember { mutableStateOf(false) }
     val request = repost.sent ?: draft.shown
     var load by remember(request) { mutableStateOf<QuoteLoad>(QuoteLoad.Loading) }
     LaunchedEffect(request, retries) {
         load = QuoteLoad.Loading
         load = withContext(Dispatchers.IO) { wallet.quote(request) }
+        if (requoting) {
+            requoting = false
+            answers.show(answer)
+        }
     }
     // Review signs only what it quoted, so no quote, no Sign.
     val shown = (load as? QuoteLoad.Quoted)?.quote
@@ -140,8 +151,12 @@ fun S5ReviewSignScreen(
             val out = step()
             out?.let(onSigned)
             attempt.end(paid = out != null)
+            if (out == null) answers.show(repost.outAnswer, answer)
         }
     }
+
+    // A post that left a guard has not failed. Its outcome is unknown, which the guard says while it stands, and once the user clears it no line of that post is left.
+    suspend fun post(): PostedPayment? = wallet.post(draft).also { failed = it == null && wallet.unconfirmedSend == null }
     SlipOnceFound(wallet, draft, running = attempt.running || repost.running, signedHere = repost::signed, open = onSigned)
     ReviewPage(
         tag = "screen_send/s5",
@@ -172,7 +187,7 @@ fun S5ReviewSignScreen(
                             if (notSigned) return@attemptTo null
                             wallet.heldSend?.let { repost.keep(it.prepared) }
                             if (wallet.heldQuestion(quoted) != null) return@attemptTo null
-                            wallet.post(draft).also { failed = it == null }
+                            post()
                         }
                     }
                 },
@@ -189,21 +204,25 @@ fun S5ReviewSignScreen(
                 held,
                 why,
                 quote = quote,
-                onConfirm = {
-                    attemptTo { wallet.post(draft).also { failed = it == null } }
-                },
+                onConfirm = { attemptTo { post() } },
                 onCancel = {
                     wallet.dropHeldSend()
                     retries++
                 },
+                modifier = Modifier.bringIntoViewRequester(answer),
             )
         }
         reviewIssue(refused, failed, wallet.unconfirmedSend != null, wallet.lastError, notSigned, (load as? QuoteLoad.Failed)?.line, reposted)?.let {
             Spacer(modifier = Modifier.height(20.dp))
-            IssueBanner(it.title, it.message, it.tag)
-            if (it.retry) {
-                Spacer(modifier = Modifier.height(6.dp))
-                LinkRow("ลองอีกครั้ง", "cta_s5_requote") { retries++ }
+            Column(modifier = Modifier.bringIntoViewRequester(answer)) {
+                IssueBanner(it.title, it.message, it.tag)
+                if (it.retry) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinkRow("ลองอีกครั้ง", "cta_s5_requote") {
+                        requoting = true
+                        retries++
+                    }
+                }
             }
         }
         // The guard of this screen's own post has no answer yet, and only a guard of unknown outcome takes a retry, a replacement or a clear.
@@ -315,12 +334,12 @@ internal class SignAttempt {
  * clear control in UnconfirmedClear.kt. There is no board; the copy is a default awaiting design review (docs/04-open-items.md items 77 and 85).
  */
 @Composable
-private fun HighFeeConfirm(held: PreparedSend, question: FeeQuestion, quote: FiatQuote?, onConfirm: () -> Unit, onCancel: () -> Unit) {
+private fun HighFeeConfirm(held: PreparedSend, question: FeeQuestion, quote: FiatQuote?, onConfirm: () -> Unit, onCancel: () -> Unit, modifier: Modifier) {
     val feeSats = held.feeSats.toLong()
     val amountSats = held.amountSats.toLong()
     Spacer(modifier = Modifier.height(12.dp))
     val shape = RoundedCornerShape(16.dp)
-    Column(modifier = Modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp).testTag("high_fee")) {
+    Column(modifier = modifier.fillMaxWidth().clip(shape).background(MbWhite).border(1.dp, MbBorder, shape).padding(16.dp).testTag("high_fee")) {
         Text(question.title, color = MbNavyInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
         Spacer(modifier = Modifier.height(6.dp))
         Text(

@@ -86,11 +86,10 @@ internal fun problemOf(read: WalletFileRead, network: KeyNetwork): ImportProblem
     is WalletFileRead.Unreadable -> UNREADABLE_FILE
 }
 
-/** Pure. The Thai line for what Rust found, by the names `bsms.rs` gives: a kind of descriptor, or one of the four refusals of the keys. */
 internal fun unsupportedLine(found: String): String = when {
     found == "duplicate keys" || found == "two keys from one phrase" -> "มีกุญแจจาก phrase เดียวกันสองดอก"
     found == "more than 15 keys" -> "มีกุญแจเกิน 15 ดอก"
-    found.startsWith("key suffix") || found == "mixed key suffixes" || found.startsWith("path restriction") -> "เส้นทางกุญแจแบบนี้ยังไม่รองรับ"
+    found == "key path" || found.startsWith("key suffix") || found == "mixed key suffixes" || found.startsWith("path restriction") -> "เส้นทางกุญแจแบบนี้ยังไม่รองรับ"
     found.endsWith(")") -> "ไฟล์นี้เป็น ${found.dropLast(1)}(…))"
     else -> "ไฟล์นี้เป็น $found(…)"
 }

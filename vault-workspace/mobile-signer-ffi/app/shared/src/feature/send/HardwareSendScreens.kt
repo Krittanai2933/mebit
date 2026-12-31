@@ -1,7 +1,10 @@
 package com.mebit.app.feature.send
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -25,6 +28,7 @@ import com.mebit.app.ui.components.BottomActions
 import com.mebit.app.ui.components.IssueBanner
 import com.mebit.app.ui.components.PrimaryCta
 import com.mebit.app.ui.components.SecondaryCta
+import com.mebit.app.ui.components.rememberAnswerScroll
 import com.mebit.app.ui.theme.MbBody
 import com.mebit.ffi.signer.FoundWallet
 import com.mebit.ffi.signer.SpendReview
@@ -50,6 +54,9 @@ fun HardwareReviewScreen(
 ) {
     val quote = rememberFiatQuote(quotes)
     var retries by remember { mutableIntStateOf(0) }
+    var redrafting by remember { mutableStateOf(false) }
+    val answers = rememberAnswerScroll()
+    val answer = remember { BringIntoViewRequester() }
     var drafting by remember { mutableStateOf(true) }
     val found = draft.found
     val request = draft.shown
@@ -57,6 +64,10 @@ fun HardwareReviewScreen(
         drafting = true
         if (draft.found == null) wallet.draft(request.destination, if (request.sendAll) null else request.amountSats, request.rateSatVb)
         drafting = false
+        if (redrafting) {
+            redrafting = false
+            answers.show(answer)
+        }
     }
     val payment = wallet.payment
     val review = payment?.review
@@ -97,10 +108,15 @@ fun HardwareReviewScreen(
         val notDrafted = if (!drafting && review == null) wallet.lastError else null
         reviewIssue(refused = false, failed = false, unconfirmedSend = wallet.unconfirmedSend != null, notQuoted = notDrafted, reposted = found != null)?.let {
             Spacer(modifier = Modifier.height(20.dp))
-            IssueBanner(it.title, it.message, it.tag)
-            if (it.retry) {
-                Spacer(modifier = Modifier.height(6.dp))
-                LinkRow("ลองอีกครั้ง", "cta_hw_review_redraft") { retries++ }
+            Column(modifier = Modifier.bringIntoViewRequester(answer)) {
+                IssueBanner(it.title, it.message, it.tag)
+                if (it.retry) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinkRow("ลองอีกครั้ง", "cta_hw_review_redraft") {
+                        redrafting = true
+                        retries++
+                    }
+                }
             }
         }
         found?.let { PaymentFoundNote(it) }
@@ -133,6 +149,8 @@ fun HardwareSignScreen(
     val hw = wallet.wallet
     val scope = rememberCoroutineScope()
     val repost = remember { RepostAttempt() }
+    val answers = rememberAnswerScroll()
+    val answer = remember { BringIntoViewRequester() }
     val run = remember {
         DeviceSignRun(scope, hw.kind, if (wallet.payment is DevicePayment.Signed) SignStage.Signed else SignStage.Connecting) { codes, steps ->
             wallet.sign(nearest(), codes, steps)
@@ -184,8 +202,10 @@ fun HardwareSignScreen(
                                 val out = wallet.post(draft)
                                 // The post of one that is out never ends here, so its slip opens once and not from [SlipOnceFound] too.
                                 if (out != null) onSent(out) else {
+                                    // As on Review 4.5, a post that left a guard has not failed, and the guard says that its outcome is unknown.
+                                    postFailed = wallet.unconfirmedSend == null
                                     posting = false
-                                    postFailed = true
+                                    answers.show(repost.outAnswer, answer)
                                 }
                             }
                         }
@@ -202,10 +222,10 @@ fun HardwareSignScreen(
             Spacer(modifier = Modifier.height(SIGN_BOTTOM_GAP))
         },
     ) {
-        if (postFailed) {
-            reviewIssue(refused = false, failed = true, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError, reposted = repost.running || repost.wentOut || draft.found != null)?.let {
+        if (posted != null && !posting) {
+            reviewIssue(refused = false, failed = postFailed, unconfirmedSend = wallet.unconfirmedSend != null, failure = wallet.lastError, reposted = repost.running || repost.wentOut || draft.found != null)?.let {
                 Spacer(modifier = Modifier.height(12.dp))
-                IssueBanner(it.title, it.message, it.tag)
+                Column(modifier = Modifier.bringIntoViewRequester(answer)) { IssueBanner(it.title, it.message, it.tag) }
             }
         }
         if (!posting) UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost)

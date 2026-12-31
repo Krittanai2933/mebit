@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -308,9 +310,14 @@ private fun ScanFailedDialog(onOk: () -> Unit) {
     }
 }
 
-/** The 4.4.8 dialog with its own words: a warning mark, [title], [body] and [buttons]. The backdrop swallows taps. Import's refusals use it too. */
+/**
+ * The 4.4.8 dialog with its own words: a warning mark, [title], [body] and [buttons]. The backdrop swallows taps. Import's refusals use it too.
+ * Where it is taller than the screen, its text and buttons scroll as one, because only a button leaves it.
+ */
 @Composable
 internal fun NoticeDialog(tag: String, title: String, body: String, buttons: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val safe = WindowInsets.safeDrawing.asPaddingValues()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -322,9 +329,11 @@ internal fun NoticeDialog(tag: String, title: String, body: String, buttons: @Co
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 48.dp)
+                // The same room above as below, so the dialog stays in the middle of the screen.
+                .padding(horizontal = 48.dp, vertical = maxOf(safe.calculateTopPadding(), safe.calculateBottomPadding()))
                 .clip(RoundedCornerShape(20.dp))
                 .background(MbWhite)
+                .verticalScroll(scroll, enabled = scroll.maxValue > 0)
                 .padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
