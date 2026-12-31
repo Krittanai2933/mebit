@@ -784,15 +784,6 @@ fn lookup(
     Ok(summaries)
 }
 
-/// The routine part of a sync. It asks again the funded and pending indices of `scan`, its proven index, so a host
-/// that no longer shows that payment has it shown again, the index the chain hands out, and every unused index up to
-/// `LOOKAHEAD` past the last used one, because a payment to one below it can show later than one above it. Each answer
-/// sets its index's balance in `balances`. It asks `WINDOW` at a time from `routine`, the first index the
-/// round has not asked, and moves `routine` past each part answered, so a throttled part ends it `Continuing` and
-/// the next sync goes on from there. Every other index keeps what it was, and holds nothing, because every index
-/// that held coins is asked. When a lookahead index turned out used the chain ends at the lookahead, so the pass
-/// asks the rest of the window again and proves from there. The frontier stands. A chain with nothing seen asks
-/// nothing here.
 fn refresh(
     source: &dyn ChainSource,
     wallet: &dyn AddressSource,
@@ -833,13 +824,14 @@ fn refresh(
             balances[i] = summary.balance;
         }
         *routine = part[part.len() - 1] + 1;
-    }
-    if scan.seen[after_last_used..edge]
-        .iter()
-        .any(|seen| seen.used)
-    {
-        scan.seen.truncate(edge);
-        balances.truncate(edge);
+        if part
+            .iter()
+            .any(|&i| i >= after_last_used && scan.seen[i].used)
+        {
+            scan.seen.truncate(*routine);
+            balances.truncate(*routine);
+            return Ok(None);
+        }
     }
     *routine = scan.seen.len();
     Ok(None)
@@ -3180,6 +3172,7 @@ pub(crate) mod tests {
     use bitcoin::sighash::EcdsaSighashType;
     use std::fs;
 
+    mod cut_short_lookahead;
     mod cut_short_receive;
     mod proven_blocks;
     mod spent_coins;

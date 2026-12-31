@@ -1,7 +1,9 @@
 package com.mebit.app.navigation
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,6 +47,8 @@ import com.mebit.app.Biometrics
 import com.mebit.app.Marker
 import com.mebit.app.CaptureClaim
 import com.mebit.app.CaptureGuard
+import com.mebit.app.NoticeButton
+import com.mebit.app.NoticeDialog
 import com.mebit.app.Place
 import com.mebit.app.ReadResult
 import com.mebit.app.StoreProbe
@@ -120,6 +124,7 @@ import com.mebit.app.data.SingleSigWallets
 import com.mebit.app.data.SlowCore
 import com.mebit.app.data.SteppedState
 import com.mebit.app.data.HomeSource
+import com.mebit.app.data.ImportProblem
 import com.mebit.app.data.POST_OUT
 import com.mebit.app.data.POST_UNKNOWN
 import com.mebit.app.data.PayingDeviceWallet
@@ -139,6 +144,7 @@ import com.mebit.app.data.UNCONFIRMED_CLEAR_OFFER_SECONDS
 import com.mebit.app.data.UnconfirmedSend
 import com.mebit.app.data.VaultBusy
 import com.mebit.app.data.TxDetailLoad
+import com.mebit.app.data.VaultDraft
 import com.mebit.app.data.VaultSend
 import com.mebit.app.data.VaultsHealth
 import com.mebit.app.data.Wallets
@@ -149,6 +155,7 @@ import com.mebit.app.data.guardOf
 import com.mebit.app.data.keySigners
 import com.mebit.app.data.listing
 import com.mebit.app.data.nextRun
+import com.mebit.app.data.problemOf
 import com.mebit.app.data.unseenLine
 import com.mebit.app.data.v1Bytes
 import com.mebit.app.data.vaultGuardKey
@@ -177,6 +184,7 @@ import com.mebit.app.feature.send.VaultReviewScreen
 import com.mebit.app.feature.send.VaultSendScreen
 import com.mebit.app.feature.send.VaultSentScreen
 import com.mebit.app.feature.send.groupedAddress
+import com.mebit.app.feature.vault.VaultListScreen
 import com.mebit.app.ui.components.LocalCovered
 import com.mebit.app.ui.components.coversScreen
 import com.mebit.app.ui.theme.MebitTheme
@@ -195,6 +203,7 @@ import com.mebit.ffi.signer.QuotedSend
 import com.mebit.ffi.signer.SpendOutput
 import com.mebit.ffi.signer.SpendReview
 import com.mebit.ffi.signer.TxSeen
+import com.mebit.ffi.signer.WalletFileRead
 import com.mebit.ffi.signer.WalletKey
 import com.mebit.ffi.signer.WalletKind
 import com.mebit.ffi.signer.WalletShape
@@ -557,11 +566,24 @@ class NavHostIosTest {
         /** How far down the page is scrolled. */
         fun scrolled(): Float = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config[SemanticsProperties.VerticalScrollAxisRange].value()
 
+        /** How far down the page can be scrolled. */
+        fun scrollsTo(): Float = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config[SemanticsProperties.VerticalScrollAxisRange].maxValue()
+
         /** Scrolls the page to its end, or back to its top. It asks for just the way that is left, because a longer scroll goes on when the page grows. */
         suspend fun scroll(toEnd: Boolean) {
             val page = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }.config
             val way = page[SemanticsProperties.VerticalScrollAxisRange].run { (if (toEnd) maxValue() else 0f) - value() }
             assertNotNull(page[SemanticsActions.ScrollBy].action).invoke(0f, way)
+            rest()
+        }
+
+        /** Scrolls the page until all of [tag] is in view and no further, as a user who looks for it does. */
+        suspend fun lookFor(tag: String) {
+            if (inView(tag)) return
+            val page = nodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config }
+            val at = node(tag).run { positionInRoot.y..positionInRoot.y + size.height }
+            val seen = page.boundsInRoot
+            assertNotNull(page.config[SemanticsActions.ScrollBy].action).invoke(0f, if (at.start < seen.top) at.start - seen.top else at.endInclusive - seen.bottom)
             rest()
         }
 
@@ -578,6 +600,9 @@ class NavHostIosTest {
             scene.semanticsOwners.flatMap { it.getAllSemanticsNodes(mergingEnabled = true) }
                 .first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
                 .config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+
+        /** [spoken] for a button that may have a name of its own, which a screen reader reads in place of its texts. */
+        fun readOut(tag: String): String = (node(tag).config.getOrNull(SemanticsProperties.ContentDescription) ?: spoken(tag)).joinToString(" ")
 
         /** Every text on the screen. */
         fun texts(): List<String> = nodes().mapNotNull { n -> n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } }
@@ -5477,11 +5502,10 @@ class NavHostIosTest {
                     phone = next.copy(height = SMALL_PAGE)
                     tap("unconfirmed_clear")
                     rest()
-                    assertTrue(inView(lines.first()), "$where: the page shows the confirm from its start")
-                    // At 320 dp, and with large text, the confirm is taller than the page, so its end is a scroll away.
-                    if (next != narrow[0]) scroll(toEnd = true)
+                    // At 320 dp, and with large text, the confirm is taller than the page, and then its end matters more than its start.
+                    if (next == narrow[0]) assertTrue(inView(lines.first()), "$where: the page shows the confirm from its start")
                     val ways = listOf("unconfirmed_clear_confirm", "unconfirmed_clear_cancel")
-                    for (way in ways) assertTrue(inView(way), "$where: $way is in reach on a small page")
+                    for (way in ways) assertTrue(inView(way), "$where: $way is in view on a small page")
                     press("unconfirmed_clear_cancel")
                     assertFalse(ways.any { it in tags() }, "$where: ยกเลิก closes the confirm")
                 }
@@ -5692,6 +5716,707 @@ class NavHostIosTest {
             rest()
             for (tag in listOf("unconfirmed_clear_failed", "unconfirmed_clear_cancel")) assertTrue(inView(tag), "$where: $tag is in view")
             close()
+        }
+    }
+
+    /** What a small phone leaves a page, in dp. [atTheEnd] says where the user is as they tap: at the page's end, or where the button just came into view. */
+    private data class SmallPhone(val width: Int, val height: Int, val atTheEnd: Boolean = false)
+
+    private val smallPhones = listOf(SmallPhone(360, 640), SmallPhone(375, 667, atTheEnd = true))
+
+    /**
+     * What a page of [visit] answers to a tap on [button]: every element of [shows], under the title [titled] where it is a banner. [before] brings
+     * the page to that tap, and [sets] is what then decides the answer. [again] says that the button stays on and that a second tap says the same.
+     */
+    private class Answer(
+        val name: String,
+        val visit: SendVisit,
+        val button: String,
+        val shows: List<String>,
+        val titled: String? = null,
+        val again: Boolean = false,
+        val sets: () -> Unit = {},
+        val before: suspend Screen.() -> Unit = {},
+    )
+
+    /** A core or a node that fails in a way that the app has no words for. */
+    private val postFailed: (String) -> HotSendResult = { throw MobileSignerException.InvalidPsbtJson("invalid PSBT json: another reason") }
+    private val fails: () -> Unit = { error("the core refuses") }
+
+    /** The banner of the last try leaves meanwhile, so the page gets shorter and moves up. */
+    private val failsSlowly: () -> Unit = {
+        NSThread.sleepForTimeInterval(0.5)
+        fails()
+    }
+    private val noConnection: (String) -> TxSeen = { error("no connection") }
+    private val unknownTitle = "ยังไม่ทราบผลการส่ง"
+    private val failedTitle = "ส่งไม่สำเร็จ"
+    private val notSentTitle = "ยังไม่ได้ส่ง"
+
+    /** What of [answer] is not all in view: its elements, or the title of its banner. */
+    private fun Screen.outOfView(answer: Answer): List<String> =
+        answer.shows.filterNot { it in tags() && inView(it) } + listOfNotNull(answer.titled?.takeUnless { textInView(it) })
+
+    /** Each of [answers] comes into view by itself after a finger's tap, a second time too: on every one of [smallPhones], or [inTurn] on one of them each. */
+    private suspend fun comeIntoView(inTurn: Boolean = false, answers: suspend () -> List<Answer>) {
+        val hidden = mutableListOf<String>()
+        for ((i, phone) in smallPhones.withIndex()) for ((n, answer) in answers().withIndex()) if (!inTurn || n % smallPhones.size == i) {
+            val where = "${answer.visit.wallet}, ${answer.visit.at}, ${answer.name}, $phone"
+            Screen(phone.height, phone.width) { MebitTheme { SendPages(answer.visit) } }.run {
+                settle()
+                answer.before(this)
+                rest()
+                answer.sets()
+                if (phone.atTheEnd) scroll(toEnd = true)
+                for (time in if (answer.again) listOf("the first time", "the second time") else listOf("")) {
+                    if (time == "the second time") scroll(toEnd = false)
+                    lookFor(answer.button)
+                    assertTrue(takesATap(answer.button), "$where: ${answer.button} takes a tap: ${texts()}")
+                    press(answer.button)
+                    settle()
+                    until(answer.shows.first())
+                    rest()
+                    hidden += outOfView(answer).map { "$where, $time: $it, not in ${textsInView()}" }
+                }
+                close()
+            }
+        }
+        assertEquals("", hidden.joinToString("\n"), "out of view")
+    }
+
+    /** Review of a phone wallet that [sets] prepares. */
+    private fun review(sets: PayingPhoneWallet.() -> Unit = {}): SendVisit = PayingPhoneWallet().run {
+        sets()
+        fills(PAYEE)
+        SendVisit(this, SendPage.Review)
+    }
+
+    /** What Review of a phone wallet can say to เซ็น. */
+    private fun answersToSign(): List<Answer> {
+        fun signs(name: String, tag: String, title: String?, visit: SendVisit, shows: List<String> = listOf(tag), again: Boolean = true) = Answer(name, visit, "cta_s5_sign", shows, title, again) { untilQuoted() }
+        return listOf(
+            signs("no answer", "send_unknown", unknownTitle, review { answer = POST_UNKNOWN }, again = false),
+            signs("the node refuses", "error", failedTitle, review { answer = POST_REFUSED }),
+            signs("the owner did not confirm", "sign_refused", failedTitle, review().apply { confirm = { false } }),
+            signs("the core signs nothing", "not_signed", notSentTitle, review { onBuild = fails }),
+            signs("the guard is not kept", "guard_not_saved", notSentTitle, review { file.failWrite = true }),
+            signs("a cleared payment may be out", "earlier_payment", notSentTitle, review {
+                paysUnknown(payee = PAYEE)
+                assertEquals(ClearAnswer.Cleared, clearGuard())
+                signsNext(SECOND_TX)
+                knows = noConnection
+            }),
+            signs("a cleared payment is out", "unconfirmed_repost_out", null, PayingPhoneWallet().run {
+                paysUnknown(payee = PAYEE)
+                assertEquals(ClearAnswer.Cleared, clearGuard())
+                signsNext(SECOND_TX)
+                fills(PAYEE, 200_000L)
+                knows = { TxSeen.UNCONFIRMED }
+                SendVisit(this, SendPage.Review)
+            }, partsOf("unconfirmed_repost_out") + "payment_found_typed", again = false),
+        )
+    }
+
+    /** What Review of a phone wallet can say of the fee: its question after เซ็น, and that a new try of the quote failed too. */
+    private fun answersAboutTheFee(): List<Answer> {
+        fun PayingPhoneWallet.asksAboutTheFee() {
+            form.takeTiers(LiveFeeTiers(4, 8, 2_500, live = true))
+            form.chooseTier(FeeTier.Fast)
+        }
+        return listOf(
+            Answer("the question about the fee", review { asksAboutTheFee() }, "cta_s5_sign", listOf("high_fee_confirm", "high_fee_cancel", "high_fee_total", "high_fee_amount", "high_fee_fee", "high_fee")) { untilQuoted() },
+            Answer("no answer after the question about the fee", review { asksAboutTheFee(); answer = POST_UNKNOWN }, "high_fee_confirm", listOf("send_unknown"), unknownTitle) {
+                untilQuoted()
+                tap("cta_s5_sign")
+                until("high_fee")
+            },
+            Answer("no quote", review { onQuote = failsSlowly }, "cta_s5_requote", listOf("not_quoted", "cta_s5_requote"), "ยังคำนวณค่าธรรมเนียมไม่ได้", again = true) { untilQuoted() },
+        )
+    }
+
+    /** What the Sign page of a device wallet can say to ส่งธุรกรรม, and its Review to a new try of the draft. */
+    private fun answersOfADevice(): List<Answer> {
+        fun page(at: SendPage, sets: PayingDeviceWallet.() -> Unit) = PayingDeviceWallet().run {
+            fills(PAYEE)
+            if (at == SendPage.Sign) assertTrue(signs())
+            sets()
+            SendVisit(this, at)
+        }
+        // Its post lets the signed payment go, so the same button takes no second tap.
+        fun posts(name: String, tag: String, title: String, sets: PayingDeviceWallet.() -> Unit) = Answer(name, page(SendPage.Sign, sets), "cta_hw_send", listOf(tag), title)
+        val cleared = PayingDeviceWallet().run {
+            paysUnknown(payee = PAYEE)
+            assertEquals(ClearAnswer.Cleared, clearGuard())
+            fills(PAYEE)
+            assertTrue(signs(SECOND_TX))
+            knows = noConnection
+            SendVisit(this, SendPage.Sign)
+        }
+        return listOf(
+            posts("no answer", "send_unknown", unknownTitle) { answer = POST_UNKNOWN },
+            posts("the node refuses", "error", failedTitle) { answer = POST_REFUSED },
+            posts("the guard is not kept", "guard_not_saved", notSentTitle) { file.failWrite = true },
+            Answer("a cleared payment may be out", cleared, "cta_hw_send", listOf("earlier_payment"), notSentTitle, again = true),
+            Answer("no draft", page(SendPage.Review) { onBuild = failsSlowly }, "cta_hw_review_redraft", listOf("not_quoted", "cta_hw_review_redraft"), "ยังคำนวณค่าธรรมเนียมไม่ได้", again = true),
+        )
+    }
+
+    /** What a several-key wallet's review can say to ส่งธุรกรรม, and its Send to ตรวจสอบ. */
+    private fun answersOfASeveralKeyWallet(): List<Answer> {
+        fun page(at: SendPage, sets: PayingVault.() -> Unit) = PayingVault().run {
+            fills(PAYEE)
+            if (at == SendPage.Review) assertTrue(signs())
+            sets()
+            SendVisit(this, at)
+        }
+        return listOf(
+            Answer("no answer", page(SendPage.Review) { answer = POST_UNKNOWN }, "cta_m8_send", listOf("m8_error"), again = true),
+            Answer("the guard is not kept", page(SendPage.Review) { file.failWrite = true }, "cta_m8_send", listOf("m8_error"), again = true),
+            PayingVault().holdsASecond().let {
+                it.knows = { TxSeen.UNCONFIRMED }
+                Answer("a cleared payment is out", SendVisit(it, SendPage.Review), "cta_m8_send", listOf("m8_error") + partsOf("m8_error_txid"), again = true)
+            },
+            Answer("no draft", page(SendPage.Send) { onBuild = fails }, "cta_m1_review", listOf("m1_error"), again = true),
+        )
+    }
+
+    /** [wallet]'s [page] with a payment of unknown outcome on it, a second one when [beside] says that the user cleared a first one, and what brings the page there. */
+    private fun unknownOn(wallet: PayingWallet, page: SendPage, beside: Boolean = false): Pair<SendVisit, suspend Screen.() -> Unit> {
+        if (page != SendPage.Sign) return SendVisit(if (beside) wallet.holdsASecond() else wallet.paysUnknown(payee = PAYEE), page) to {}
+        if (beside) {
+            wallet.paysUnknown(payee = PAYEE)
+            assertEquals(ClearAnswer.Cleared, wallet.clearGuard())
+        }
+        wallet.fills(PAYEE)
+        assertTrue(wallet.signs(if (beside) SECOND_TX else FIRST_TX))
+        return SendVisit(wallet, page) to {
+            wallet.answer = POST_UNKNOWN
+            tap("cta_hw_send")
+            until("unconfirmed_repost")
+            settle()
+        }
+    }
+
+    /** How a retry of the same bytes can end on [page] of the wallets that [wallet] makes. */
+    private fun answersToARetry(page: SendPage, wallet: () -> PayingWallet): List<Answer> {
+        fun ends(name: String, tags: List<String>, beside: Boolean = false, again: Boolean = true, sets: PayingWallet.() -> Unit): Answer {
+            val payer = wallet()
+            val (visit, before) = unknownOn(payer, page, beside)
+            return Answer("a retry, $name", visit, "unconfirmed_repost", tags, again = again, sets = { payer.sets() }, before = before)
+        }
+        return listOf(
+            ends("no answer", listOf("unconfirmed_repost_unknown")) { answer = POST_UNKNOWN },
+            ends("the node refuses", listOf("unconfirmed_repost_refused")) { answer = POST_REFUSED },
+            ends("it fails", listOf("unconfirmed_repost_failed")) { answer = postFailed },
+            ends("a cleared payment is out", listOf("unconfirmed_repost_stopped") + partsOf("unconfirmed_repost_stopped_txid"), beside = true) { knows = { TxSeen.UNCONFIRMED } },
+            ends("it is out", partsOf("unconfirmed_repost_out"), again = false) { answer = POST_OUT },
+        )
+    }
+
+    /** What [page] of a phone wallet can say to a fee bump or a cancel, up to how its post ends. */
+    private fun answersToAReplacement(page: SendPage): List<Answer> {
+        fun on(name: String, button: String, tags: List<String>, again: Boolean = false, beside: Boolean = false, sets: PayingPhoneWallet.() -> Unit = {}, before: suspend Screen.(PayingPhoneWallet) -> Unit = {}): Answer {
+            val wallet = PayingPhoneWallet()
+            val (visit, _) = unknownOn(wallet, page, beside)
+            return Answer(name, visit, button, tags, again = again, sets = { wallet.sets() }) { before(wallet) }
+        }
+        val card = listOf("replacement_confirm", "replacement_drop", "replacement_warning", "replacement_fee", "replacement_amount", "replacement_card")
+        val cancels: suspend Screen.(PayingPhoneWallet) -> Unit = {
+            tap("unconfirmed_cancel")
+            until("replacement_confirm")
+        }
+        val bumps: suspend Screen.(PayingPhoneWallet) -> Unit = {
+            refusesTheBytes(it)
+            tap("unconfirmed_bump")
+            until("replacement_confirm")
+        }
+        return listOf(
+            on("a cancel that the core does not sign", "unconfirmed_cancel", listOf("replacement_not_signed"), again = true, sets = { onReplace = fails }),
+            on("a fee bump that the core does not sign", "unconfirmed_bump", listOf("replacement_not_signed"), again = true, sets = { onReplace = fails }) { refusesTheBytes(it) },
+            on("the card of a cancel", "unconfirmed_cancel", card),
+            on("the card of a fee bump", "unconfirmed_bump", card) { refusesTheBytes(it) },
+            on("an older payment stops the cancel", "unconfirmed_cancel", listOf("replacement_stopped"), sets = { file.text = "$TEST_CHECK $OTHER_SIGNED_TXID 1000 $OTHER_SIGNED_HEX\n" + file.text }),
+            on("a cancel, no answer", "replacement_confirm", listOf("replacement_unknown"), sets = { answer = POST_UNKNOWN }, before = cancels),
+            on("a cancel, the node refuses", "replacement_confirm", listOf("replacement_refused"), sets = { answer = POST_REFUSED }, before = cancels),
+            on("a cancel, it fails", "replacement_confirm", listOf("replacement_failed"), sets = { answer = postFailed }, before = cancels),
+            on("a cancel, it is out", "replacement_confirm", partsOf("replacement_out"), before = cancels),
+            on("a fee bump, no answer", "replacement_confirm", listOf("replacement_unknown"), sets = { answer = POST_UNKNOWN }, before = bumps),
+            on("a fee bump, a cleared payment is out", "replacement_confirm", listOf("replacement_cleared") + partsOf("replacement_cleared_txid"), beside = true, sets = { knows = { TxSeen.UNCONFIRMED } }, before = bumps),
+            on("a fee bump, it is out", "replacement_confirm", partsOf("replacement_out"), before = bumps),
+        )
+    }
+
+    /** What [page] of the wallets that [wallet] makes can say to the clear's confirm, in its card and, where the payment is out, on the page. */
+    private fun answersToAClear(page: SendPage, wallet: () -> PayingWallet): List<Answer> {
+        fun on(name: String, button: String, tags: List<String>, again: Boolean = false, payer: PayingWallet = wallet().paysUnknown(payee = PAYEE), sets: PayingWallet.() -> Unit, before: suspend Screen.() -> Unit = {}): Answer {
+            payer.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+            return Answer("a clear, $name", SendVisit(payer, page), button, tags, again = again, sets = { payer.sets() }, before = before)
+        }
+        val opens: suspend Screen.() -> Unit = { tap("unconfirmed_clear") }
+        val confirm = "unconfirmed_clear_confirm"
+        val cancel = "unconfirmed_clear_cancel"
+        return listOfNotNull(
+            on("its card", "unconfirmed_clear", partsOf("unconfirmed_clear_txid_0") + confirm + cancel, sets = {}),
+            on("no node answers", confirm, listOf("unconfirmed_clear_not_asked", cancel), again = true, sets = { knows = noConnection }, before = opens),
+            on("it is not kept", confirm, listOf("unconfirmed_clear_failed", cancel), again = true, sets = { file.failWrite = true }, before = opens),
+            on("the payment is out", confirm, partsOf("payment_found_out"), sets = { knows = { TxSeen.UNCONFIRMED } }, before = opens),
+            on("the payment is out and another one is typed", confirm, partsOf("unconfirmed_repost_out"), sets = { knows = { TxSeen.UNCONFIRMED } }) {
+                type("s4_amount", "0.002")
+                opens()
+            }.takeIf { page == SendPage.Send },
+            wallet().takeIf { it is PayingPhoneWallet }?.let { phone ->
+                on("the cancel waits for its block", confirm, listOf("unconfirmed_clear_waits") + partsOf("unconfirmed_clear_waits_txid") + cancel, again = true, payer = (phone as PayingPhoneWallet).cancelsUnknown(), sets = { knows = { TxSeen.UNCONFIRMED } }, before = opens)
+            },
+        )
+    }
+
+    // GitHub issue #182. The answer came in below the edge of the page, so the button went grey and nothing was said.
+    @Test
+    fun onASmallPhoneReviewShowsTheWholeAnswerToSign(): Unit = runBlocking { comeIntoView { answersToSign() } }
+
+    @Test
+    fun onASmallPhoneReviewShowsTheWholeQuestionAboutTheFeeAndTheAnswerToANewQuote(): Unit = runBlocking { comeIntoView { answersAboutTheFee() } }
+
+    @Test
+    fun onASmallPhoneReviewShowsHowARetryOfTheSamePaymentEnded(): Unit = runBlocking { comeIntoView(inTurn = true) { answersToARetry(SendPage.Review) { PayingPhoneWallet() } } }
+
+    @Test
+    fun onASmallPhoneReviewShowsWhatAFeeBumpOrACancelCameTo(): Unit = runBlocking { comeIntoView(inTurn = true) { answersToAReplacement(SendPage.Review) } }
+
+    @Test
+    fun onASmallPhoneReviewShowsWhatAClearCameTo(): Unit = runBlocking { comeIntoView(inTurn = true) { answersToAClear(SendPage.Review) { PayingPhoneWallet() } } }
+
+    @Test
+    fun onASmallPhoneADeviceWalletsPagesShowTheWholeAnswer(): Unit = runBlocking {
+        comeIntoView(inTurn = true) { answersOfADevice() + answersToARetry(SendPage.Sign) { PayingDeviceWallet() } }
+    }
+
+    @Test
+    fun onASmallPhoneASeveralKeyWalletsPagesShowTheWholeAnswer(): Unit = runBlocking {
+        comeIntoView(inTurn = true) { answersOfASeveralKeyWallet() + answersToARetry(SendPage.Send) { PayingVault() } + answersToAClear(SendPage.Send) { PayingVault() } }
+    }
+
+    @Test
+    fun onASmallPhoneSendOfAPhoneWalletShowsTheWholeAnswer(): Unit = runBlocking {
+        comeIntoView(inTurn = true) { answersToARetry(SendPage.Send) { PayingPhoneWallet() } + answersToAClear(SendPage.Send) { PayingPhoneWallet() } }
+    }
+
+    @Test
+    fun onASmallPhoneSendOfAPhoneWalletShowsWhatAFeeBumpOrACancelCameTo(): Unit = runBlocking { comeIntoView(inTurn = true) { answersToAReplacement(SendPage.Send) } }
+
+    @Test
+    fun onASmallPhoneSendOfADeviceWalletShowsTheWholeAnswer(): Unit = runBlocking {
+        comeIntoView(inTurn = true) { answersToARetry(SendPage.Send) { PayingDeviceWallet() } + answersToAClear(SendPage.Send) { PayingDeviceWallet() } }
+    }
+
+    /** Each page of a wallet that shows a payment of unknown outcome as it opens, with that wallet. */
+    private fun pagesUnderAGuard(): List<SendVisit> =
+        listOf(PayingPhoneWallet() to SendPage.Send, PayingPhoneWallet() to SendPage.Review, PayingDeviceWallet() to SendPage.Send, PayingDeviceWallet() to SendPage.Review, PayingVault() to SendPage.Send)
+            .map { (wallet, page) -> unknownOn(wallet, page).first.apply { wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS } }
+
+    // Only a tap moves a page. One that opens and a read of the chain leave it where the user has it, or at its new end when it got shorter.
+    @Test
+    fun aPageUnderAnOldGuardOpensAtItsTopAndAReadThatFindsThePaymentMovesNothing(): Unit = runBlocking {
+        for (phone in smallPhones) for (visit in pagesUnderAGuard()) Screen(phone.height, phone.width) { MebitTheme { SendPages(visit) } }.run {
+            val where = "${visit.wallet}, ${visit.at}, $phone"
+            until(if (visit.at == SendPage.Send) "send_issue" else "send_unknown")
+            settle()
+            rest()
+            assertEquals(0f, scrolled(), "$where: the page opens at its top")
+            if (phone.atTheEnd) scroll(toEnd = true)
+            val there = scrolled()
+            aReadEnds(visit.wallet) { assertTrue(scrolled() <= there, "$where: from $there to ${scrolled()}") }
+            rest()
+            assertTrue("payment_found_out" in tags(), "$where: ${texts()}")
+            assertEquals(minOf(there, scrollsTo()), scrolled(), "$where: after the read")
+            close()
+        }
+    }
+
+    @Test
+    fun theAnswerOfARetryMovesNothingWhileTheUserEditsTheAddress(): Unit = runBlocking {
+        for (phone in smallPhones) for (wallet in everyPayer()) {
+            val (visit, _) = unknownOn(wallet, SendPage.Send)
+            wallet.answer = POST_UNKNOWN
+            Screen(phone.height, phone.width) { MebitTheme { SendPages(visit) } }.run {
+                val where = "$wallet, $phone"
+                settle()
+                lookFor("unconfirmed_repost")
+                press("unconfirmed_repost")
+                until("unconfirmed_repost_unknown")
+                rest()
+                lookFor("s4_address")
+                press("s4_address")
+                val there = scrolled()
+                for ((address, issue) in listOf(PAYEE.dropLast(1) to "INVALID ADDRESS", PAYEE to "PAYMENT UNCONFIRMED")) {
+                    type("s4_address", address)
+                    rest()
+                    assertTrue(issue in texts(), "$where: ${texts()}")
+                    assertEquals(there to true, scrolled() to inView("s4_address"), "$where: $issue")
+                }
+                close()
+            }
+        }
+    }
+
+    // The answer comes while the user types the next payment. The field must not leave from under their fingers, and the next tap shows its answer again.
+    @Test
+    fun aRetryThatEndsWhileTheUserIsInTheAddressLeavesThePageThereAndTheNextOneShowsItsAnswer(): Unit = runBlocking {
+        val phone = smallPhones.first()
+        for ((name, answers) in postAnswers) for (wallet in everyPayer()) {
+            val (visit, _) = unknownOn(wallet, SendPage.Send)
+            val post = SlowPost(wallet, answers)
+            Screen(phone.height, phone.width) { MebitTheme { SendPages(visit) } }.run {
+                val where = "$wallet, answered $name"
+                val says = if (name == "out") "unconfirmed_repost_out" else "unconfirmed_repost_$name"
+                settle()
+                lookFor("unconfirmed_repost")
+                press("unconfirmed_repost")
+                post.hasIt()
+                settle()
+                lookFor("s4_address")
+                press("s4_address")
+                val there = scrolled()
+                post.answers()
+                until(says)
+                settle()
+                rest()
+                assertEquals(minOf(there, scrollsTo()) to true, scrolled() to inView("s4_address"), where)
+                if (name != "out") {
+                    assertFalse(inView(says), "$where: the page is too small for both")
+                    lookFor("unconfirmed_repost")
+                    press("unconfirmed_repost")
+                    settle()
+                    rest()
+                    assertTrue(inView(says), "$where, the next one: ${textsInView()}")
+                }
+                close()
+            }
+        }
+    }
+
+    // ตรวจสอบ closes the keyboard, so the page grows while the wallet still builds the draft.
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun aSeveralKeySendShowsWhyItStoppedOnceTheKeyboardOfTheAmountClosed(): Unit = runBlocking {
+        for (phone in smallPhones) for (closes in listOf("at once", "after the answer")) {
+            val wallet = PayingVault().apply { onBuild = fails }
+            wallet.fills(PAYEE)
+            val visit = SendVisit(wallet, SendPage.Send)
+            val keyboard = Keyboard()
+            Screen(phone.height, phone.width) { CompositionLocalProvider(LocalPlatformWindowInsets provides keyboard) { MebitTheme { SendPages(visit) } } }.run {
+                val where = "$phone, the keyboard closes $closes"
+                settle()
+                lookFor("s4_amount")
+                press("s4_amount")
+                keyboard.height = 260
+                rest()
+                press("cta_m1_review")
+                if (closes == "at once") keyboard.height = 0 else until("m1_error")
+                settle()
+                keyboard.height = 0
+                rest()
+                assertTrue(inView("m1_error"), "$where: ${textsInView()}")
+                close()
+            }
+        }
+    }
+
+    @Test
+    fun aPageWhoseAnswerIsInViewAlreadyStaysWhereItIs(): Unit = runBlocking {
+        for ((visit, height) in listOf(SendVisit(PayingPhoneWallet(), SendPage.Review) to TALL_REVIEW, SendVisit(PayingDeviceWallet(), SendPage.Sign) to TALL_SIGN)) {
+            val wallet = visit.wallet
+            wallet.fills(PAYEE)
+            if (visit.at == SendPage.Sign) assertTrue(wallet.signs())
+            wallet.answer = { txid ->
+                wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+                POST_UNKNOWN(txid)
+            }
+            Screen(height, 393) { MebitTheme { SendPages(visit) } }.run {
+                settle()
+                if (visit.at == SendPage.Review) untilQuoted()
+                press(if (visit.at == SendPage.Review) "cta_s5_sign" else "cta_hw_send")
+                until("send_unknown")
+                settle()
+                rest()
+                assertTrue(inView("send_unknown"), "$wallet: ${textsInView()}")
+                assertTrue(scrollsTo() > 0, "$wallet: the page has more under the answer")
+                assertEquals(0f, scrolled(), "$wallet")
+                close()
+            }
+        }
+    }
+
+    // The page kept a post of unknown outcome as a failed one, which the guard's own banner hid until the user cleared the guard.
+    @Test
+    fun aClearAfterAnUnknownOutcomeLeavesNoFailedSendAndALaterFailureStillShows(): Unit = runBlocking {
+        for ((page, retried) in listOf(SmallPhone(360, 640) to false, SmallPhone(360, 640) to true, SmallPhone(393, 852) to false, SmallPhone(393, 1_400) to true)) for (wallet in oneKeyPayers()) {
+            val phone = wallet is PayingPhoneWallet
+            val where = "$wallet, $page, retried: $retried"
+            wallet.fills(PAYEE)
+            if (!phone) assertTrue(wallet.signs())
+            wallet.answer = POST_UNKNOWN
+            val visit = SendVisit(wallet, if (phone) SendPage.Review else SendPage.Sign)
+            val post = if (phone) "cta_s5_sign" else "cta_hw_send"
+            Screen(page.height, page.width) { MebitTheme { SendPages(visit) } }.run {
+                settle()
+                if (phone) untilQuoted()
+                press(post)
+                until("send_unknown")
+                rest()
+                if (retried) {
+                    tap("unconfirmed_repost")
+                    until("unconfirmed_repost_unknown")
+                    rest()
+                }
+                val posted = wallet.posted
+                assertEquals(if (retried) 2 else 1, posted.size, where)
+                assertFalse(takesATap(post), "$where: the button is off while nobody knows")
+                press(post)
+                settle()
+                assertEquals(posted, wallet.posted, "$where: a tap on it posts nothing")
+                assertEquals(emptyList(), texts().filter { failedTitle in it }, "$where: it may be out")
+
+                wallet.clock += UNCONFIRMED_CLEAR_OFFER_SECONDS
+                clears()
+                rest()
+                assertEquals(null, wallet.guard, where)
+                assertEquals(emptyList(), texts().filter { "ไม่สำเร็จ" in it || unknownTitle in it || notSentTitle in it }, "$where: nothing was sent since")
+                assertEquals(emptyList(), tags().filter { it in saidOfAnUnknownPayment + listOf("sign_refused", "guard_not_saved", "earlier_payment") }, "$where: ${texts()}")
+                assertEquals(posted, wallet.posted, "$where: the clear posts nothing")
+
+                // A device's page let the payment go with its post, so the user goes from Send to a new signature.
+                if (!phone) {
+                    visit.at = SendPage.Send
+                    settle()
+                    goesToThePost(wallet, visit)
+                    rest()
+                }
+                wallet.signsNext(SECOND_TX)
+                wallet.answer = POST_REFUSED
+                assertTrue(takesATap(post), "$where: the user may send again: ${texts()}")
+                press(post)
+                until("error")
+                rest()
+                assertEquals(posted.size + 1, wallet.posted.size, where)
+                assertEquals(listOf(failedTitle), texts().filter { failedTitle in it }, "$where: this one failed")
+                assertTrue(inView("error"), "$where: ${textsInView()}")
+                assertEquals(phone, takesATap(post), "$where: nothing is out")
+                close()
+            }
+        }
+    }
+
+    /** The clear's confirm of the guard [chain], open on a page of [width] x [height] at [fontScale] in the app's own font, for each kind of wallet. */
+    private suspend fun confirmsOf(chain: List<String>, width: Int, height: Int, fontScale: Float, check: suspend Screen.(SendCase, String) -> Unit) {
+        val replaces = if (chain.size > 1) " " + chain.dropLast(1).joinToString(",") else ""
+        for (case in sendCases(node = KNOWS_NOTHING) { "$it ${chain.last()} 1000 ${if (chain.last() == SIGNED_TXID) SIGNED_HEX else OTHER_SIGNED_HEX}$replaces\n" }) {
+            Screen(height, width, fontScale) { MebitTheme { case.content() } }.run {
+                until("unconfirmed_clear")
+                settle()
+                lookFor("unconfirmed_clear")
+                press("unconfirmed_clear")
+                settle()
+                rest()
+                check(case, "${case.name}, ${chain.size} txid, $width x $height, text x$fontScale")
+                close()
+            }
+        }
+    }
+
+    private val threeOfAChain = listOf(CANCEL_TX.txid, SIGNED_TXID, OTHER_SIGNED_TXID)
+    private val chainWarning = "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมใดในนี้ ถ้ามีรายการใดส่งไปแล้วจะจ่ายซ้ำ"
+    private val clearFailed = "ล้างสถานะการส่งครั้งก่อนไม่สำเร็จ ลองใหม่ภายหลัง"
+
+    // The card of three txids is taller than the page of a phone 320 dp wide, and ยกเลิก was under its edge.
+    @Test
+    fun theConfirmOfAChainOpensAtItsWarningAndBothButtonsOnThe320DpPhoneAndSaysThereThatItFailed(): Unit = runBlocking {
+        for (height in listOf(640, 568)) confirmsOf(threeOfAChain, 320, height, 1f) { case, where ->
+            val ways = listOf("unconfirmed_clear_confirm", "unconfirmed_clear_cancel")
+            assertTrue(textInView(chainWarning), "$where: ${textsInView()}")
+            assertEquals(ways, ways.filter { inView(it) }, "$where: ${textsInView()}")
+            case.guards.failWrite = true
+            repeat(2) { again ->
+                if (again > 0) scroll(toEnd = false)
+                lookFor(ways[0])
+                press(ways[0])
+                until("unconfirmed_clear_failed")
+                settle()
+                rest()
+                assertEquals(clearFailed, text("unconfirmed_clear_failed"), where)
+                assertTrue(inView("unconfirmed_clear_failed") && inView(ways[1]), "$where, try ${again + 1}: ${textsInView()}")
+            }
+            press(ways[1])
+            settle()
+            assertFalse(ways.any { it in tags() }, "$where: ยกเลิก closes it")
+        }
+    }
+
+    // The warning and its two buttons fill such a page. The line of a clear that failed leaves ยกเลิก a scroll away.
+    @Test
+    fun withTheLargestTextAChainsConfirmOpensAtItsWarningAndBothButtonsToo(): Unit = runBlocking {
+        for ((width, height) in listOf(320 to 568, 360 to 640)) confirmsOf(threeOfAChain, width, height, 2f) { case, where ->
+            val ways = listOf("unconfirmed_clear_confirm", "unconfirmed_clear_cancel")
+            assertTrue(textInView(chainWarning), "$where: ${textsInView()}")
+            assertEquals(ways, ways.filter { inView(it) }, "$where: ${textsInView()}")
+            case.guards.failWrite = true
+            press("unconfirmed_clear_confirm")
+            until("unconfirmed_clear_failed")
+            settle()
+            rest()
+            assertTrue(inView("unconfirmed_clear_failed"), "$where: ${textsInView()}")
+            lookFor("unconfirmed_clear_cancel")
+            press("unconfirmed_clear_cancel")
+            settle()
+            assertFalse("unconfirmed_clear_cancel" in tags(), "$where: ยกเลิก closes it")
+        }
+    }
+
+    @Test
+    fun theConfirmOfOneTxidShowsWholeOnThe360And393DpPhones(): Unit = runBlocking {
+        val warning = "กดต่อเมื่อตรวจใน explorer แล้วว่าไม่มีธุรกรรมนี้ ถ้าส่งไปแล้วจะจ่ายซ้ำ"
+        for ((width, height) in listOf(360 to 640, 393 to 852)) confirmsOf(listOf(SIGNED_TXID), width, height, 1f) { _, where ->
+            val tags = partsOf("unconfirmed_clear_txid_0") + "unconfirmed_clear_confirm" + "unconfirmed_clear_cancel"
+            assertEquals(tags, tags.filter { inView(it) }, "$where: ${textsInView()}")
+            assertTrue(textInView(warning), "$where: ${textsInView()}")
+        }
+    }
+
+    // Three buttons that all read คัดลอก tell a screen reader nothing. What stands on the screen does not change.
+    @Test
+    fun theCopyButtonsOfAChainSayWhichTxidTheyCopyAndTheOneOfASinglePaymentSaysWhatItShows(): Unit = runBlocking {
+        confirmsOf(threeOfAChain, 393, 1_400, 1f) { _, where ->
+            val buttons = List(3) { "cta_copy_unconfirmed_clear_txid_$it" }
+            fun says(copied: Int?) {
+                val words = List(3) { if (it == copied) "คัดลอกแล้ว" else "คัดลอก" }
+                assertEquals(words.mapIndexed { i, word -> "$word txid ${i + 1} จาก 3" }, buttons.map { readOut(it) }, "$where: what is read, copied $copied")
+                assertEquals(words, buttons.map { text(it) }, "$where: what is shown, copied $copied")
+            }
+            says(null)
+            for (i in listOf(1, 0, 2)) {
+                copy(buttons[i])
+                says(i)
+            }
+            untilSays(buttons[2], "คัดลอก")
+            says(null)
+        }
+        confirmsOf(listOf(SIGNED_TXID), 393, 1_400, 1f) { _, where ->
+            val button = "cta_copy_unconfirmed_clear_txid_0"
+            assertEquals("คัดลอก" to "คัดลอก", readOut(button) to text(button), where)
+            copy(button)
+            assertEquals("คัดลอกแล้ว" to "คัดลอกแล้ว", readOut(button) to text(button), where)
+        }
+    }
+
+    /** The two buttons of the dialog of a refused wallet file. */
+    private val noticeButtons = listOf("import_problem_again", "import_problem_ok")
+
+    /** The status bar and the navigation bar of an Android phone with three buttons, as the system reports them to every window. */
+    @OptIn(InternalComposeUiApi::class)
+    private class Bars(top: Int = 24, bottom: Int = 48) : PlatformWindowInsets {
+        override val systemBars: PlatformInsets = PlatformInsets(getTop = { top }, getBottom = { bottom })
+
+        // The window of a dialog ends at the bars, so what stands in it hears of none.
+        override fun excluding(safeInsets: Boolean, ime: Boolean): PlatformWindowInsets = if (safeInsets) Bars(0, 0) else this
+    }
+
+    /**
+     * The dialog that says [problem] alone on a screen of [width] x [height] at [fontScale] with [bars], as the wallet's scanner shows it. [heard]
+     * takes the tag of each button that was tapped.
+     */
+    @OptIn(InternalComposeUiApi::class)
+    private suspend fun notice(problem: ImportProblem, width: Int, height: Int, fontScale: Float, heard: MutableList<String>, bars: Bars = Bars(0, 0)): Screen = Screen(height, width, fontScale) {
+        CompositionLocalProvider(LocalPlatformWindowInsets provides bars) {
+            MebitTheme {
+                NoticeDialog(tag = "import_problem", title = problem.title, body = problem.body) {
+                    NoticeButton("สแกนใหม่", noticeButtons[0], filled = true) { heard += noticeButtons[0] }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    NoticeButton("เข้าใจแล้ว", noticeButtons[1], filled = false) { heard += noticeButtons[1] }
+                }
+            }
+        }
+    }.apply {
+        settle()
+        rest()
+    }
+
+    // At the largest text on the smallest screen the text took the room of the buttons, and the dialog closes with nothing else.
+    @Test
+    fun bothButtonsOfANoticeDialogKeepTheirHeightAndTakeATapOnEveryScreen(): Unit = runBlocking {
+        val screens = listOf(320 to 568, 360 to 640, 375 to 667, 393 to 852)
+        val others = listOf(WalletFileRead.Unsupported("sh(wsh(sortedmulti()"), WalletFileRead.AddressMismatch("a", "b"), WalletFileRead.Unreadable("why"))
+        val all = screens.flatMap { screen -> listOf(1f, 1.5f, 2f).map { Triple(WalletFileRead.WrongNetwork, screen, it) } } + others.map { Triple(it, screens[0], 2f) }
+        for ((read, screen, fontScale) in all) {
+            val problem = assertNotNull(problemOf(read, KeyNetwork.TEST))
+            val (width, height) = screen
+            val where = "${problem.title}, $width x $height, text x$fontScale"
+            val heard = mutableListOf<String>()
+            notice(problem, width, height, fontScale, heard).run {
+                assertTrue(inView("import_problem/title"), "$where: it opens at its title")
+                if (screen != screens[0] || fontScale < 2f) assertEquals(noticeButtons, noticeButtons.filter { inView(it) }, "$where: it fits, so nothing scrolls")
+                for (tag in noticeButtons) {
+                    if (!inView(tag)) flickToEnd("import_problem")
+                    assertTrue(whole(tag, 48), "$where: $tag")
+                    press(tag)
+                }
+                close()
+            }
+            assertEquals(noticeButtons, heard, where)
+        }
+    }
+
+    // Under a bar of the system a word cannot be read and a button takes no tap. Where the dialog fits, the bars move nothing.
+    @Test
+    fun aNoticeDialogStaysBetweenTheBarsOfTheSystem(): Unit = runBlocking {
+        val problem = assertNotNull(problemOf(WalletFileRead.WrongNetwork, KeyNetwork.TEST))
+        for ((width, height) in listOf(320 to 568, 360 to 640, 393 to 852)) for (fontScale in listOf(1f, 2f)) {
+            val where = "$width x $height, text x$fontScale"
+            val plain = notice(problem, width, height, fontScale, mutableListOf()).run {
+                (top("import_problem/title") to noticeButtons.all { inView(it) }).also { close() }
+            }
+            val heard = mutableListOf<String>()
+            notice(problem, width, height, fontScale, heard, Bars()).run {
+                assertTrue(top("import_problem/title") >= 24, "$where: ${top("import_problem/title")}")
+                if (noticeButtons.all { inView(it) }) assertEquals(plain.first, top("import_problem/title"), "$where: it fits, so it stays in the middle")
+                else flickToEnd("import_problem")
+                for (tag in noticeButtons) {
+                    assertTrue(whole(tag, 48, keyboard = 48), "$where: $tag")
+                    press(tag)
+                }
+                close()
+            }
+            assertEquals(noticeButtons, heard, where)
+        }
+    }
+
+    // On the wallet list the dialog has a window of its own.
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun aRefusedWalletFileOnTheWalletListIsLeftWithItsButtonAtTheLargestTextToo(): Unit = runBlocking {
+        val phone = phoneWithAKeyAndNoWallet()
+        for ((width, height) in listOf(320 to 568, 360 to 640)) for (fontScale in listOf(1f, 2f)) {
+            var problem by mutableStateOf(problemOf(WalletFileRead.WrongNetwork, KeyNetwork.TEST))
+            val where = "$width x $height, text x$fontScale"
+            Screen(height, width, fontScale) {
+                CompositionLocalProvider(LocalPlatformWindowInsets provides Bars()) {
+                    MebitTheme {
+                        VaultListScreen(
+                            VaultDraft(), phone.book, emptyList(), { null }, { null }, phone.wallets.at(Place.FIRST).session, null, null, {}, {}, {}, {}, {}, {},
+                            importProblem = problem, onProblemClear = { problem = null },
+                        )
+                    }
+                }
+            }.run {
+                until("import_problem_ok")
+                rest()
+                assertTrue(inView("import_problem/title"), "$where: it opens at its title")
+                if (noticeButtons.any { !inView(it) }) flickToEnd("import_problem")
+                for (tag in noticeButtons) assertTrue(whole(tag, 48, keyboard = 48), "$where: $tag")
+                press("import_problem_ok")
+                settle()
+                assertFalse("import_problem" in tags(), "$where: the dialog is gone")
+                close()
+            }
         }
     }
 
@@ -6878,6 +7603,10 @@ private const val RAW_KEY_ADDRESS = "tb1qrawkeyaddress"
 /** What an iPhone 15 leaves a page between its status bar and its home indicator, in dp, and the smaller page of the other small-screen tests. */
 private const val IPHONE_15_PAGE = 759
 private const val SMALL_PAGE = 640
+
+/** How high Review and a device's sign page are when they show their answer without a scroll, and not all that comes under it. */
+private const val TALL_REVIEW = 790
+private const val TALL_SIGN = 640
 
 /** What an iPhone 15's keyboard takes from that page. */
 private const val KEYBOARD = 302
