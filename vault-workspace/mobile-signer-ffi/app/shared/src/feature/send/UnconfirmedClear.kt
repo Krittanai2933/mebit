@@ -107,7 +107,8 @@ internal fun UnconfirmedClearControl(
  * copy chip, or saying the record is damaged ([clearConfirm]), whose confirm asks the nodes and then clears that guard in memory and on the
  * phone ([ClearExit]). While a repost or a replacement runs the link waits, and while the nodes are asked none of those starts. Nothing here,
  * so no screen that shows the guard is left showing it. Every post runs in the screen's [scope], so its result outlives the guard it
- * settled. The words are a default awaiting design review (docs/04-open-items.md).
+ * settled. [onCleared] runs in the moment a clear ended as [ClearAnswer.Cleared], for a page with nothing left to do then, though another
+ * guard may stand in place of the one that went. The words are a default awaiting design review (docs/04-open-items.md).
  */
 @Composable
 internal fun UnconfirmedClearControl(
@@ -116,6 +117,7 @@ internal fun UnconfirmedClearControl(
     repost: RepostAttempt,
     scope: CoroutineScope,
     confirmRepost: suspend () -> Boolean,
+    onCleared: () -> Unit = {},
     replacements: @Composable (UnconfirmedSend) -> Unit = {},
 ) {
     val pending = exits.unconfirmedSend ?: return
@@ -155,7 +157,7 @@ internal fun UnconfirmedClearControl(
             // Where the payment went stands on the page and not in the card, which left with the guard.
             if (!it && exits.unconfirmedSend != pending) scope.launch { answers.show(repost.outAnswer) }
         },
-    ) { exits.clearUnconfirmedSend(pending, draft) }
+    ) { exits.clearUnconfirmedSend(pending, draft).also { if (it == ClearAnswer.Cleared) onCleared() } }
 }
 
 /** Under the retry of the guard [pending], how the last one ended that did not put it out, in the words of [copy]. */
