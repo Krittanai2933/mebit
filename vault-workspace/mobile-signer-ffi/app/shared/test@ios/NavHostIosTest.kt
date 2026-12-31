@@ -6557,6 +6557,8 @@ class NavHostIosTest {
                 phone.book.edit { it.copy(hardware = listOf(device), lastHardwareNumber = 1) }
                 phone.guards.text = "${device.guardKey}  1000\n"
                 Screen(phone, Stop(MovieRoute.HardwareHome, Place.FIRST, hardware = device.id), height = 6_000).run {
+                    // Home's read takes the guard from the phone, and gives it up when the page is left before.
+                    until("cta_s1_retry")
                     tap("cta_s1_send")
                     type("s4_address", PAYEE)
                     type("s4_amount", "0.001")
