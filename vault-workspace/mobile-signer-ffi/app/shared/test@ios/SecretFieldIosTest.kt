@@ -222,17 +222,18 @@ class SecretFieldIosTest {
     }
 
     /**
-     * Android's Back puts the keyboard away and leaves the field its focus, and asking for a focus it has brings nothing up. So a tap that
-     * moves the field has to ask for the keyboard too, whether the keyboard is up or not.
+     * Android's Back puts the keyboard away and leaves the field its focus, and asking for a focus it has brings nothing up. So a tap has to
+     * ask for the keyboard too, whether the keyboard is up or not, as long as the keyboard's key stays the same.
      */
     @Test
-    fun aTapOnAnySlotAsksForTheKeyboard(): Unit = runBlocking {
+    fun aTapThatKeepsTheKeyAsksForTheKeyboard(): Unit = runBlocking {
         val draft = ffiImportSeedDraft()
         val page = importPage(draft)
         page.press("seed_slot_0")
         assertTrue("seed_input" in page.tags(), "the field is on the page and has its focus from here on")
-        for (slot in listOf(3, 15, 23, 0)) {
-            assertEquals(listOf(UP), page.press("seed_slot_$slot"), "slot ${slot + 1}, from another one")
+        for (slot in listOf(3, 15, 22, 0, 23)) {
+            val moved = page.press("seed_slot_$slot")
+            if (slot != 23) assertEquals(listOf(UP), moved, "slot ${slot + 1}, from another one")
             assertEquals(slot, draft.active)
             assertEquals(listOf(UP), page.press("seed_slot_$slot", x = 0.08f), "slot ${slot + 1} again, on its number")
             assertEquals(listOf(UP), page.press("seed_slot_$slot"), "slot ${slot + 1} again, on its word")
@@ -241,17 +242,40 @@ class SecretFieldIosTest {
         page.close()
     }
 
+    /**
+     * The last slot's key says Done and every other one's Next. Compose ends one input session and starts another when the key changes, and the
+     * start brings the keyboard up. A request of the page's own on top of that can leave Android's keyboard down.
+     */
     @Test
-    fun aPickedWordAsksForTheKeyboardForTheNextSlot(): Unit = runBlocking {
+    fun aTapToOrFromTheLastSlotOnlyStartsANewSession(): Unit = runBlocking {
+        val draft = ffiImportSeedDraft()
+        val page = importPage(draft)
+        page.press("seed_slot_0")
+        for (slot in listOf(23, 0, 23, 1, 23, 15, 23, 22)) {
+            val from = draft.active
+            val sessions = page.keyboard.opened.size
+            assertEquals(emptyList(), page.press("seed_slot_$slot"), "slot ${from + 1} to slot ${slot + 1}")
+            assertEquals(slot, draft.active)
+            val key = if (slot == 23) ImeAction.Done else ImeAction.Next
+            assertEquals(listOf(key), page.keyboard.opened.drop(sessions).map { it.imeOptions.imeAction }, "slot ${from + 1} to slot ${slot + 1}")
+        }
+        page.close()
+    }
+
+    @Test
+    fun aPickedWordAsksForTheKeyboardUnlessTheLastSlotIsNext(): Unit = runBlocking {
         val draft = ffiImportSeedDraft()
         val page = importPage(draft)
         page.press("seed_slot_0")
         for (slot in 0..22) {
             page.keyboard.keys("aba")
             page.settle()
-            assertEquals(listOf(UP), page.press("seed_suggestion_0"), "the word picked for slot ${slot + 1}")
+            val asks = if (slot < 22) listOf(UP) else emptyList()
+            assertEquals(asks, page.press("seed_suggestion_0"), "the word picked for slot ${slot + 1}")
             assertEquals("abandon" to slot + 1, draft.slots[slot] to draft.active)
         }
+        val keys = page.keyboard.opened.map { it.imeOptions.imeAction }
+        assertEquals(listOf(ImeAction.Next, ImeAction.Done), keys, "one session up to slot 23, and the last slot's own")
         page.close()
     }
 
@@ -270,8 +294,11 @@ class SecretFieldIosTest {
         assertTrue(draft.committed && draft.canImport)
         assertFalse("seed_input" in page.tags(), "the entry is over")
 
-        assertEquals(UP, page.press("seed_slot_5").last(), "a tap starts it again")
+        // The last slot is still the one the page was on, so the key changes here too.
+        val sessions = page.keyboard.opened.size
+        assertEquals(emptyList(), page.press("seed_slot_5"))
         assertTrue("seed_input" in page.tags())
+        assertEquals(listOf(ImeAction.Next), page.keyboard.opened.drop(sessions).map { it.imeOptions.imeAction }, "a tap starts it again")
         page.close()
     }
 
