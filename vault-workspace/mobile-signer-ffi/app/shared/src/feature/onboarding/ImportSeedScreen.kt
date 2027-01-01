@@ -142,6 +142,16 @@ fun ImportSeedScreen(
         }
     }
 
+    // Back puts the keyboard away and leaves the field its focus. Asking for a focus it still has brings nothing up, so a tap that moves
+    // the field asks for the keyboard as well. Not when the keyboard's key changes, on the way to the 24th slot and back: Compose then
+    // ends the input session and starts a new one, which brings the keyboard up by itself. A request of ours can part the two. Compose
+    // then hides the keyboard for the end and shows it for the start, and Android 11 can finish the hide last.
+    fun moveField(move: () -> Unit) {
+        val key = slotKey(draft.active)
+        move()
+        if (!draft.committed && slotKey(draft.active) == key) keyboard?.show()
+    }
+
     fun restore() {
         session.restoreFromWords(draft.words(), draft.passphrase)
         if (session.lastError != null) return
@@ -173,20 +183,14 @@ fun ImportSeedScreen(
     ) {
         // Penpot sets the grid 59dp under the subtitle (1B.4 y=236); the scaffold leaves 20.
         Spacer(modifier = Modifier.height(39.dp))
-        // Back puts the keyboard away and leaves the field its focus. Asking for a focus it still has brings nothing up, so a tap that moves
-        // the field to a slot asks for the keyboard as well.
         SeedGrid(
             draft, engaged, taps, Modifier.hideWhen(guard),
             onPassphrase = { sheet = ImportSheet.Passphrase },
-            onPick = {
-                draft.accept(it)
-                if (!draft.committed) keyboard?.show()
-            },
+            onPick = { moveField { draft.accept(it) } },
         ) {
-            draft.focus(it)
+            moveField { draft.focus(it) }
             engaged = true
             taps += 1
-            keyboard?.show()
         }
         // Boards 1B.4.1 and 1B.4.2 set the warning 8dp under the card.
         Spacer(modifier = Modifier.height(8.dp))
@@ -415,6 +419,9 @@ private fun SeedSlot(
     }
 }
 
+/** The keyboard's action key on [slot]. The last slot ends the entry, so its key says Done. */
+private fun slotKey(slot: Int) = if (slot == LAST_SLOT) ImeAction.Done else ImeAction.Next
+
 @Composable
 private fun SeedInput(
     word: String,
@@ -444,8 +451,7 @@ private fun SeedInput(
         },
         textStyle = wordStyle(if (flagged) MbEyebrow else MbNavyInk),
         cursorBrush = SolidColor(MbNavy),
-        // The last slot ends the entry, so its key says Done.
-        imeAction = if (slot == LAST_SLOT) ImeAction.Done else ImeAction.Next,
+        imeAction = slotKey(slot),
         keyboardActions = KeyboardActions(onNext = { onNext() }, onDone = { onNext() }),
         decorationBox = { field ->
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { field() }
