@@ -3,12 +3,15 @@ package com.mebit.app.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.IntSize
+import com.mebit.app.CaptureClaim
+import com.mebit.app.CaptureGuard
 import com.mebit.app.data.FakeSecureStore
 import com.mebit.app.data.NameTarget
 import com.mebit.app.data.OnboardingSession
@@ -16,7 +19,9 @@ import com.mebit.app.data.SavedWallet
 import com.mebit.app.data.ffiImportSeedDraft
 import com.mebit.app.feature.keys.RenameSheet
 import com.mebit.app.feature.onboarding.BackupWordsScreen
+import com.mebit.app.feature.onboarding.ImportPassphraseCopy
 import com.mebit.app.feature.onboarding.ImportSeedScreen
+import com.mebit.app.feature.onboarding.PassphraseSheet
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlin.coroutines.CoroutineContext
@@ -115,14 +120,17 @@ class HeldSheetIosTest {
     }
 
     private fun onEachPage(set: String = "", size: IntSize = TALL, fontScale: Float = 1f, test: suspend OnPage.() -> Unit): Unit = runBlocking {
-        for (kept in listOf(import(set), create(set))) OnPage(currentCoroutineContext(), kept, size, fontScale).run {
-            try {
-                openSheet()
-                test()
-            } finally {
-                close()
-            }
+        for (kept in listOf(import(set), create(set))) OnPage(currentCoroutineContext(), kept, size, fontScale).closing {
+            openSheet()
+            test()
         }
+    }
+
+    /** Closes the phone also after a failure. One that stays open goes on in the next test, and letters go missing there. */
+    private suspend fun <T : PhoneInHand> T.closing(test: suspend T.() -> Unit) = try {
+        test()
+    } finally {
+        close()
     }
 
     /** Pulls the sheet with a finger that goes down by [by] and stays on it. The sheet comes half as far here, as it is laid out once for each move. */
@@ -297,6 +305,7 @@ class HeldSheetIosTest {
                 choose("seed_passphrase")
                 openSheet()
                 frames += if (way === back) 1 else 4
+                assertTrue(frames < 60, "${way.name} never closes the sheet")
             }
             assertTrue(frames > 5, "${way.name} takes a while to close the sheet, not $frames frames")
             assertEquals("", kept.passphrase(), "${way.name} closed it with nothing set")
@@ -304,7 +313,7 @@ class HeldSheetIosTest {
         }
     }
 
-    /** The swipe shrinks the sheet while the finger is on its way, so a letter then has to undo that too. */
+    /** Material shrinks a sheet under this swipe, and one that is held before the swipe or the close after it ends would never get its size back. */
     @Test
     fun aFirstLetterDuringTheEdgeSwipeOrRightAfterItBringsTheSheetBackWhole() = onEachPage {
         for ((case, swipe) in listOf<Pair<String, suspend OnPage.() -> Unit>>(
@@ -341,6 +350,94 @@ class HeldSheetIosTest {
             }
             openSheet()
         }
+    }
+
+    /** While the sheet comes back it is on its way by itself, and whatever the user does then moves it too. */
+    @Test
+    fun aWayOfClosingWhileTheSheetComesBackLeavesAHeldSheetWholeAndClosesOneThatIsNot() = onEachPage {
+        for ((by, away) in listOf(90f to 1, 850f to 6)) for (way in listOf(pulls.last(), tapOnHandle, tapOutside, back, escape, edgeSwipe)) for (frames in listOf(0, 2, 5)) {
+            val case = "${kept.where}, pulled by $by, ${way.name} $frames frames later"
+            val before = places
+            suspend fun returning(letters: String) {
+                pullHalf(handle, by)
+                lift()
+                keys(letters)
+                repeat(away) { frame() }
+                assertTrue(before != places, "$case: the sheet is on its way back")
+            }
+            returning("a")
+            repeat(frames) { frame() }
+            way.run { go() }
+            rest()
+            assertTrue(open, "$case closed a held sheet")
+            assertEquals(before, places, "$case: a held sheet is not whole or not in its place")
+            assertEquals("a", text, case)
+            backspace()
+            rest()
+
+            returning("a")
+            backspace()
+            repeat(frames) { frame() }
+            way.run { go() }
+            rest()
+            // The sheet slides away from under a finger on it, and it is still held until the next frame after the letter went.
+            if (open && (frames == 0 || way === pulls.last() || way === tapOnHandle)) {
+                assertEquals(before, places, "$case: the sheet stopped half way")
+                closesUnder(back, case)
+            }
+            assertFalse(open, "$case left a sheet open that is not held")
+            assertEquals("", kept.passphrase(), case)
+            openSheet()
+        }
+    }
+
+    /** The page may hear it again in the very last frame, when the sheet is below the screen and the page has not taken it away yet. */
+    @Test
+    fun aSecondBackWhileTheSheetClosesAsksThePageOnceToClose(): Unit = runBlocking {
+        var frames = 0
+        var twice = 0
+        while (true) {
+            val heard = mutableStateListOf<String>()
+            var closed = false
+            PhoneInHand(currentCoroutineContext(), SHEET, FIELD, TALL, step = FRAME) {
+                if (heard.isEmpty()) PassphraseSheet(SET, ImportPassphraseCopy, NOT_CAPTURED, { heard += "use" }, { heard += "none" }, { heard += "closed" })
+            }.closing {
+                until(FIELD)
+                rest()
+                back()
+                repeat(frames) { if (open) frame() }
+                closed = !open
+                val below = !closed && top >= size.height
+                if (!closed) back()
+                rest()
+                if (below && heard.size == 2) twice++ else assertEquals(1, heard.size, "a second Back after $frames frames")
+                assertEquals(setOf("closed"), heard.toSet())
+            }
+            if (closed) break
+            frames++
+            assertTrue(frames < 60, "Back never closes the sheet")
+        }
+        assertTrue(frames > 5, "the sheet takes a while to close, not $frames frames")
+        assertTrue(twice <= 1, "only in the last frame, not in $twice")
+    }
+
+    /** It takes the swipe itself, so it keeps its size and its place until the finger lifts, and closes only then. */
+    @Test
+    fun anEdgeSwipeNeverShrinksThePassphraseSheetAndClosesItOnlyWhenItIsFinished() = onEachPage {
+        val before = places
+        forgetTops()
+        repeat(2) { edgeSwipe(finished = false) { assertEquals(before, places, "${kept.where}: under the finger") } }
+        rest()
+        assertEquals(before, places, "${kept.where}: after a swipe that turned round")
+        assertEquals(1, tops.size, "${kept.where}: the sheet moved: $tops")
+        edgeSwipe { assertEquals(before, places, "${kept.where}: under the finger") }
+        rest()
+        assertFalse(open, "${kept.where}: a finished swipe closes it")
+        openSheet()
+        type("a")
+        edgeSwipe { assertEquals(before, places, "${kept.where}: held, under the finger") }
+        rest()
+        assertEquals(before, places, "${kept.where}: held")
     }
 
     @Test
@@ -420,7 +517,7 @@ class HeldSheetIosTest {
                 }
             }
             rest()
-            assertEquals(QUICK, text, kept.where)
+            assertEquals(QUICK, text, "${kept.where}, all at once: $atOnce")
             assertEquals(1, tops.size, "${kept.where}: the sheet moved: $tops")
             assertEquals(asked, opened.toList(), "${kept.where}: a new request takes the keyboard down and up again")
             press("cta_passphrase_use")
@@ -428,26 +525,42 @@ class HeldSheetIosTest {
         }
     }
 
-    /** The name in the rename sheet can be typed again, so that sheet is not held and closes as before. */
-    @Test
-    fun aSheetThatIsNotHeldClosesInEveryWayWithItsTextChanged(): Unit = runBlocking {
-        for (way in ways) {
-            var heard by mutableStateOf<String?>(null)
-            PhoneInHand(currentCoroutineContext(), "sheet_rename", "rename_field", TALL, step = FRAME) {
-                if (heard == null) RenameSheet(NameTarget.SingleSig("sig_1"), "Wallet 1", onSave = { heard = "save $it"; null }, onDismiss = { heard = "closed" })
-            }.run {
-                until("rename_field")
-                rest()
-                keys(" x")
-                rest()
-                assertEquals("Wallet 1 x", text)
-                way.run { go() }
-                rest()
-                assertFalse(open, "${way.name} did not close the rename sheet")
-                assertEquals("closed", heard, way.name)
-                close()
-            }
+    /** The rename sheet, whose name can be typed again, so it is never held. */
+    private fun onRenameSheet(test: suspend PhoneInHand.(heard: () -> String?) -> Unit): Unit = runBlocking {
+        var heard by mutableStateOf<String?>(null)
+        PhoneInHand(currentCoroutineContext(), "sheet_rename", "rename_field", TALL, step = FRAME) {
+            if (heard == null) RenameSheet(NameTarget.SingleSig("sig_1"), "Wallet 1", onSave = { heard = "save $it"; null }, onDismiss = { heard = "closed" })
+        }.closing {
+            until("rename_field")
+            rest()
+            keys(" x")
+            rest()
+            assertEquals("Wallet 1 x", text)
+            test { heard }
         }
+    }
+
+    @Test
+    fun aSheetThatIsNeverHeldClosesInEveryWayWithItsTextChanged() {
+        for (way in ways) onRenameSheet { heard ->
+            way.run { go() }
+            rest()
+            assertFalse(open, "${way.name} did not close the rename sheet")
+            assertEquals("closed", heard(), way.name)
+        }
+    }
+
+    /** Only a sheet that can be held takes Back itself. */
+    @Test
+    fun aSheetThatIsNeverHeldKeepsMaterialsOwnShrinkUnderAnEdgeSwipe() = onRenameSheet { heard ->
+        val before = places
+        edgeSwipe(finished = false) { assertTrue(before != places, "the sheet shrinks under the finger") }
+        rest()
+        assertEquals(before, places, "a swipe that turned round gives it its size back")
+        edgeSwipe()
+        rest()
+        assertFalse(open, "a finished swipe closes it")
+        assertEquals("closed", heard())
     }
 
     private companion object {
@@ -456,6 +569,8 @@ class HeldSheetIosTest {
         const val TYPED = "abcd"
         const val SET = "old one"
         const val QUICK = "qwerty"
+
+        val NOT_CAPTURED = CaptureGuard(CaptureClaim.HidesWhileRecording, hidden = false, screenshotTaken = false)
 
         /** One frame of a 60 Hz screen. */
         val FRAME = 16.milliseconds

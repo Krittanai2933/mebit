@@ -85,6 +85,10 @@ internal open class PhoneInHand(
     /** Each request to open the keyboard, oldest first. A second one takes the keyboard down and up again. */
     val opened = mutableListOf<PlatformTextInputMethodRequest>()
 
+    /** The one of [opened] that the keyboard types into now. It ends when its field loses the focus or leaves the screen. */
+    private var typing: PlatformTextInputMethodRequest? = null
+    private val typed get() = assertNotNull(typing, "the keyboard has a field to type into")
+
     /** What Compose handed UIKit for a field's selection, and what it handed the menu it shows, oldest first. */
     val offered = mutableListOf<Offered>()
     val menus = mutableListOf<Offered>()
@@ -125,7 +129,12 @@ internal open class PhoneInHand(
         }
         override suspend fun startInputMethod(request: PlatformTextInputMethodRequest): Nothing {
             opened += request
-            awaitCancellation()
+            typing = request
+            try {
+                awaitCancellation()
+            } finally {
+                if (typing === request) typing = null
+            }
         }
         override fun onSemanticsOwnerAppended(semanticsOwner: SemanticsOwner) { owners += semanticsOwner }
         override fun onSemanticsOwnerRemoved(semanticsOwner: SemanticsOwner) { owners -= semanticsOwner }
@@ -257,15 +266,15 @@ internal open class PhoneInHand(
     }
 
     /** One key of the keyboard on the screen for each letter, all of them before the next frame, which is faster than a finger. */
-    fun keys(text: String) = text.forEach { opened.last().onEditCommand(listOf(CommitTextCommand(it.toString(), 1))) }
+    fun keys(text: String) = text.forEach { typed.onEditCommand(listOf(CommitTextCommand(it.toString(), 1))) }
 
-    fun backspace() = opened.last().onEditCommand(listOf(BackspaceCommand()))
+    fun backspace() = typed.onEditCommand(listOf(BackspaceCommand()))
 
     /** Selects from [from] to [to], as UIKit does for a finger on its handles. */
-    fun select(from: Int, to: Int) = opened.last().onEditCommand(listOf(SetSelectionCommand(from, to)))
+    fun select(from: Int, to: Int) = typed.onEditCommand(listOf(SetSelectionCommand(from, to)))
 
     /** The keyboard's Done. */
-    fun done() = assertNotNull(opened.last().onImeAction, "Done does something").invoke(ImeAction.Done)
+    fun done() = assertNotNull(typed.onImeAction, "Done does something").invoke(ImeAction.Done)
 
     /** A key of a hardware keyboard, down and up. As on the phone, an Escape that nothing took is a Back. */
     fun key(key: Key, ctrl: Boolean = false, cmd: Boolean = false, shift: Boolean = false) {
