@@ -129,10 +129,11 @@ fun HardwareReviewScreen(
  * [DescribedWallet.sign], which refuses a device of another key before anything shows on it. A Safe 7 that asks for its code gets the field
  * of 2.3.4, or 2.3.6's when this phone kept a pairing it forgot ([pairingKept]). "ส่งธุรกรรม" posts the signed payment, and [onSent] then
  * shows the slip; until then nothing is out, and Back or "ยกเลิกการเซ็น" lets the payment go. A post that ends unknown keeps its guard, and
- * under its banner come the retry of the kept bytes behind [confirmRepost] and the clear, as under a phone wallet's on Review 4.5. Once a
- * read of the chain found that payment out ([SendDraft.found]), [onSent] shows its slip too ([SlipOnceFound]), and while the page must wait
- * for that, the details of what was signed and a line of where it went take their place. When this page posted nothing [SignFound] does,
- * because the device then shows the same payment a second time.
+ * under its banner come the retry of the kept bytes behind [confirmRepost] and the clear, as under a phone wallet's on Review 4.5. The post let
+ * the signed payment go, so once the user cleared its guard the page goes Back to Review by itself, which drafts the form again and signs
+ * nothing. Once a read of the chain found that payment out ([SendDraft.found]), [onSent] shows its slip too ([SlipOnceFound]), and while the
+ * page must wait for that, the details of what was signed and a line of where it went take their place. When this page posted nothing
+ * [SignFound] does, because the device then shows the same payment a second time.
  */
 @Composable
 fun HardwareSignScreen(
@@ -228,7 +229,12 @@ fun HardwareSignScreen(
                 Column(modifier = Modifier.bringIntoViewRequester(answer)) { IssueBanner(it.title, it.message, it.tag) }
             }
         }
-        if (!posting) UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost)
+        if (!posting) {
+            UnconfirmedClearControl(wallet, draft, repost, scope, confirmRepost, onCleared = {
+                // A payment still held is sent from here, another guard has its ways out here, and a form that lost its payment has a line or a slip.
+                if (wallet.payment == null && wallet.unconfirmedSend == null && draft.destination.isNotEmpty()) leave?.invoke()
+            })
+        }
         RepostedNote(repost, wallet, draft)
     }
 }

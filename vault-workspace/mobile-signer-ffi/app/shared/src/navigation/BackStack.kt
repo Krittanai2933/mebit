@@ -67,11 +67,12 @@ internal fun stackBeforePayment(stack: List<Stop>, slip: MovieRoute): List<Stop>
     stack.dropLastWhile { it.route in PaymentScreens.getValue(slip) }.ifEmpty { listOf(Stop(MovieRoute.VaultList, stack.last().place)) }
 
 /**
- * Pure. Back from hardware Sign on top of [stack]. A repost there that is out empties the draft, so a Review with nothing [drafted] is
- * skipped for where the payment began. The debug catalog can open Sign over another screen, and Back returns to that one.
+ * Pure. Back from hardware Sign on top of [stack], by the user or by Sign itself once a clear left it nothing to send. A repost there that is
+ * out empties the draft, so a Review with nothing [drafted] is skipped for where the payment began. The debug catalog can open Sign over
+ * another screen, and Back returns to that one. Once Sign left, a second Back of it changes nothing, so the two together never skip Review.
  */
 internal fun stackBehindSign(stack: List<Stop>, drafted: Boolean): List<Stop> = when {
-    stack.size == 1 -> stack
+    stack.size == 1 || stack.last().route != MovieRoute.HardwareSign -> stack
     !drafted && stack[stack.lastIndex - 1].route == MovieRoute.HardwareReview -> stackBeforePayment(stack, MovieRoute.HardwareSent)
     else -> stack.dropLast(1)
 }
