@@ -7303,10 +7303,11 @@ class NavHostIosTest {
         }
     }
 
-    private fun passphraseSheet(guard: () -> CaptureGuard = { SHOWN }): LongSheet {
+    /** [initial] is the passphrase that was set before. A text that differs from it holds the sheet open, and no pull closes it. */
+    private fun passphraseSheet(initial: String = "", guard: () -> CaptureGuard = { SHOWN }): LongSheet {
         val buttons = mapOf("cta_passphrase_use" to 54, "cta_passphrase_none" to 40)
         return sheetAlone("sheet_passphrase", "Passphrase", buttons, "cta_passphrase_use", "use $TYPED", closed = "closed", field = "seed_passphrase_field") { hears ->
-            PassphraseSheet("", ImportPassphraseCopy, guard(), onUse = { hears("use $it") }, onNone = { hears("none") }, onDismiss = { hears("closed") })
+            PassphraseSheet(initial, ImportPassphraseCopy, guard(), onUse = { hears("use $it") }, onNone = { hears("none") }, onDismiss = { hears("closed") })
         }
     }
 
@@ -7317,7 +7318,7 @@ class NavHostIosTest {
         }
     }
 
-    private fun longSheets(): List<LongSheet> = listOf(forgetSheet(), fingerprintSheet(), passphraseSheet(), renameSheet())
+    private fun longSheets(passphrase: String = ""): List<LongSheet> = listOf(forgetSheet(), fingerprintSheet(), passphraseSheet(passphrase), renameSheet())
 
     /** [sheet] open and at rest on a page of [width] x [height] at [fontScale], in the app's own font, over a [keyboard] that is down until a test raises it. */
     @OptIn(InternalComposeUiApi::class)
@@ -7402,7 +7403,8 @@ class NavHostIosTest {
     @Test
     fun aFlickBackUpALongSheetKeepsItOpenWithWhatWasTypedAndAPullFromItsTopClosesIt(): Unit = runBlocking {
         val closed = mutableListOf<String>()
-        for (sheet in longSheets()) {
+        // The passphrase is typed over the same one, so its sheet is not held and the pull at the end closes it too.
+        for (sheet in longSheets(passphrase = TYPED)) {
             val keyboard = Keyboard()
             open(sheet, width = 320, height = 497, fontScale = 2f, keyboard).run {
                 typeIn(sheet, keyboard, height = 260)

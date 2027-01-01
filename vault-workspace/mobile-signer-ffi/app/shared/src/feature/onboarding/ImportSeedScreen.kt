@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mebit.app.CaptureGuard
+import com.mebit.app.KeptFromClipboard
 import com.mebit.app.SecretField
 import com.mebit.app.data.ImportSeedDraft
 import com.mebit.app.data.OnboardingSession
@@ -521,7 +522,8 @@ internal val ImportPassphraseCopy = PassphraseCopy(
 
 /**
  * The passphrase sheet of Import and Create, opened on [initial]. It keeps what is typed and [onUse] reports it: a caller that read
- * each key recomposed its whole screen per key, and fast typing on iOS lost letters.
+ * each key recomposed its whole screen per key, and fast typing on iOS lost letters. Once the text differs from [initial], only the two
+ * buttons and the keyboard's Done close the sheet, because nobody but the sheet has that text.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -537,7 +539,7 @@ internal fun PassphraseSheet(
     var reveal by remember { mutableStateOf(false) }
     CoverableSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberFullSheetState(),
+        held = typed.changed,
         containerColor = MbWhite,
         modifier = Modifier.testTag("sheet_passphrase"),
     ) {
@@ -562,16 +564,18 @@ internal fun PassphraseSheet(
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SecretField(
-                    value = typed.text,
-                    onValueChange = typed::edit,
-                    textStyle = TextStyle(color = MbNavyInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    cursorBrush = SolidColor(MbNavy),
-                    visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
-                    imeAction = ImeAction.Done,
-                    keyboardActions = KeyboardActions(onDone = { if (typed.text.isNotEmpty()) onUse(typed.text) }),
-                    modifier = Modifier.weight(1f).testTag("seed_passphrase_field"),
-                )
+                KeptFromClipboard { kept ->
+                    SecretField(
+                        value = typed.text,
+                        onValueChange = typed::edit,
+                        textStyle = TextStyle(color = MbNavyInk, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                        cursorBrush = SolidColor(MbNavy),
+                        visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
+                        imeAction = ImeAction.Done,
+                        keyboardActions = KeyboardActions(onDone = { if (typed.text.isNotEmpty()) onUse(typed.text) }),
+                        modifier = kept.weight(1f).testTag("seed_passphrase_field"),
+                    )
+                }
                 Image(
                     painterResource(if (reveal) Res.drawable.ic_eye else Res.drawable.ic_eye_off),
                     contentDescription = if (reveal) "ซ่อน passphrase" else "แสดง passphrase",
